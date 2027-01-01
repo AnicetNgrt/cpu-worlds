@@ -295,7 +295,7 @@ inline F woodlandArea(F cover,const Intersection& hit,F h,F width=F(0.f)){
 // Reweight only the occupied living material in the linear bed spectrum.
 // Preserve the inherited mineral, soil and ice terms, including at a
 // partially occluded shoreline. No live weather enters the cached field.
-inline V plantMaterial(terrestrial::Column& c,V soil,V n,F h,F water,F support,const Frame& frame,const Intersection& hit,const regrowth::Event<F>& opening,const F* planted=nullptr,const F* density=nullptr){
+inline V plantMaterial(terrestrial::Column& c,V soil,V n,F h,F water,F support,const Frame& frame,const Intersection& hit,const regrowth::Event<F>& opening,const F* planted=nullptr,const F* density=nullptr,seedbedLight::Shoots* census=nullptr){
     c.sward=0.f;
     // Every inventory carries the shares of herb, soil and rock that the floor is mixed from, so every one has its sward.
     if(!any(c.cover>0.f))return soil;
@@ -384,6 +384,12 @@ inline V plantMaterial(terrestrial::Column& c,V soil,V n,F h,F water,F support,c
     const Surface layer=shoots.weighted(filled)+litter.weighted(spent)+empty.weighted(sat(1.f-filled-spent));
     const V population=terrestrial::rootPower(layer.apply(c.soil*c.soil));
     c.herb=newland::sward(population,frame,hit,n,h,support);
+    if(census){
+        const F covered=filled*(1.f-clearBlade)+spent*(1.f-clearLitter);
+        census->tint=terrestrial::rootPower((blades*blades*filled+dry*dry*spent)*(1.f/hi(.00001f,covered)));
+        census->water=filled*moist;
+        census->cover=c.sward;
+    }
     V bed=soil*soil;
     V live=old*herb;
     // The projected opening need not contain the same fraction of
@@ -632,6 +638,7 @@ IN_GROUND Intersection trace(const Frame& frame,V d,F pixel,Horizon* horizon,int
 // A mixed tide or animated stream vetoes reuse of the whole packet.
 struct DrySample {
     std::atomic<uint8_t> state{0};
+    seedbedLight::Shoots sprouts;
     V soil,bedrock,herb;
     F growth,dry,frost,trees,grass,sward,rock,moisture,temperature,elevation;
     struct Fixed {V background,ground;F openness,bounce,shade;};
@@ -891,6 +898,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             terrestrial::Column column{};
             V exposed(0.f);
             seedbedLight::Patch soil;
+            seedbedLight::Shoots sprouts{V(0),F(0),F(0)};
             alpine::Fragment pattern;
             if(ephemeris::enabled()){
                 if(coupled){
@@ -937,6 +945,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                 prior=nullptr;archive=nullptr;
             }else if(prior&&ready){
                 background=prior->fixed.background;ground=prior->fixed.ground;
+                sprouts=prior->sprouts;
                 column.soil=prior->soil;column.bedrock=prior->bedrock;column.herb=prior->herb;
                 growth=prior->growth;column.dry=dry=prior->dry;
                 column.frost=prior->frost;column.trees=prior->trees;column.grass=prior->grass;column.sward=prior->sward;column.rock=prior->rock;column.moisture=prior->moisture;column.temperature=prior->temperature;
@@ -952,6 +961,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     detail=detail*(1.f-.78f*bareSand);
                 }
                     column.soil=archive->soil;column.bedrock=archive->bedrock;column.herb=archive->herb;
+                    sprouts=archive->sprouts;
                     growth=archive->growth;column.dry=archive->dry;
                     column.frost=archive->frost;column.trees=archive->trees;column.grass=archive->grass;column.sward=archive->sward;column.rock=archive->rock;column.moisture=archive->moisture;column.temperature=archive->temperature;
                     column.cover=column.grass+column.trees;
@@ -1086,7 +1096,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     if(visited)
                         event=regrowth::field(frame,hit.dp,n,h,ecology::drought(column.guilds),recruitment,
                                               hit.field.riverWet,hit.field.bedGradient,habitatSpan,&unresolved,&density);
-                    exposed=plantMaterial(column,exposed,n,h,recruitment,habitatSpan,frame,hit,event,nullptr,visited?&density:nullptr);
+                    exposed=plantMaterial(column,exposed,n,h,recruitment,habitatSpan,frame,hit,event,nullptr,visited?&density:nullptr,&sprouts);
                     landcover::use(soilKinds,seaRock);
                     if(landcover::on())exposed=landcover::bleach(column,exposed);
                     else if(canyonstrata::on()){const F part=shareHere();if(any(part>0.f)){const V herb=column.herb,albedo=column.albedo,pale=landcover9::bleach(column,exposed);column.herb=mix(herb,column.herb,part);column.albedo=mix(albedo,column.albedo,part);exposed=mix(exposed,pale,part);}}
@@ -1183,6 +1193,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                         uint8_t expected=0;
                         if(archive->state.compare_exchange_strong(expected,1,std::memory_order_acq_rel)){
                             archive->soil=column.soil;archive->bedrock=column.bedrock;archive->herb=column.herb;
+                            archive->sprouts=sprouts;
                             archive->growth=growth;archive->dry=dry;
                             archive->frost=column.frost;archive->trees=column.trees;archive->grass=column.grass;archive->sward=column.sward;archive->rock=column.rock;archive->moisture=column.moisture;archive->temperature=column.temperature;archive->elevation=column.elevation;
                             if(coupled){
@@ -1220,6 +1231,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                         if(prior->state.compare_exchange_strong(expected,1,std::memory_order_acq_rel)){
                             new(&prior->fixed) DrySample::Fixed{background,ground,radiance.open,radiance.hit,radiance.vis};
                             prior->soil=column.soil;prior->bedrock=column.bedrock;prior->herb=column.herb;
+                        prior->sprouts=sprouts;
                             prior->growth=growth;prior->dry=dry;
                             prior->frost=column.frost;prior->trees=column.trees;prior->grass=column.grass;prior->sward=column.sward;prior->rock=column.rock;prior->moisture=column.moisture;prior->temperature=column.temperature;
                             prior->state.store(2,std::memory_order_release);
@@ -1456,6 +1468,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     }
                     if(!waterOnly&&any((s.washed>0.f)&(pixelMeters<.02f)))receiver=receiver*mix(V(1.f),landsheet::grit(frame.landSheet,hit.dp,sqrtF(pixelMeters*footprint),s.seaWet,k),s.coral*s.washed);
                     F mainPitch=visibility*lit.sunlit,secondPitch=amberVisible;
+                    sprouts.cover=mask(lo(sprouts.cover,column.sward)*sat(roomToRoot)*(1.f-snowHere)*(1.f-hit.field.beachSand())*(1.f-sat(soil.exposed))*(1.f-smooth(.05f,.12f,hit.field.standing)),resolved>0.f);
                     if(!waterOnly&&maySand){
                         soil.sand=bareSand*sat(1.f-column.frost)*(1.f-land.dune);      // the sheet has ripples of its own
                         dunes::ripplepacket::illuminate(frame.desert,hit.dp,contactNormal,d,h,pixelMeters,
@@ -1464,7 +1477,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     if(!waterOnly)ground=seedbedLight::receive(frame,hit,d,contactNormal,coupled?V(0):ground,receiver,resolved,soil,pattern,
                                 grain*(1.f-ours),mix(grit,F(.5f),ours),lamina*(1.f-ours),outcrop,rough+unseen,coupled?hi(sea.wet,coat.damp):F(coat.damp),mainPitch,secondPitch,
                                 radiance.open*lit.open,radiance.hit,h,optical,ocular,remote,scattering,spectral,source,profile,district,shore,
-                                column.grass+.61f*column.trees+.53f*column.frost);
+                                column.grass+.61f*column.trees+.53f*column.frost,nullptr,&sprouts);
                     // The shared field is also the sky and wet-film input to
                     // projected foliage. A full stream skips the substrate
                     // BSDF, so publish its wetness here just as receive()

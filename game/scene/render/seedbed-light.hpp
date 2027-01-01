@@ -4,6 +4,9 @@
 namespace seedbedLight {
 #include "strand-film.hpp"
 #include "earth-interface.hpp"
+// Intrinsic tissue is stable on a bed contact. Its projected
+// opening, source rays and illumination are camera and time dependent.
+struct Shoots { V tint; F water,cover; };
 struct Patch {
     V albedo=V(0),normal=V(0);
     F exposed=0;
@@ -30,7 +33,7 @@ inline V receive(const Frame& f,const Intersection& hit,V d,V ng,V prior,
                  V albedo,F mask,const Patch& skin,const alpine::Fragment& detail,F grain,F grit,F lamina,
                  F outcrop,F variance,F wet,F sunVisible,F amberVisible,
                  F opening,F bounce,F height,F optical,F ocular,F aperture,bladeSense::Optics cone,V leavesRGB,foliage::Field& field,
-                 const crownPopulation::Profile& profile,littoral::Surroundings district,F shore,F growth=0,BedPower* bed=nullptr){
+                 const crownPopulation::Profile& profile,littoral::Surroundings district,F shore,F growth=0,BedPower* bed=nullptr,const Shoots* shoots=nullptr){
     const bool stones=nearGround;nearGround=false;
     auto& state=foliage::flux;
     F rock=sat(.29f*hit.field.rock+.761f*outcrop);
@@ -251,6 +254,37 @@ inline V receive(const Frame& f,const Intersection& hit,V d,V ng,V prior,
     V returned=energy;
     field.wet=wet;
     F ground=1.f,whiteMask=1.f,amberMask=1.f;
+    F skyShare=1.f;
+    if(shoots&&any(shoots->cover>0.f)){
+        const auto& survey=bladeMeasure::directions();
+        const F viewGap=survey.opening(sat(dot(target,view)),shoots->water);
+        const F skyGap=survey.sky(shoots->water);
+        const F dist=hit.t*1.e6f*std::min(1.f,f.projection*(1080.f/(.55f*2.52f)));
+        const F unresolved=bladeMeasure::RunnerTurn::unresolved(dist);
+        const F area=shoots->cover*unresolved;
+        // The substrate already includes the vertical aperture. Count
+        // only the rays intercepted between this and the actual view.
+        const F top=survey.vertical(shoots->water);
+        const F through=1.f/hi(.00001f,top);
+        const F fill=area*sat((top-viewGap)*through);
+        if(any(fill>0.f)){
+            const F open=1.f-fill*sat((top-skyGap)*through);
+            auto clearRay=[&](V ray){return 1.f-fill*sat((top-survey.opening(dot(target,ray),shoots->water))*through);};
+            const F day=field.primary?clearRay(field.sun):F(1.f);
+            const F red=field.warm?clearRay(field.amber):F(1.f);
+            const V diffuseSky=foliage::positive(skyWindow-field.down)*soil*skyRho*(1.f-fraction);
+            const V bottom=foliage::positive(energy-main-secondary-diffuseSky*(1.f-open));
+            V local(0.f);
+            const bool lamps=metropolis::worldLamps(0);
+            const metropolis::LampWanted lampsFor_(fill>0.f,10);
+            field.shade<4,true>(shoots->tint,V(0),view,d*(hit.t*1.e6f),F(1.f),.128f,F(1.f),F(0.f),&field,F(0.f),lamps?&local:nullptr);
+            const auto& scatter=field.sample;
+            main=mix(main*day,scatter.main*sunVisible,fill);
+            secondary=mix(secondary*red,scatter.second*amberVisible,fill);
+            returned=energy=mix(bottom,scatter.sky*horizon+local,fill)+main+secondary;
+            skyShare=(1.f-fill)*open;
+        }
+    }
     if(any((aperture>0.f)&((optical>0.f)|(ocular>0.f)))){
         // The measured top aperture fixes the vertical transmission.
         // Clusters leave more clear paths than a Poisson woodland of
@@ -359,7 +393,7 @@ inline V receive(const Frame& f,const Intersection& hit,V d,V ng,V prior,
     // Replace the occluded sky with the measured lower-hemisphere
     // return. A neighbouring rock cannot darken pre-existing closure
     // or the directional specular term through this diffuse path.
-    state.soilSky=foliage::saturate((skyWindow-field.down)*soil*skyRho*(inv*(1.f-fraction)));
+    state.soilSky=foliage::saturate((skyWindow-field.down)*soil*skyRho*(inv*(skyShare*(1.f-fraction))));
     return sel(mask>0.f,foliage::display(combined),prior);
 }
 }

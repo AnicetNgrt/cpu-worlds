@@ -4391,13 +4391,18 @@ struct Garden {
             const float metres=dist/lensed;
             const float opened=edge?mat:stock.margin;
             if(layer==5){
+                const float cover=fade;
+                if(record.range>sowRange(5)){
+                    const float area=smooth1((float(sowRange(5))-dist)/(.37f*float(sowRange(5))));
+                    fade*=area/std::max(.000001f,smooth1(float((range-dist)/(.37*range))));
+                }
                 brush.strength=strength;
                 brush.hidden=clipped||culled;
                 if(mat>.001f&&!brush.hidden&&dist>4.28f){
                     const Vec breeze=currentWind.grass(base,east,north,.63f);
                     const Vec pigment=stock.culm.mean();
                     pastureStand(record,diff(up,slope),breeze,pigment,mat,edge?edge->radius:9.f,fade,burial,cold,opened);
-                    meadowHeads(record,stock,localUp,east,north,breeze,edge?edge->radius:9.f,cold,fade,burial,opened);
+                    meadowHeads(record,stock,localUp,east,north,breeze,edge?edge->radius:9.f,cold,cover,burial,opened);
                 }
                 tussock(base,localUp,zone,fade,dice,metres,marsh,site.patchiness,leaf,dye,site.pasture,cold,diff(up,slope),edge?edge->radius:9.f,site.psammo(),opened);
                 brush.strength=0.f;
@@ -4776,7 +4781,8 @@ struct Garden {
                     double elevation=site.height;
                     Vec base=relative(elevation);
                     const float real=std::sqrt(dot3(base,base)),dist=real*lens;
-                    if(dist>=range||(shown?real<range:real>=range)||(shown&&zone>=2.f))continue;
+                    const double reach=body==0&&zone<2.f?plantReach(c,layer):range;
+                    if(dist>=reach||(shown?real<range:real>=range)||(shown&&zone>=2.f))continue;
                     const float share=shown?cellShare(c,cell,base,site.up,site.slope,real,float(range)):1.f;
                     if(!(share>0.f))continue;
                     unsigned foot=layer<3?~0u:unsigned(litterRoots.size());
@@ -4811,7 +4817,7 @@ struct Garden {
                         double level=R+elevation;
                         litterRoots.push_back({dir[0]*level,dir[1]*level,dir[2]*level});
                     }
-                    Germ plant{site,record.dice.h,base,dice,dist,pad,range,layer,foot,fence};plant.share=share;
+                    Germ plant{site,record.dice.h,base,dice,dist,pad,reach,layer,foot,fence};plant.share=share;
                     if(!row.stocks)row.stocks.reset(new Stock[row.plants.size()]);
                     Stock* kept=row.stocks.get()+(&record-row.plants.data());
                     if(body==0&&layer>=3){
@@ -7287,6 +7293,26 @@ IN_SPROUT const Table& runnerExposure(){
             geo::Garden::GrassStand::population(family,{living,living,living},water,
                 [&](bool,Vec a,Vec b,Vec side,float l,float r,Vec low,Vec high,float amount,auto...){
                     q.emit(a,b,side,l,r,low,high,amount);
+                },1.f);
+            q.finish();
+        }
+    });
+    return value;
+}
+IN_SPROUT const Directions& directions(){
+    // Both the root pigment and the far receiver ask this integral.
+    // The emitter is immutable. Its live pigment and moisture are the
+    // inputs of the table, evaluated again for each growing site.
+    static const Directions value([](Census& q,float water,float sideways){
+        const float living=1.f;
+        for(unsigned family=0;family<geo::Garden::GrassStand::families;++family){
+            q.start(geo::Garden::sowCell(5));
+            geo::Garden::GrassStand::population(family,{living,living,living},water,
+                [&](bool,Vec a,Vec b,Vec side,float l,float r,Vec low,Vec high,float amount,auto...){
+                    const float bearing=family*2.39996323f;
+                    const float east=sideways*std::cos(bearing),north=sideways*std::sin(bearing);
+                    const auto project=[&](Vec p){return Vec{p.x-p.y*east,p.y,p.z-p.y*north};};
+                    q.emit(project(a),project(b),project(side),l,r,low,high,amount);
                 },1.f);
             q.finish();
         }

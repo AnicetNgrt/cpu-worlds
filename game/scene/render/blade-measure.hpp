@@ -174,4 +174,49 @@ struct Table {
 };
 
 IN_SPROUT const Table& runnerExposure();
+// Integral on a section through a periodic rooted stand. Its polar axis
+// is the normal to the root soil. The extinction curves come from the
+// very same unabridged emitter as the top view.
+struct Directions {
+    static constexpr int bins=12;
+    struct Arc {
+        float open[bins+1]{},sky=0.f;
+        F gap(F cosine)const{
+            const F u=sat(cosine)*float(bins),i=lo(F(float(bins-1)),floorF(u));
+            const F a=_mm512_i32gather_ps(toI(i),open,4),b=_mm512_i32gather_ps(toI(i),open+1,4);
+            return a+(b-a)*(u-i);
+        }
+    };
+    Arc dry,green;
+    template<class Emit> explicit Directions(Emit emit){
+        for(int k=0;k<2;k++){
+            auto& arc=k?green:dry;
+            for(int i=1;i<=bins;i++){
+                double m=double(i)/bins;
+                Census sensor;
+                emit(sensor,float(k),float(std::sqrt(1./(m*m)-1.)));
+                arc.open[i]=float(sensor.value().clear);
+            }
+            arc.open[0]=arc.open[1]==1.f?1.f:0.f;
+            // Exact cosine-weighted integral of the linear interpolant.
+            for(int i=1;i<=bins;++i)
+                arc.sky+=((3*i-2)*arc.open[i-1]+(3*i-1)*arc.open[i])/(3*bins*bins);
+        }
+    }
+    F opening(F mu,F water)const{return mix(dry.gap(mu),green.gap(mu),water);}
+    F vertical(F water)const{return mix(F(dry.open[bins]),F(green.open[bins]),water);}
+    F sky(F water)const{return mix(F(dry.sky),F(green.sky),water);}
+};
+IN_SPROUT const Directions& directions();
+struct RunnerTurn {
+    static constexpr float reach=18.4f,leave=.68f,last=.99f,breadth=.3f;
+    static constexpr float width=1.f+breadth;
+    static F unresolved(F optical){
+        // Integrate the exact per-root rank test over all uniform ranks.
+        // Clipped ends retain the easing of the actual germ.
+        auto primitive=[](F x){const F u=sat(x);return u*u*u*(1.f-.5f*u)+hi(0.f,x-1.f);};
+        const F q=sat((optical-leave*reach)/((last-leave)*reach))*width;
+        return sat((primitive(q*(1.f/breadth))-primitive((q-1.f)*(1.f/breadth)))*breadth);
+    }
+};
 }

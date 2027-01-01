@@ -23,11 +23,12 @@ void renderPrime(){
     const int count=(mode&1)&&shots&&shots[0]=='1'&&shots[1]==0?bladeBank::shoots:0;
     // Actual shoots, ground apertures and inherited canopy spectra
     // are immutable populations. Keep their reduction off the first ray.
-    constexpr int firstBank=13;
+    constexpr int firstBank=14;
     #pragma omp parallel for schedule(dynamic,1)
     for(int job=0;job<firstBank+count;++job){
         if(job==11&&(mode&1))(void)bladeMeasure::runnerExposure();
         if(job==12&&(mode&1))(void)geo::bladeSense::pigment[0];
+        if(job==13&&(mode&1))(void)bladeMeasure::directions();
         if(job>=firstBank){
             const int slot=job-firstBank;
             if(bladeBank::lookup(slot)&&bladeBank::lookup(bladeBank::directional+slot)){

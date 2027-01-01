@@ -1,4 +1,5 @@
-static constexpr float runnerRange=18.4f;
+using Handover=bladeMeasure::RunnerTurn;
+static constexpr float runnerRange=Handover::reach;
 static float shortResidual(float distance){
     return 1.f-smooth1((runnerRange-distance)/(.37f*runnerRange));
 }
@@ -8,7 +9,7 @@ static float shortResidual(float distance){
 struct FarBlades {
     float merge,foot;
     static float turn(float amount,float order){
-        return smooth1((amount*1.3f-(order-std::floor(order)))*(1.f/.3f));
+        return smooth1((amount*Handover::width-(order-std::floor(order)))*(1.f/Handover::breadth));
     }
 };
 // Whether a blade rooted here can be left out. The planted bed leaves out none.
@@ -594,8 +595,8 @@ void rootedGrass(const Germ& g,const Stock& stock,Vec up,Vec east,Vec north,Vec 
     if(!(veil>0.f))return;
     coverage=std::min(1.f,coverage/veil);
     // The tall ones thin out over a wide ring, so that no line shows.
-    const float leave=shortGrass?.68f:.56f;
-    const float stands=1.f-FarBlades::turn(limit((g.dist-leave*range)/((.99f-leave)*range)),
+    const float leave=shortGrass?Handover::leave:.56f;
+    const float stands=1.f-FarBlades::turn(limit((g.dist-leave*range)/((Handover::last-leave)*range)),
         float(mixBits(g.seed^0x51c2e9d7u)>>8)*0x1p-24f);
     if(!(stands>.04f))return;
     // The pastoral reserve records relative stand composition. Sparse
@@ -863,13 +864,18 @@ template<class T> static float groundAt(const T* field,float x,float z){
 // square metres. Place, height and life of a head follow from the seed of the
 // root alone. Their number falls with the square of the distance and their
 // blades widen with it, so a pixel meets about as much grass as before.
+struct HeadCluster {
+    static constexpr float population=46.f,excess=1.5f,span=12.5f,fade=.2f;
+    static float range(float amount,int j){return span*std::sqrt(amount/(j+.5f));}
+    static double extent(){return double(1.f+fade)*range(population*(1.f+excess),0);}
+};
 static float headed(float distance){
     return smooth1((distance-11.6f)*(1.f/6.8f))*(1.f-smooth1((distance-92.f)*(1.f/16.f)));
 }
 void meadowHeads(const Germ& g,const Stock& stock,Vec up,Vec east,Vec north,Vec breeze,float limitRadius,
                  float cold,float coverage,float burial,float opened){
     const Root& bed=g.site;
-    if(!(g.dist>11.6f&&g.dist<110.f&&bed.zone>0.f&&coverage>.001f)||bed.psammo()>0.f)return;
+    if(!(g.dist>11.6f&&g.dist<g.range&&bed.zone>0.f&&coverage>.001f)||bed.psammo()>0.f)return;
     const float grade2=dot3(bed.slope,bed.slope);
     const float room=1.f-smooth1((grade2-.42f)*.77f);
     cold=chilled(bed,cold);
@@ -877,7 +883,7 @@ void meadowHeads(const Germ& g,const Stock& stock,Vec up,Vec east,Vec north,Vec 
     const float snow=burial>0.f?snowExposure(burial,3):1.f;
     if(!(room*fill*snow>.01f))return;
     // The veil of the clump at its far end is not for solid blades.
-    coverage=std::min(1.f,coverage/std::max(.001f,smooth1((111.f-g.dist)*(1.f/41.07f))));
+    coverage=std::min(1.f,coverage/std::max(.001f,smooth1(float((g.range-g.dist)/(.37*g.range)))));
     const auto& leaf=stock.culm;
     const float water=leaf.water,yield=leaf.yield;
     const Vec soil=stock.soil;
@@ -897,13 +903,13 @@ void meadowHeads(const Germ& g,const Stock& stock,Vec up,Vec east,Vec north,Vec 
     const auto oldStand=stand;
     // Heads of one root where the first of them stand. Seen from the side they stand one before the other; whoever looks down on
     // the meadow from a deck or a hill sees the ground between them, so there more of the same row stand.
-    const float crop=46.f*(1.f+1.5f*smooth1((steep-.22f)*3.2f));
+    const float crop=HeadCluster::population*(1.f+HeadCluster::excess*smooth1((steep-.22f)*3.2f));
     for(int j=0;j<crop;++j){
-        const float reach=12.5f*std::sqrt(crop/(j+.5f));
-        if(1.2f*reach<=g.dist)break;      // and all that follow end nearer
+        const float reach=HeadCluster::range(crop,j);
+        if((1.f+HeadCluster::fade)*reach<=g.dist)break;      // and all that follow end nearer
         Dice r{mixBits(g.seed^(0x3c6ef35fu+uint32_t(j)*0x9e3779b9u))};
-        const float born=11.6f+4.3f*r(),end=std::min(reach,88.f+20.f*r());
-        const float stands=limit(crop-j)*smooth1((g.dist-born)*(1.f/2.5f))*(1.f-smooth1((g.dist-end)/(.2f*end)));
+        const float born=11.6f+4.3f*r(),end=reach; r();
+        const float stands=limit(crop-j)*smooth1((g.dist-born)*(1.f/2.5f))*(1.f-smooth1((g.dist-end)/(HeadCluster::fade*end)));
         const float lot=r(),place=r(),turn=6.283185307f*r(),size=.76f+.48f*r(),kind=r(),hue=r()-.5f,dried=r(),
             variation=.77f+.37f*r(),angle=6.283185307f*r(),spread=.56f+.38f*r();
         r();

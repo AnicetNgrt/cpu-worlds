@@ -14,6 +14,10 @@
     static double coverBeside(int kind){return kind==5?2.4*sowCell(5):kind<6?sowCell(kind):stoneCell(kind-6);}
     // Square pixels one cell of ground must fill before its plant is worth a visit, and from where it stands in full.
     static constexpr double cellFrom=8.,cellFull=24.;
+    static double plantReach(const Camera& c,int layer){
+        (void)c;
+        return layer==5?std::max(sowRange(layer),HeadCluster::extent()):sowRange(layer);
+    }
     static float cellShare(const Camera& c,double cell,Vec base,Vec up,Vec slope,float real,float range){
         const Vec n=unit(diff(up,slope));const double px=cell/screen::metres(c,real);
         const float seen=screen::share(px*px*std::abs(dot3(base,n))/std::max(1.e-6f,real),cellFrom,cellFull);
@@ -63,7 +67,7 @@
         void look(const Camera& c,const Frame& f,Table* found,int y)const{
             const float lens=footLens(c);const double R=planets[f.id][0]*1.e6;
             const bool blocks=body==0&&::peri::geo::canyonstrata::blocks();const int kinds=6+(blocks&&::peri::geo::canyonstrata::blockLevel()>1?5:3);
-            double most=0;for(int k=0;k<kinds;k++)most=std::max(most,k<6?sowRange(k):stoneRange(k-6,f.landSheet.inside>.5));
+            double most=0;for(int k=0;k<kinds;k++)most=std::max(most,k<6?plantReach(c,k):stoneRange(k-6,f.landSheet.inside>.5));
             if(std::max(0.,double(f.clearance)-10010.)*lens>most)return;
             constexpr int across=16,down=8,lanes=sizeof(F)/sizeof(float);const float px=2.f*c.tanHalf/c.h;
             const double eye[3]={c.nearEye[0]*1.e6,c.nearEye[1]*1.e6,c.nearEye[2]*1.e6};
@@ -86,10 +90,10 @@
                     const float s=std::max(1.e-4f,std::abs(dot3(ray,n)));
                     const Vec along=unit(step(ray,n,-dot3(ray,n))),side=cross3(n,along);
                     const double grain=double(far)*px,wide=.75*across*grain,deep=.75*down*grain/s;
-                    for(int k=0;k<kinds;k++){
-                        const double cell=k<6?sowCell(k):stoneCell(k-6),range=k<6?sowRange(k):stoneRange(k-6,f.landSheet.inside>.5);
+                    for(int k=lens<1.f?0:5;k<(lens<1.f?kinds:6);k++){
+                        const double cell=k<6?sowCell(k):stoneCell(k-6),range=k<6?plantReach(c,k):stoneRange(k-6,f.landSheet.inside>.5);
                         const double pad=coverBeside(k);
-                        if(far*lens>range+(deep+pad)*lens||far+deep+pad<range)continue;
+                        if(far*lens>range+(deep+pad)*lens||far+deep+pad<(k<6?sowRange(k):range))continue;
                         if(cell*cell*s<.5*cellFrom*grain*grain&&far>1.5*range)continue;
                         const double W=wide+pad,L=std::min(deep,40.*cell)+pad;const int nw=int(std::ceil(W/(.35*cell)/2)),nl=int(std::ceil(L/(.35*cell)/2));
                         // The rows this ray marks, before they go to the table: each is looked up there once, not at every step across it.
@@ -120,7 +124,8 @@
     // All parts of one view share one search. Kept outside the threads: nothing large may live in a thread's own table.
     std::shared_ptr<CoverView> yard;
     void findCover(const Camera& c,const Frame& frame){
-        yard.reset();if(!(coverLens(c)<1.f))return;
+        yard.reset();
+        if(!(coverLens(c)<1.f)&&!(coverBySize()&&!afloat&&body==0&&plantReach(c,5)>sowRange(5)))return;
         static std::mutex gate;static std::shared_ptr<CoverView> kept[8];static unsigned turn=0;
         {
             std::lock_guard<std::mutex> hold(gate);
