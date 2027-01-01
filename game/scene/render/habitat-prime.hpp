@@ -21,10 +21,15 @@ void renderPrime(){
     // Skip any missing or invalid baked record until the normal draw.
     const char* shots="1";
     const int count=(mode&1)&&shots&&shots[0]=='1'&&shots[1]==0?bladeBank::shoots:0;
+    // Actual shoots, ground apertures and inherited canopy spectra
+    // are immutable populations. Keep their reduction off the first ray.
+    constexpr int firstBank=13;
     #pragma omp parallel for schedule(dynamic,1)
-    for(int job=0;job<11+count;++job){
-        if(job>=11){
-            const int slot=job-11;
+    for(int job=0;job<firstBank+count;++job){
+        if(job==11&&(mode&1))(void)bladeMeasure::runnerExposure();
+        if(job==12&&(mode&1))(void)geo::bladeSense::pigment[0];
+        if(job>=firstBank){
+            const int slot=job-firstBank;
             if(bladeBank::lookup(slot)&&bladeBank::lookup(bladeBank::directional+slot)){
                 using Shoots=geo::Garden::Sprays;
                 const int form=slot/Shoots::variants,variant=slot%Shoots::variants;
