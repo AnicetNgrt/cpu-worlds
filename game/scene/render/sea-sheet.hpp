@@ -22,6 +22,19 @@ constexpr int CELLS=levelStart(LEVELS);
 constexpr float slopeStep=1.f/4096.f,otherStep=1.f/5200.f;
 struct Square {
     std::vector<uint32_t> slope,other;
+    // Slopes at opposite sides of a crest cancel in the mean, but both
+    // scatter light. Keep their second moment in packed slope units until
+    // the complete footprint, including grazing taps, has been integrated.
+    using Coarser=footprint::Parents<N>;
+    std::vector<float> energy;
+    void finish(){
+        energy.resize(Coarser::count);
+        Coarser::build(energy.data(),[&](int x,int y){
+            const auto v=slope[x+y*N];
+            const float a=float(int16_t(v)),b=float(int16_t(v>>16));
+            return a*a+b*b;
+        });
+    }
     float lost[LEVELS],known[LEVELS];      // share of the slope power that a level no longer shows; share of the foam pattern that it still shows
     float tall=0;                          // metres of height for one unit
 };
@@ -195,6 +208,7 @@ struct Set {
             q.lost[l]=float(std::max(0.,1.-(power(m.out[0],n*n)+power(m.out[1],n*n))/(n*n)));q.known[l]=float(std::clamp(power(m.out[3],n*n)/(n*n),0.,1.));
             if(l+1<LEVELS)for(auto& p:m.out)halve(p,n);
         }
+        q.finish();
     }
 };
 // The water of one moment, one for all threads and pictures that ask for it. A set that nobody looks at any more is used again.
@@ -315,8 +329,8 @@ struct View {
             }
         }
     }
-    struct Tap {F sx,sy,height,foam;};
-    static inline Tap read(const Square& q,int l,F u,F v){
+    struct Tap {F sx,sy,height,foam;F energy=0;};
+    template<bool moments=false> static inline Tap read(const Square& q,int l,F u,F v){
         const int n=N>>l;const F x=u*float(n)-.5f,y=v*float(n)-.5f,i=floorF(x),j=floorF(y),a=x-i,b=y-j;const I m=ivec(n-1),start=ivec(levelStart(l));
         const I i0=_mm512_and_si512(toI(i),m),j0=_mm512_and_si512(toI(j),m),i1=_mm512_and_si512(addi(i0,ivec(1)),m),j1=_mm512_and_si512(addi(j0,ivec(1)),m);
         const I r0=addi(_mm512_slli_epi32(j0,unsigned(8-l)),start),r1=addi(_mm512_slli_epi32(j1,unsigned(8-l)),start);
@@ -325,18 +339,23 @@ struct View {
             const I s=_mm512_i32gather_epi32(at,q.slope.data(),4),o=_mm512_i32gather_epi32(at,q.other.data(),4);
             const auto low=[](I p){return toF(_mm512_srai_epi32(_mm512_slli_epi32(p,16),16));};const auto high=[](I p){return toF(_mm512_srai_epi32(p,16));};
             out.sx=out.sx+w*low(s);out.sy=out.sy+w*high(s);out.height=out.height+w*low(o);out.foam=out.foam+w*high(o);
+            if constexpr(moments){
+                if(l>0)out.energy=out.energy+w*F(_mm512_i32gather_ps(addi(at,ivec(-N*N)),q.energy.data(),4));
+            }
         };
         add(addi(r0,i0),w00);add(addi(r0,i1),w01);add(addi(r1,i0),w10);add(addi(r1,i1),w11);
+        if constexpr(moments)if(!l)out.energy=sq(out.sx)+sq(out.sy);
         return out;
     }
     // Each lane its own level: walk the levels that occur, two for each lane.
-    static inline Tap read(const Square& q,F level,F u,F v){
-        if(!any(level>0.f))return read(q,0,u,v);
+    template<bool moments=false> static inline Tap read(const Square& q,F level,F u,F v){
+        if(!any(level>0.f))return read<moments>(q,0,u,v);
         const F base=floorF(level);Tap out{F(0),F(0),F(0),F(0)};
         const int first=int(_mm512_reduce_min_ps(base.v)),last=int(_mm512_reduce_max_ps(base.v))+1;
         for(int l=first;l<=last&&l<LEVELS;l++){
-            const F w=sat(1.f-absF(level-float(l)));if(!any(w>0.f))continue;const Tap a=read(q,l,u,v);
+            const F w=sat(1.f-absF(level-float(l)));if(!any(w>0.f))continue;const Tap a=read<moments>(q,l,u,v);
             out.sx=out.sx+w*a.sx;out.sy=out.sy+w*a.sy;out.height=out.height+w*a.height;out.foam=out.foam+w*a.foam;
+            if constexpr(moments)out.energy=out.energy+w*a.energy;
         }
         return out;
     }
@@ -425,15 +444,19 @@ struct View {
                     // The two widest squares are seen many times over from high up: a second water, turned round, takes their place here and there.
                     const F other=b<2?sqrtF(gust.swap):F(0.f),own=sqrtF(1.f-(b<2?gust.swap:F(0.f)));
                     const F tu=b<2?frac((along*slant[0]-across*slant[1])*per+of(q.turnedAlong[b])):F(0.f),tv=b<2?frac((across*slant[0]+along*slant[1])*per+of(q.turnedAcross[b])):F(0.f);
-                    for(int i=0;i<many;i++){const F weight=sat(count[b]-float(i)),at=(float(i)+.5f*weight)/count[b]-.5f;Tap a=read(set->square[b],level[b],u+du*at,v+dv*at);
-                        if(b<2&&any(other>0.f)){const Tap z=read(set->square[b],level[b],tu+(du*slant[0]-dv*slant[1])*at,tv+(dv*slant[0]+du*slant[1])*at);a.sx=own*a.sx+other*z.sx;a.sy=own*a.sy+other*z.sy;a.height=own*a.height+other*z.height;a.foam=own*a.foam+other*z.foam;}
-                        sum.sx=sum.sx+weight*a.sx;sum.sy=sum.sy+weight*a.sy;sum.height=sum.height+weight*a.height;sum.foam=sum.foam+weight*a.foam;square=square+weight*(sq(a.sx)+sq(a.sy));}
+                    for(int i=0;i<many;i++){const F weight=sat(count[b]-float(i)),at=(float(i)+.5f*weight)/count[b]-.5f;Tap a=read<true>(set->square[b],level[b],u+du*at,v+dv*at);
+                        if(b<2&&any(other>0.f)){const Tap z=read<true>(set->square[b],level[b],tu+(du*slant[0]-dv*slant[1])*at,tv+(dv*slant[0]+du*slant[1])*at);
+                            // The charts carry independent fluctuations. Retain
+                            // the cross term of their resolved directions.
+                            a.energy=sq(own)*a.energy+sq(other)*z.energy+2.f*own*other*(a.sx*z.sx+a.sy*z.sy);
+                            a.sx=own*a.sx+other*z.sx;a.sy=own*a.sy+other*z.sy;a.height=own*a.height+other*z.height;a.foam=own*a.foam+other*z.foam;}
+                        sum.sx=sum.sx+weight*a.sx;sum.sy=sum.sy+weight*a.sy;sum.height=sum.height+weight*a.height;sum.foam=sum.foam+weight*a.foam;square=square+weight*a.energy;}
                     const auto live=level[b]<float(LEVELS-1);const F each=mask(1.f/count[b],live),sx=sum.sx*(each*slopeStep),sy=sum.sy*(each*slopeStep),height=sum.height*(each*otherStep),apart=hi(0.f,square*(each*slopeStep*slopeStep)-sq(sx)-sq(sy));
                     // Short waves are pressed together and steeper on the crests of the long ones and on their fronts, drawn out in the troughs.
                     // Pressure moves the resolved ripples. The rest
                     // returns to the glint at its measured mean power.
                     const float press=!b?0.f:b<3?.22f:.30f;
-                    const F lost=lo(1.f,table(set->square[b].lost,level[b])+apart);
+                    const F lost=apart;
                     const F power=mask(raised.power[b],live);
                     const F strong=power*(sq(hi(.12f,1.f+press*carried))*(1.f/(1.f+.8f*press*press))),gain=sqrtF(strong)*part;
                     out.slope=out.slope+(E*(sx*co-sy*si)+W*(sx*si+sy*co))*gain;
