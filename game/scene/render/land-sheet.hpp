@@ -203,9 +203,42 @@ struct Eye {
 };
 // Calls use(level, share of each ray) for the one or two levels of a layer whose cells are as wide as the ray.
 template<class Use> inline void levels(F footprint,const Square& q,const Row& r,Use&& use){
-    const float top=float(r.levels-1);F l=0.f,part=0.f;const F wide=footprint*float(1.25*r.n/(2*q.half));
-    if(any(wide>1.f)){F w=hi(1.f,wide),e=0.f;for(int z=0;z<int(top);z++){const auto big=w>1.9999999f;w=sel(big,w*.5f,w);e=sel(big,e+1.f,e);}l=e;part=sel(e>top-.5f,F(0.f),lo(1.f,w-1.f));}
-    for(int k=0;k<int(r.levels);k++){const F w=mask(1.f-part,absF(l-float(k))<.5f)+mask(part,absF(l-float(k-1))<.5f);if(any(w>0.f))use(k,w);}
+    static_assert(LEVELS<=32);
+    const F wide=footprint*float(1.25*r.n/(2*q.half));
+    if(r.levels==1||!any(wide>1.f)){use(0,F(1.f));return;}
+    // Mixed exceptional widths retain the original mask semantics,
+    // including NaN in a lane when a neighbour requested that tap.
+    // Test the product, since scaling a finite width can overflow.
+    if(_mm512_fpclass_ps_mask(wide.v,0x99)){
+        const float top=float(r.levels-1);
+        F w=hi(1.f,wide),e=0.f;
+        for(int z=0;z<int(top);++z){
+            const auto big=w>1.9999999f;
+            w=sel(big,w*.5f,w);e=sel(big,e+1.f,e);
+        }
+        const F part=sel(e>top-.5f,F(0.f),lo(1.f,w-1.f));
+        for(int k=0;k<int(r.levels);++k){
+            const F share=mask(1.f-part,absF(e-float(k))<.5f)+mask(part,absF(e-float(k-1))<.5f);
+            if(any(share>0.f))use(k,share);
+        }
+        return;
+    }
+    // Dividing by two down to [1,2) only changes the exponent. The
+    // significand keeps all the original bits of the blend. The finest
+    // and coarsest levels each have just one tap outside the pyramid.
+    const F top=float(r.levels-1),w=hi(1.f,wide);
+    const F level=lo(F(_mm512_getexp_ps(w.v)),top);
+    const F part=mask(F(_mm512_getmant_ps(w.v,_MM_MANT_NORM_1_2,_MM_MANT_SIGN_zero))-1.f,level<top);
+    // One bit per requested level. Visit those levels in increasing
+    // order, even when adjacent rays lie many levels apart at a cliff.
+    const I bits=_mm512_sllv_epi32(ivec(1),toI(level));
+    const I next=_mm512_maskz_slli_epi32(part>0.f,bits,1);
+    unsigned todo=_mm512_reduce_or_epi32(_mm512_or_si512(bits,next));
+    for(;todo;todo&=todo-1){
+        const int k=__builtin_ctz(todo);
+        const F share=mask(1.f-part,absF(level-float(k))<.5f)+mask(part,absF(level-float(k-1))<.5f);
+        use(k,share);
+    }
 }
 inline I load(const void* base,I at,int scale){return scale==1?_mm512_i32gather_epi32(at,base,1):scale==2?_mm512_i32gather_epi32(at,base,2):_mm512_i32gather_epi32(at,base,4);}
 // Number `slot` of the cells that one word holds, as it is stored.
