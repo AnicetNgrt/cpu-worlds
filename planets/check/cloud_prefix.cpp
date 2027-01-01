@@ -97,7 +97,40 @@ static bool supportedBases(const nearsky::Sky& s){
     std::printf("%d bad bases in %d wide pieces (%d with a single cell)\n",bad,total,isolated);
     return !bad;
 }
+// Between the distance table and height table, every stored interval
+// must remain monotone and return its own distance when read back.
+static bool cloudKnots(){
+    constexpr float R=10.f,top=.0316f,low=.00749f;
+    constexpr int n=airbank::cloudRows;
+    const auto& reach=airbank::cloudReach();
+    int walked=0,bad=0;
+    for(int k=0;k<=32;k++){
+        const float u=k/32.f,h=(1.f-u)*top+u*airbank::overview;
+        for(int p=0;p<64;p++){
+            F z;for(int j=0;j<16;j++)z.v[j]=(16*p+j+.5f)/1024.f;
+            const pelagic::Radial ray(R,h,(R+h)*z);
+            const F impact=sq(R+h)*(1.f-sq(z));
+            const airbank::CloudArc arc(ray,impact,top,low,u*u*(3.f-2.f*u));
+            F a=arc.point(0,0);
+            for(int i=1;i<=n;i++){
+                const F b=arc.point(float(i),reach.at[i]);
+                const F s=mix(a,b,F(.37f));
+                F row,share,from,past;
+                arc.find(s,row,share,from,past);
+                const F x=arc.point(row,reach.read(row));
+                const F y=arc.point(row+1.f,reach.read(row+1.f));
+                const F found=mix(x,y,share);
+                bad+=!all((absF(found-s)<.000003f)&(b>a-1.e-6f)&(row>-.5f)&(row<float(n))&(share>-.1f)&(share<1.1f));
+                walked+=16;
+                a=b;
+            }
+        }
+    }
+    std::printf("%d bad packets across %d cloud intervals\n",bad,walked);
+    return !bad;
+}
 int main(){
+    if(!cloudKnots())return 1;
     if(!projectedColumns()){std::fprintf(stderr,"Cloud slab projection changed\n");return 1;}
     if(!nearsky::there()){std::fprintf(stderr,"Set PERI_NEAR_SKY to a packed cloud atlas.\n");return 2;}
     if(!supportedBases(nearsky::sky()))return 1;
@@ -126,6 +159,12 @@ int main(){
                 if(i)at[i]=hi(at[i],at[i-1]);
             }
             nearsky::look(p,F(altitude),r.d,sun,r.pixel,time,at,all,rows);
+            // The compact store drops early depth rows. Its first row still
+            // has to integrate the entire column from the top of the atmosphere.
+            constexpr int first=rows-8;
+            nearsky::look(p,F(altitude),r.d,sun,r.pixel,time,at+first,shorter,rows-first);
+            wrong+=std::memcmp(all+first*fields,shorter,sizeof(F)*fields*(rows-first+1))!=0;
+            ++checked;
             for(int to:{rows/2,rows*4/5,rows-1}){
                 nearsky::look(p,F(altitude),r.d,sun,r.pixel,time,at,shorter,to);
                 wrong+=std::memcmp(all,shorter,sizeof(F)*fields*(to+1))!=0;

@@ -162,6 +162,42 @@ struct Fall {
         share=curved?sat((sq(a)-sq(q))/(sq(a)-sq(b))):sat(x-row);
     }
 };
+// At the top of the cloud shell, each ray stores its integral at distances.
+// At overview height it stores the integral where it crosses fixed heights.
+// Move the knots themselves between those positions. No second cloud walk.
+template<class Ray> struct CloudArc {
+    const Ray& ray;
+    F impact,enter,leave,rise;
+    float top,base,phase;
+    CloudArc(const Ray& r,F hit,float roof,float ground,float blend):
+        ray(r),impact(hit),top(roof),base(ground),phase(blend){
+        const F high=r.root(top,hit);
+        enter=hi(0.f,r.enter(top,high));
+        leave=hi(enter,lo(r.exit(top,high),sel((hit<sq(r.radius+base))&(r.pivot>0.f),r.enter(base,r.root(base,hit)),F(1.e3f))));
+        // A ray grazing the planet may cross a height twice. Keep distance
+        // knots for it until its own ray takes over at the limb.
+        rise=blend*mask(smooth(.0f,.02f,sqrtF(1.f-lo(1.f,hit/sq(r.radius+base)))),r.pivot>0.f);
+    }
+    inline F point(F i,F d)const{
+        const F h=base+(top-base)*(1.f-i*(1.f/cloudRows));
+        const F down=hi(0.f,ray.enter(h,ray.root(h,impact)));
+        return mix(hi(enter,lo(leave,d)),down,rise);
+    }
+    inline void find(F s,F& row,F& share,F& from,F& past)const{
+        const auto& reach=cloudReach();
+        row=F(0);
+        static_assert(cloudRows>32 && cloudRows<=64);
+        for(int step=32;step;step/=2){
+            const F i=lo(row+float(step),float(cloudRows-1));
+            row=sel(s>point(i,reach.read(i)),i,row);
+        }
+        const F a=point(row,reach.read(row)),b=point(row+1.f,reach.read(row+1.f));
+        share=sel(b>a+1.e-7f,sat((s-a)/hi(1.e-7f,b-a)),sel(s>a,F(1),F(0)));
+        // Distance rows also use the cloud's first moment to place light in
+        // a long interval. Release that correction as the knots move.
+        from=a;past=hi(s-a,0.f)*(1.f-phase);
+    }
+};
 // The rays of one camera, kept while one order is drawn. Only air.hpp looks inside.
 struct Bank;
 Bank* find(const Camera&);

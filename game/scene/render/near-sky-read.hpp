@@ -305,36 +305,50 @@ struct Round {
 };
 // What stands at a place. thick: its square is the light lost for each 1000 km; below 0 clear air. free: how far the ray
 // may go before anything can come. The rest says where in which tile, to look up its light.
-// The whirls finer than a cell: 5 m wide at the least, taken from a simulated cloud. at: in cells of 5 m.
+// Subgrid entrainment advected in the same periodic frame as the resolved cloud.
 static inline F eddy(const Sky& s,F x,F y,F z,Mask m){
     const F fx=floorF(x),fy=floorF(y),fz=floorF(z),u=x-fx,v=y-fy,w=z-fz;const I wrap=ivec(127);auto line=[&](F q,int up){return _mm512_slli_epi32(band(toI(q),wrap),up);};
-    const I x0=line(fx,0),x1=line(fx+1.f,0),y0=line(fy,7),y1=line(fy+1.f,7),z0=line(fz,14),z1=line(fz+1.f,14);const uint8_t* all=s.data+s.head.eddies;F a[4];
-    for(int k=0;k<4;k++){const I row=addi(k&1?y1:y0,k&2?z1:z0);auto one=[&](I c){return toF(_mm512_srai_epi32(_mm512_slli_epi32(_mm512_mask_i32gather_epi32(ivec(0),m,addi(row,c),all,1),24),24));};a[k]=mix(one(x0),one(x1),u);}
+    const I x0=line(fx,0),y0=line(fy,7),y1=line(fy+1.f,7),z0=line(fz,14),z1=line(fz+1.f,14);
+    const Mask seam=m&_mm512_cmpeq_epi32_mask(x0,wrap);
+    const uint8_t* all=s.data+s.head.eddies;F a[4];
+    // Both x samples fit in one word except across the periodic seam.
+    auto sample=[](I q){return toF(_mm512_srai_epi32(_mm512_slli_epi32(q,24),24));};
+    for(int k=0;k<4;k++){
+        const I row=addi(k&1?y1:y0,k&2?z1:z0);
+        const I left=_mm512_mask_i32gather_epi32(ivec(0),m,addi(row,x0),all,1);
+        I right=_mm512_srli_epi32(left,8);
+        if(seam)right=_mm512_mask_i32gather_epi32(right,seam,row,all,1);
+        a[k]=mix(sample(left),sample(right),u);
+    }
     return mix(mix(a[0],a[1],v),mix(a[2],a[3],v),w);
 }
 static inline F ln(F x){const F e=_mm512_getexp_ps(x.v),m=F(_mm512_getmant_ps(x.v,_MM_MANT_NORM_1_2,_MM_MANT_SIGN_zero)),u=(m-1.f)/(m+1.f),w=u*u;return e*.6931472f+u*(2.f+w*(.6666667f+w*.44f));}
 // cell: how far the ray goes through one cell, which is lower than wide.
-struct Here {F thick,rain,free,x=0,y=0,z=0,cell,white=0,dim=1;I kind=ivec(0),turn=ivec(0);Mask found,high;};
+struct Here {F thick,rain,free,x=0,y=0,z=0,cell,white=0,dim=1,extra=0;I kind=ivec(0),turn=ivec(0);Mask found,high;};
 // Most packets of rays are in one kind of tile at one width: then nothing needs to be gathered.
 static inline I same(const int* all,I k,Mask m){
     const I first=_mm512_broadcastd_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi32(m,k)));
     if(!(m&_mm512_cmpneq_epi32_mask(k,first)))return ivec(all[_mm_cvtsi128_si32(_mm512_castsi512_si128(first))]);
     return _mm512_mask_i32gather_epi32(ivec(0),m,k,all,4);
 }
-static inline F cells(const Sky& s,I kind,I level,F x,F y,F z,Mask m,F& wet,I& brick,bool rain,F& steep){
+static inline F cells(const Sky& s,I kind,I level,F x,F y,F z,Mask m,F& wet,I& brick,bool fine,F& variance){
     const I kl=addi(_mm512_slli_epi32(kind,3),level),n=_mm512_srlv_epi32(pick(s.n,kind),level),deep=_mm512_srlv_epi32(addi(pick(s.m,kind),_mm512_sub_epi32(_mm512_sllv_epi32(ivec(1),level),ivec(1))),level);
     const F less=F(_mm512_castsi512_ps(_mm512_slli_epi32(_mm512_sub_epi32(ivec(127),level),23)));
     const I bz=_mm512_srli_epi32(addi(deep,ivec(7)),3);const F X=x*less-.5f,Y=y*less-.5f,Z=lo(hi(z*less-.5f,0.f),toF(_mm512_slli_epi32(bz,3))-.01f);
     const F fx=floorF(X),fy=floorF(Y),fz=floorF(Z),u=X-fx,v=Y-fy,w=Z-fz;const I wrap=addi(n,ivec(-1)),ix=band(toI(fx),wrap),iy=band(toI(fy),wrap),iz=toI(fz),nb=_mm512_srli_epi32(n,3),seven=ivec(7);
     const I at=addi(_mm512_mullo_epi32(addi(_mm512_mullo_epi32(_mm512_srli_epi32(iz,3),nb),_mm512_srli_epi32(iy,3)),nb),_mm512_srli_epi32(ix,3));
     brick=_mm512_mask_i32gather_epi32(ivec(-40),m,addi(same(s.bricks,kl,m),at),s.data,4);
-    const Mask full=m&_mm512_cmpge_epi32_mask(brick,ivec(0));wet=F(0);steep=F(0);if(!full)return F(-60.f);
+    const Mask full=m&_mm512_cmpge_epi32_mask(brick,ivec(0));wet=F(0);variance=F(0);if(!full)return F(-60.f);
     const I c=addi(addi(same(s.cells,kl,full),muli(brick,729)),addi(muli(addi(muli(band(iz,seven),9),band(iy,seven)),9),band(ix,seven)));
     auto small=[](I q,int up){return toF(_mm512_srai_epi32(_mm512_slli_epi32(q,up),24));};F a[4],r[4],b[4];
-    for(int k=0;k<4;k++){const I q=_mm512_mask_i32gather_epi32(ivec(0),full,addi(c,ivec((k&1?9:0)+(k&2?81:0))),s.data,2);b[k]=small(q,8)-small(q,24);a[k]=small(q,24)+b[k]*u;if(rain)r[k]=mix(small(q,16),small(q,0),u);}
-    steep=absF(b[0]+b[1]+b[2]+b[3])*.25f+absF(a[1]+a[3]-a[0]-a[2])*.5f+absF(a[2]+a[3]-a[0]-a[1])*.5f;
-    if(rain)wet=mask(mix(mix(r[0],r[1],v),mix(r[2],r[3],v),w),full);
-    return sel(full,mix(mix(a[0],a[1],v),mix(a[2],a[3],v),w),F(-60.f));
+    for(int k=0;k<4;k++){const I q=_mm512_mask_i32gather_epi32(ivec(0),full,addi(c,ivec((k&1?9:0)+(k&2?81:0))),s.data,2);b[k]=small(q,8)-small(q,24);a[k]=small(q,24)+b[k]*u;r[k]=mix(small(q,16),small(q,0),u);}
+    // The local subgrid variance is continuous across voxel faces. At a face
+    // both polynomials reduce to the same four samples, unlike a cell slope.
+    const F y0=mix(a[0],a[1],v),y1=mix(a[2],a[3],v);
+    if(fine)variance=u*(1.f-u)*mix(mix(sq(b[0]),sq(b[1]),v),mix(sq(b[2]),sq(b[3]),v),w)
+        +v*(1.f-v)*mix(sq(a[1]-a[0]),sq(a[3]-a[2]),w)+w*(1.f-w)*sq(y1-y0);
+    wet=mask(mix(mix(r[0],r[1],v),mix(r[2],r[3],v),w),full);
+    return sel(full,mix(y0,y1,w),F(-60.f));
 }
 // How much of a cloud is gone. A cloud stands or not as a whole, by its rank among all of the tile and by the cover at
 // its middle. Where two pieces meet both leave out clouds, so that together they cover as much as each does alone: with
@@ -374,6 +388,12 @@ static inline F held(const Border& b,const Round::Held* all,int k,F U,F V_){
 }
 static inline F gone(const Sky& s,Round& r,int deck,int k,F x,F y,F u,F v,F off,Mask m){
     r.ranks(deck,k,m);const Round::Held& h=r.held[deck][k];const F soft=pick(s.soft,h.kind);
+    if(deck){
+        // The ice concentration follows a continuous saturation deficit fitted
+        // to the projected columns. A crystal trail thins along its own path.
+        const F deficit=1.f-mix(mix(h.corner[0],h.corner[1],u),mix(h.corner[2],h.corner[3],u),v);
+        return sel(deficit>0.f,128.f*sq(deficit),24.f*deficit);
+    }
     const Mask detail=m&((off>0.f-widest)|(h.corner[0]<1.f)|(h.corner[1]<1.f)|(h.corner[2]<1.f)|(h.corner[3]<1.f));
     const F simple=hi(F(-24.f),(1.f-mix(mix(h.corner[0],h.corner[1],u),mix(h.corner[2],h.corner[3],u),v))*24.f);
     if(!detail)return simple;
@@ -401,7 +421,7 @@ static inline void stand(const Sky& s,Round& r,V pos,Mask who,F& u,F& v){
     const F fx=lo(hi(floorF(p.x),0.f),n),fy=lo(hi(floorF(p.y),0.f),n),zero=0;u=p.x-fx;v=p.y-fy;r.face=p.face;r.x=p.x-.5f;r.y=p.y-.5f;const int row=s.line();
     const I id=addi(muli(addi(muli(p.face,row),toI(fy)),row),toI(fx));const Mask fresh=who&_mm512_cmpneq_epi32_mask(id,r.cell);if(fresh)r.enter(id,fresh);
 }
-static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,Mask who,Here& out,bool rain=true){
+static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,Mask who,Here& out){
     F u,v;stand(s,r,pos,who,u,v);
     const F high=height-sea,steep=absF(up)+.012f;out.thick=F(-1.e4f);out.rain=F(0);out.found=out.high=0;out.cell=F(1.f);
     // Sheets that overlap pass into one another: how much light all of them take, and their shares.
@@ -422,25 +442,31 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
             const F over=high-h.q[13],inside=pick(s.inside,h.kind);
             // Below the base the rain has the way to the ground that it had in the tile.
             const F z=inside+sel(over<0.f,over*(deck?h.q[14]:inside/h.q[13]),over*h.q[14]),top=toF(pick(s.m,h.kind));
-            const F gap=hi(over-(top-inside)/h.q[14],(pick(s.first,h.kind)-z)/sel(over<0.f,deck?h.q[14]:inside/h.q[13],h.q[14]));
+            const F first=pick(s.first,h.kind),heightCell=1.f/h.q[14];
+            const F gap=hi(over-(top-inside)*heightCell,(first-z)/sel(over<0.f,deck?h.q[14]:inside/h.q[13],h.q[14]));
             const Mask in=on&~(gap>0.f);
-            out.free=sel(on&~in,lo(out.free,gap/steep+.00004f),out.free);if(!in)continue;
+            // A large angular footprint can cover the entire depth of a
+            // cloud. Bound the vertical distance by the physical layer
+            // even then, including empty bricks near its illuminated top.
+            // One ray must cross at least three intervals in every layer.
+            const F slab=(top-first)*heightCell*0.33333333f;
+            out.free=sel(on,lo(out.free,sel(in,slab/steep,gap/steep+.00004f)),out.free);
+            if(!in)continue;
             const V rel=pos-V(h.q[0],h.q[1],h.q[2]);const V along(h.q[3],h.q[4],h.q[5]);
             const F x=dot(rel,along)+h.q[6]+h.q[8]*r.since,y=dot(rel,h.side)+h.q[7]+h.q[9]*r.since,wide=pick(s.wide,h.kind);
             const F fit=hi(1.f,size*1.4f/wide),octave=floorF(F(_mm512_getexp_ps(fit.v)));const I deepest=pick(s.deepest,h.kind),level=_mm512_min_epi32(toI(octave),deepest);
-            I brick;F wet,steep_;F t=cells(s,h.kind,level,x,y,z,in,wet,brick,rain,steep_);Mask full=in&_mm512_cmpge_epi32_mask(brick,ivec(0));
+            I brick;F wet,variance;F t=cells(s,h.kind,level,x,y,z,in,wet,brick,!deck&&s.head.eddies&&(in&(size<21.e-6f)),variance);Mask full=in&_mm512_cmpge_epi32_mask(brick,ivec(0));
             // The stored quantities are signed square roots of extinction. Interpolate the actual extinction where the cloud is present.
             const F next=F(_mm512_getmant_ps(fit.v,_MM_MANT_NORM_1_2,_MM_MANT_SIGN_zero))-1.f;
             // Even an empty fine brick can border the support of a nonempty parent.
             if(const Mask two=in&(next>0.f)&_mm512_cmpge_epi32_mask(brick,ivec(-1))&_mm512_cmplt_epi32_mask(level,deepest)){
-                I b2;F w2,s2;const F t2=cells(s,h.kind,addi(level,ivec(1)),x,y,z,two,w2,b2,rain,s2);
+                I b2;F w2,s2;const F t2=cells(s,h.kind,addi(level,ivec(1)),x,y,z,two,w2,b2,false,s2);
                 full|=two&_mm512_cmpge_epi32_mask(b2,ivec(0));
                 const auto average=[&](F a,F b){
                     const F depth=mix(sq(hi(a,0.f)),sq(hi(b,0.f)),next);
                     return sel(two,sel(depth>0.f,sqrtF(depth),mix(a,b,next)),a);
                 };
-                t=average(t,t2);if(rain)wet=average(wet,w2);
-                steep_=sel(two,mix(steep_,s2,next),steep_);
+                t=average(t,t2);wet=average(wet,w2);
             }
             const Mask clear=in&~full;const F lacks=0.f-t;
             const F spacing=lo(fit,F(_mm512_castsi512_ps(_mm512_slli_epi32(addi(deepest,ivec(127)),23))));
@@ -453,16 +479,36 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
             }
             if(!full)continue;
             F much(1.f);if(deck)r.veil(full,u,v,up,much,out.white);const F gain=pick(s.gain,h.kind)*much;const Mask some=full&((t>-26.f)|(wet>0.f));if(some){const F less=gone(s,r,deck,k,x,y,u,v,off,some);t=sel(some,t-less,t);wet=sel(some,wet*sat(1.f-less*(1/90.f)),wet);}
-            const F wideNow=pick(s.wide,h.kind)*1.e6f,close=s.head.eddies?sat(1.5f-size*(1.e6f/14.f)):F(0);const Mask fine=some&(close>0.f)&(absF(t)<70.f);
-            if(fine){const F r=wideNow*(1/5.f);t=sel(fine,t+close*eddy(s,x*r,y*r,z*pick(s.step,h.kind)*(1.e6f/5.f),fine)*steep_*(1/40.f)*.33f*sat(1.3f-absF(t)*(1/54.f)),t);}
+            F extra(0.f);
+            const F close=s.head.eddies?sat(1.5f-size*(1.e6f/14.f)):F(0);const Mask fine=deck?0:some&(close>0.f)&(t>-26.f)&(t<70.f);
+            if(fine){
+                // An orthogonal lattice with integer coefficients. Its rows have
+                // length three, so successive samples stay correlated. The
+                // wind may wrap by a whole tile without a phase jump.
+                const F w=eddy(s,x+2.f*(y+z),y+2.f*(x-z),2.f*(y-x)-z,fine);
+                // Fade at both the sparse support boundary and the weather-adjusted edge.
+                const F edge=sat((26.f-hi(lacks,0.f-t))*(1.f/22.f))*sat((70.f-absF(t))*(1/54.f));
+                const F delta=mask(close*w*sqrtF(lo(variance,F(1024.f)))*(1.05f/40.f)*edge,fine);
+                t=t+delta;
+                // Correlated path to the sun-facing side of this eddy. The
+                // smooth part of the density is already in the solar field.
+                extra=delta*gain*gain*wide*(1.f/3.f)*hi(t+16.f,0.f);
+            }
             const F state=(t+mask(F(16.f)*sat(t*.25f),t>0.f))*gain;const Mask flat=full&~(pick(s.soft,h.kind)<widest);
             const F part=sel(h.oneX,1.f,sat(.5f-(absF(dx)-.5f)*(.5f/widest)))*sel(h.oneY,1.f,sat(.5f-(absF(dy)-.5f)*(.5f/widest)))*sat(t*.05f);
             if(flat){sheet[deck]=sheet[deck]+mask(part*state*state,flat);shares[deck]=shares[deck]+mask(part,flat);}
             const F weighed=sel(flat&(state>0.f),state*part,state);const Mask best=full&((weighed>most)|~out.found);most=sel(best,weighed,most);out.thick=sel(best&~flat,hi(state,out.thick),out.thick);
-            out.rain=sel(full,hi(out.rain,wet*gain*.1f),out.rain);out.x=sel(best,x,out.x);out.y=sel(best,y,out.y);out.z=sel(best,z,out.z);out.kind=_mm512_mask_mov_epi32(out.kind,best,h.kind);out.turn=_mm512_mask_mov_epi32(out.turn,best,h.turn);out.cell=sel(full,lo(out.cell,sel(lacks>0.f,.8f+2.2f*sat(lacks*(1/40.f)-.4f)*sat(2.f-spacing),1.f)*spacing/hi(hi(absF(dot(way,along)),absF(dot(way,h.side))),absF(up)*h.q[14])),out.cell);out.found|=best;out.high=deck?out.high|best:out.high&~best;
+            out.extra=sel(best,extra,out.extra);
+            out.rain=sel(full,hi(out.rain,wet*gain*.1f),out.rain);out.x=sel(best,x,out.x);out.y=sel(best,y,out.y);out.z=sel(best,z,out.z);out.kind=_mm512_mask_mov_epi32(out.kind,best,h.kind);out.turn=_mm512_mask_mov_epi32(out.turn,best,h.turn);
+            // Grow the step smoothly only in dry air, beginning 16 units
+            // below saturation. Crossing zero must not change its length.
+            out.cell=sel(full,lo(out.cell,(1.f+2.f*sat(lacks*(1/40.f)-.4f)*sat(2.f-spacing))*spacing/hi(hi(absF(dot(way,along)),absF(dot(way,h.side))),absF(up)*h.q[14])),out.cell);out.found|=best;out.high=deck?out.high|best:out.high&~best;
         }
     }
-    for(int d=0;d<2;d++){const Mask any=shares[d]>0.f;if(any)out.thick=sel(any,hi(out.thick,F(_mm512_sqrt_ps((sheet[d]/hi(shares[d],1.e-9f)).v))),out.thick);}
+    // Missing neighbours are clear air. Dividing by just the cloudy
+    // weights cancels the last piece's fade and cuts a hard square in
+    // the sky. Renormalise only when corners overlap by more than one.
+    for(int d=0;d<2;d++){const Mask any=shares[d]>0.f;if(any)out.thick=sel(any,hi(out.thick,F(_mm512_sqrt_ps((sheet[d]/hi(shares[d],1.f)).v))),out.thick);}
     out.thick=sel(out.found&~(out.thick>0.f),lo(most,0.f),out.thick);
     if(const Mask low=out.found&~out.high)out.dim=mix(r.dim(low,u,v),F(1),sat((high-lid)*1000.f+1.f));   // tops that reach the high deck stand in the open
 }
@@ -529,12 +575,12 @@ void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,
         const Mask ask=cloud&~(known&even&_mm512_cmpeq_epi32_mask(h.kind,kind));even=cloud&ask;kind=_mm512_mask_mov_epi32(kind,cloud,h.kind);
         if(ask){
             const Glow g=glow(s,pos,sun,h.kind,h.turn,h.x,h.y,h.z,ask);
-            // Straight light: the nearest cloud toward the sun looked at cell by cell, farther cloud from the store of light.
-            const F look_=sat(2.f-size*1.e4f)*smooth(.08f,.35f,dot(pos,sun)*(1/R));const Mask near_=ask&(look_>0.f)&~h.high;F straight=sq(sq(sq(lo(1.f,g.straight*1.02f))));
-            // More cloud there than here darkens, less brightens: so wide rays, which do not look, are as bright on average.
-            // Under a low sun that look runs along the top of a deck, where there is always more cloud than at its edge: then none.
-            if(near_){Here q;const F far=pick(s.wide,h.kind)*(4.f*.34f);find(s,round,pos+sun*far,height+far*dot(pos,sun)*(1/R),F(1),sun,hi(size,h.cell),near_,q,false);
-                const F v=hi(q.thick,0.f),own=hi(h.thick,0.f),more=(v*v-own*own)*pick(s.wide,h.kind)*(4.f*.8f),less=daylight::transmission(absF(more));straight=sel(near_,straight*mix(F(1),sel(more>0.f,less,2.f-less),look_),straight);}
+            // The atlas stores the unscattered solar beam in eighth-root space.
+            F straight=sq(sq(sq(lo(1.f,g.straight*1.02f))));
+            if(ask&(absF(h.extra)>0.f)){
+                const F pass=daylight::transmission(absF(h.extra));
+                straight=lo(F(1),straight*sel(h.extra>0.f,pass,2.f-pass));
+            }
             // Ice is mostly thicker than that of its tile (depth .5): then it sends back what its place in the weather says.
             const F old=g.old+mask(hi(dot(pos,sun)*(1/R),0.f)*2.f*h.white*mix(F(1),lo(1.7f,hi(.3f,g.young*3.f)),F(.4f)),h.high);
             // Under a high deck: less light, and of what comes straight or nearly so least.
@@ -557,9 +603,11 @@ void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,
         // the step to the last requested row made a shared ray depend on request order.
         const Mask on=live&(t<end)&(sum[4]>.008f)&_mm512_cmple_epi32_mask(next,ivec(to));
         // Far away a step may be longer, but never more than a part of a cloud's height: a flat ray meets hundreds of clouds.
+        // Keep the near step independent of density. A long jump after
+        // crossing a thin edge can otherwise skip the rest of that cloud.
         // Ice is thin and smooth: a step there may be several cells.
         const F stride=lo(t*.004f,.00005f/(absF(up)+.007f));
-        const F go=lo(h.free,sel(h.found,hi(stride,h.cell*sel(h.thick>0.f,lo(sel(h.high,4.f,3.f),hi(F(.7f),.3f/hi(1.e-3f,h.thick*h.thick*h.cell))),sel(h.high,1.3f,1.f))),F(1.f)));t=sel(on,lo(end,t+hi(go,.00001f)),t);live=on|back;
+        const F go=lo(h.free,sel(h.found,hi(stride,h.cell*sel(h.high,2.3f,.77f)),F(1.f)));t=sel(on,lo(end,t+hi(go,.00001f)),t);live=on|back;
     }
     while(const Mask due=_mm512_cmple_epi32_mask(next,ivec(to)))store(due,sum);
 }

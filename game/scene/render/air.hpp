@@ -21,10 +21,25 @@ inline void condensed(I uv,double seconds,F& low,F& high){
 #include "near-sky-read.hpp"
 namespace airbank {
 struct Bank {
-    Camera camera{};bool used=false;
+    Camera camera{},clouds{};bool used=false;
+    // Tilt the angular grid halfway between screen axes and diagonals,
+    // avoiding a sample through the centre of every other screen column.
+    // 1 / 1.75^2 is just under the combined budget 1/8^2 + 1/4^2 + 1/2^2.
+    static constexpr float scale=2.f/1.75f;
+    Sheet<2,5,8> bottom;
+    Fine column;
     Gas gas;CloseGas closeGas;Coarse coarse;Close close;Fine fine;
     float height=0;                                            // of the eye over the ground, in 1000 km
     void open(const Camera& c){camera=c;used=true;gas.open(c);closeGas.open(c);coarse.open(c);close.open(c);fine.open(c);
+        constexpr float a=.92387953251f,b=.38268343236f;
+        const auto r=c.right,u=c.up;
+        clouds=c;
+        clouds.w=int(std::ceil((c.w*a+c.h*b)*scale))+1;
+        clouds.h=int(std::ceil((c.h*a+c.w*b)*scale))+1;
+        clouds.tanHalf=(c.tanHalf/c.h)*(clouds.h/scale);
+        clouds.right={r.x*a-u.x*b,r.y*a-u.y*b,r.z*a-u.z*b};
+        clouds.up={r.x*b+u.x*a,r.y*b+u.y*a,r.z*b+u.z*a};
+        column.open(clouds);bottom.open(clouds);
         height=1;
         if(c.nearBody==0){geo::Frame ground;ground.camera(0,c);height=ground.clearance*1.e-6f;}
     }
@@ -309,7 +324,16 @@ template<int clear,class Wide,class Close,class Fine,class March> static inline 
 // All cloud between the eye and a depth, for 16 pixels. alone: how much of it comes from the pixel's own ray in any case.
 pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,const Camera& c,const airbank::Spot& spot,V d,F s,F alone)const{
     F row,share,q[5]={F(0),F(0),F(0),F(1),F(0)},rest,from=0,past=0;const F* behind_=nullptr;
-    if(above())cloudFall().find(len(p+d*s)-R,row,share);
+    // Above the top of the cloud shell, move the knots of each shared ray
+    // from logarithmic distance to height. Every ray is still traced once.
+    const bool bend=nearsky::there() && altitude>outer && !above();
+    const float x=bend?(altitude-outer)/(airbank::overview-outer):0.f;
+    const float swing=x*x*(3.f-2.f*x);
+    if(bend){
+        const pelagic::Radial ray(R,altitude,-dot(p,d));const V foot=p+d*ray.pivot;
+        airbank::CloudArc(ray,dot(foot,foot),outer,inner,swing).find(s,row,share,from,past);
+        behind_=&past;
+    }else if(above())cloudFall().find(len(p+d*s)-R,row,share);
     else{
         const auto& reach=airbank::cloudReach();reach.find(s,row,share);
         // Only the part of a row inside the heights of clouds has any.
@@ -320,11 +344,17 @@ pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,co
         const F b=lo(lo(reach.read(row+1.f),shell.exit(top,high)),sel((impact<sq(R+bottom))&(shell.pivot>0.f),shell.enter(bottom,deep),F(1.e3f)));
         share=sel(b>a+1.e-7f,sat((s-a)/hi(1.e-7f,b-a)),sel(s>a,F(1),F(0)));from=a;past=hi(s-a,0.f);behind_=&past;
     }
-    const auto march=[&](const airbank::Rays& r,float spacing,F* rows,int a,int b){
+    const auto march=[&](const airbank::Rays& r,float spacing,F* rows,int a,int b,int first=0){
         const auto& reach=airbank::cloudReach();const auto levels=cloudFall();
         const pelagic::Radial shell(R,altitude,-dot(p,r.d));const V foot=p+r.d*shell.pivot;const F impact=dot(foot,foot);
         F at[airbank::cloudRows+1];
-        for(int i=0;i<=b;i++){at[i]=stand(reach,levels,shell,impact,i);if(i)at[i]=hi(at[i],at[i-1]);}
+        if(bend){
+            const airbank::CloudArc arc(shell,impact,outer,inner,swing);
+            for(int i=0;i<=b;i++){
+                at[i]=arc.point(F(float(first+i)),F(reach.at[first+i]));
+                if(i)at[i]=hi(at[i],at[i-1]);
+            }
+        }else for(int i=0;i<=b;i++){at[i]=stand(reach,levels,shell,impact,first+i);if(i)at[i]=hi(at[i],at[i-1]);}
         // Simulated clouds are read as fine as one pixel by every ray: a coarser reading is brighter under a low sun, and rays of two kinds would not meet.
         const F width=nearsky::there()?r.pixel:r.pixel*spacing;
         if(!a){cloudRows(air,r.d,width,at,rows,b);return;}
@@ -335,7 +365,29 @@ pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,co
         for(int i=5*(a+1);i<5*(b+1);i++)rows[i]=more[i];
     };
     if(!any(alone<1.f))rest=0;
-    else rest=look<3>(bank.coarse,bank.close,bank.fine,c,spot,row,share,q,march,behind_,&from);
+    else if(nearsky::there()){
+        const auto sample=airbank::Spot(bank.clouds,d);
+        const auto read=[&](auto& sheet,int first){
+            // The physical beam has its original pixel width. Only the
+            // direction grid is tilted and has a different spacing.
+            const auto fill=[&](airbank::Rays r,float spacing,F* rows,int a,int b){
+                r.pixel=r.pixel*bank.scale;
+                march(r,spacing,rows,a,b,first);
+            };
+            const auto at=sheet.around(sample);
+            const F low=row-float(first);
+            ready(sheet,bank.clouds,at,int(_mm512_reduce_max_ps(low.v))+1,0xffff,fill);
+            gather<3>(sheet,at,low,share,q,nullptr,behind_,&from);
+        };
+        // In orbit most requests end near the ground. Keep only the last
+        // eight depth intervals there, still integrating from the top of
+        // the atmosphere. The corresponding rows are bit-identical.
+        constexpr int first=airbank::cloudRows-decltype(bank.bottom)::count;
+        const int offset=bend&&swing<.045f?airbank::cloudRows/2:first;
+        if((bend||above())&&!any((row < float(offset))|(row > float(offset+decltype(bank.bottom)::count-1))))read(bank.bottom,offset);
+        else read(bank.column,0);
+        rest=F(0);
+    }else rest=look<3>(bank.coarse,bank.close,bank.fine,c,spot,row,share,q,march,behind_,&from);
     // Grains of cloud as small as a pixel: the pixel's own rays.
     const F own=nearsky::there()?alone:hi(alone,smooth(.10f,.30f,rest));const Mask who=own>0.f;
     if(any(who)){
