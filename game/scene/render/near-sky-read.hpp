@@ -137,6 +137,24 @@ struct Sky {
     int line()const{return head.weather+2;}
     int count()const{return 6*line()*line();}
     const Place& place(int f,int x,int y)const{const int w=head.weather;return reinterpret_cast<const Place*>(data+head.map)[(size_t(f)*w+std::clamp(y,0,w-1))*w+std::clamp(x,0,w-1)];}
+    // A wide storm has ONE transform, even if it occupies only a corner of
+    // its footprint. The owning cell must always take part. Looking only in
+    // the centre 3 by 3 can miss it entirely and put the cloud at sea level.
+    // For a one-cell piece retain the neighbourhood smoothing.
+    void profile(Piece& q,int face,int deck,int kind,int X0,int Y0,int span)const{
+        const int lo=span>1?-span/2:-1,hi=span>1?lo+span:2;
+        float base=0,rise=0;
+        int many=0;
+        for(int y=Y0+lo;y<Y0+hi;y++)for(int x=X0+lo;x<X0+hi;x++){
+            const Place& p=place(face,x,y);
+            if((deck?p.kind>>4:p.kind&15)!=kind)continue;
+            base+=deck?p.highBase*80.e-6f:p.base*40.e-6f;
+            rise+=deck?1.f:p.stretch*(1.f/64);
+            many++;
+        }
+        q.base=std::max(base/float(many),40.e-6f);
+        q.rise=1.e6f*float(many)/(head.kind[kind].step*std::max(rise,.1f));
+    }
     // The piece of a cell, made when the first ray meets it. x, y count from the cell beyond the edge of the face.
     // Write the tag last, after all the values that readers share.
     void make(int deck,int id)const{
@@ -171,8 +189,7 @@ struct Sky {
                 const cube::D u=cube::unit(cube::direction(own.face,(2*X0+3)/double(w)-1,(2*Y0+1)/double(w)-1)-up);const double c=cube::dot(u,along)/size,s=cube::dot(cube::cross(up,u),along)/size,l=126/std::max(std::hypot(c,s),1e-9);
                 q.turn[0]=int8_t(std::lround(c*l));q.turn[1]=int8_t(std::lround(s*l));
             }
-            float base=0,rise=0;int many=0;for(int b=Y0-1;b<=Y0+1;b++)for(int a=X0-1;a<=X0+1;a++){const Place& n=place(own.face,a,b);if((deck?n.kind>>4:n.kind&15)==kind)base+=deck?n.highBase*80.e-6f:n.base*40.e-6f,rise+=deck?1.f:n.stretch*(1.f/64),many++;}
-            q.base=std::max(base/float(std::max(many,1)),40.e-6f);q.rise=1.e6f*float(std::max(many,1))/(k.step*std::max(rise,.1f));
+            profile(q,own.face,deck,kind,X0,Y0,span);
         }
         // Which cells beside it, x - 1, x + 1, y - 1, y + 1, belong to the same piece of a wider tile.
         uint32_t one=0;for(int e=0;e<4;e++){const int a=X+(e<2?e*2-1:0),b=Y+(e<2?0:e*2-5);if(a<0||a>=w||b<0||b>=w||a/span!=X/span||b/span!=Y/span)continue;const Place& n=place(own.face,a,b);if((deck?n.kind>>4:n.kind&15)==kind)one|=1u<<e;}

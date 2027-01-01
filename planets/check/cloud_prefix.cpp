@@ -65,9 +65,42 @@ static bool projectedColumns(){
     // column zero, and the original rain byte stays intact.
     return p[0]==aligned&&p[2]==alternate&&p[2*81]==last&&p[2*8]==p[0]&&p[1]==17;
 }
+// Walk by tile, not by centre. Isolated storm cells along the first row
+// and column used to fall outside the height calculation for the tile.
+static bool supportedBases(const nearsky::Sky& s){
+    const int n=s.head.weather;
+    int total=0,isolated=0,bad=0;
+    for(int k=0;k<15;k++){
+        const auto& t=s.head.kind[k];
+        const int span=t.span;
+        if(!t.n||span<2)continue;
+        for(int f=0;f<6;f++)for(int y=0;y<n;y+=span)for(int x=0;x<n;x+=span){
+            for(int d=0;d<2;d++){
+                int count=0,height=0,stretch=0;
+                for(int v=0;v<span;v++)for(int u=0;u<span;u++){
+                    const auto& p=s.place(f,x+u,y+v);
+                    if((d?p.kind>>4:p.kind&15)!=k)continue;
+                    count++;
+                    height+=d?2*p.highBase:p.base;
+                    stretch+=d?64:p.stretch;
+                }
+                if(!count)continue;
+                total++;isolated+=count==1;
+                nearsky::Piece q{};
+                s.profile(q,f,d,k,x+span/2,y+span/2,span);
+                const double base=std::max(40.,40.*height/count);
+                const double rise=1.e6*64.*count/(t.step*stretch);
+                bad+=!(std::abs(q.base*1.e6-base)<.01&&std::abs(q.rise/rise-1.)<2.e-6);
+            }
+        }
+    }
+    std::printf("%d bad bases in %d wide pieces (%d with a single cell)\n",bad,total,isolated);
+    return !bad;
+}
 int main(){
     if(!projectedColumns()){std::fprintf(stderr,"Cloud slab projection changed\n");return 1;}
     if(!nearsky::there()){std::fprintf(stderr,"Set PERI_NEAR_SKY to a packed cloud atlas.\n");return 2;}
+    if(!supportedBases(nearsky::sky()))return 1;
     const double time=nearsky::sky().head.time;
     const V sun=norm(V(sunDir));
     constexpr int rows=airbank::cloudRows,fields=nearsky::fields;
