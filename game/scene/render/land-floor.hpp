@@ -119,5 +119,5 @@ IN_FRAME V colour(V n,V fixed)
 #else
 ;
 #endif
-inline const bool on=[]{const char* q="1";const bool y=q&&*q=='1';if(y)foliage::Field::landFloor=&colour;return y;}();
+// The drawing unit installs this light source with the canopy survey.
 }

@@ -7318,6 +7318,16 @@ IN_TREES const Survey& survey(){
     return population;
 }
 }
+#ifndef PERI_ROOTS_ONLY
+namespace peri::geo::newland {
+// Before the first camera. The height-only server reads the same root
+// addresses without constructing any of the optical fields.
+inline const bool projectedCover=[]{
+    foliage::Field::landFloor=&landFloor::colour;
+    return resolveCover();
+}();
+}
+#endif
 #endif
 #include "leaf-inventory.hpp"
 #ifdef PART_SPROUT

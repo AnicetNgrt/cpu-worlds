@@ -88,7 +88,7 @@ inline V reflectance(const Column& c){
     return rootPower(mix(floorPower(c),c.foliage*c.foliage,c.crowns));
 }
 struct BedWater { F dry,rain,water; };
-template<bool defer=false>
+template<bool defer=false,bool soilOnly=false>
 Column sample(V n,const climate::Air& air,const ecology::Field& g,const province::Groundwater& b,
                      bool rebuild=false,const BedWater* bed=nullptr)
 #ifdef PART_FRAME
@@ -187,7 +187,7 @@ Column sample(V n,const climate::Air& air,const ecology::Field& g,const province
     if(any(known>0.f))c.herb=mix(c.herb,V(.500f,.455f,.365f),known*(1.f-today.green)*(g.grass+g.sedges+.6f*g.tundra)/hi(.001f,meadow));      // straw stands where grass sleeps
     // Snow is white. Only old coarse snow swallows a little red (Warren 1982).
     c.snow=mix(V(.752f,.761f,.775f),V(.956f,.959f,.963f),sat(.30f+.627f*deposit));
-    if(!defer||!cover::active.roots){
+    if constexpr(!soilOnly)if(!defer||!cover::active.roots){
         F h=7790.f+c.elevation;
         auto forest=stand(c,n,h,rebuild||cover::active.regional(),rebuild||cover::active.grouped());
         c.foliage=forest.pigment;
@@ -206,8 +206,10 @@ inline Column sample(V n,const climate::Air& air,const ecology::Field& guilds){
 inline Column sample(V n){
     return sample(n,climate::sample(n),ecology::region(n));
 }
-inline Column regenerate(V n){
-    return sample(n,climate::sample(n),ecology::region(n),province::district7302(n),true);
+inline Column substrate(V n){
+    // Placement is shared with the collision server. It precedes the
+    // reduction of the plants that were admitted on that substrate.
+    return sample<false,true>(n,climate::sample(n),ecology::region(n),province::district7302(n),true);
 }
 inline V mirrored(V n,F altitude){
     auto supply=province::district7302(n);supply.elevation=altitude;

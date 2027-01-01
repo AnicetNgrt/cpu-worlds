@@ -151,7 +151,12 @@ struct Orbit {
         }
     }
 };
-inline Orbit orbit;
+// Construct after the survey has published all the current leaf records.
+// Never destroy or patch a hierarchy that a worker can already be reading.
+inline const Orbit& orbit(){
+    static const Orbit value;
+    return value;
+}
 struct Palette {
     Block pigment[4];
     explicit Palette(const Parent& p,int octave=-1){
@@ -343,7 +348,7 @@ template<class Value> struct Hierarchy {
     }
     Value fetch(Index p,int octave){
         if(octave<0){
-            auto q=orbit.mip[-octave-1].get(p.x+p.y*(size>>-octave));
+            auto q=orbit().mip[-octave-1].get(p.x+p.y*(size>>-octave));
             if constexpr(std::is_same_v<Value,Population>)return {q.area};
             else return q;
         }
@@ -366,7 +371,7 @@ template<class Value> struct Hierarchy {
         // A four-cell footprint folds only at a chart boundary. Use
         // adjacent aligned pairs for the entire interior of each level.
         if(unsigned(i)<unsigned(n-1)&&unsigned(j)<unsigned(n-1)){
-            auto& base=orbit.mip[-octave-1];
+            auto& base=orbit().mip[-octave-1];
             int p=i+n*j;
             auto low=base.get(p).blend(base.get(p+1),a);
             auto high=base.get(p+n).blend(base.get(p+n+1),a);

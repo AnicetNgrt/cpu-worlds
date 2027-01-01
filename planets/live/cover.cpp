@@ -4,6 +4,12 @@
 #include <vector>
 #include "core.h"
 #include "terrain.hpp"
+#include "habitat-window.hpp"
+#include "aurelia.hpp"
+#include "iris.hpp"
+#include "ring-path.hpp"
+#include "bounds.hpp"
+#include "garden.hpp"
 int main(int argc, char** argv) {
   using namespace peri; if (argc < 2 || !plates::pelagos().header || !biosphere::active.header) return 2;
   constexpr int n = cover::size, lanes = 16; std::vector<cover::Parent> all(size_t(n) * n);

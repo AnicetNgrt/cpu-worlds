@@ -1,5 +1,6 @@
 #pragma once
 #include "budget.hpp"
+#include <memory>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -41,6 +42,13 @@ struct Map {
     const Header* head=nullptr;
     const Parent* roots=nullptr;
     size_t bytes=0;
+    // The map is the authored distribution of root addresses shared with
+    // the simulator. The optical record is rebuilt from the current world.
+    std::unique_ptr<Parent[]> current;
+    void publish(std::unique_ptr<Parent[]> cells){
+        current=std::move(cells);
+        roots=current.get();
+    }
     Map(const char* path){
         if(!path)path="maps/pelagos.pco";
         if(!*path)return;
@@ -69,16 +77,14 @@ struct Map {
         head=header;roots=reinterpret_cast<const Parent*>(header+1);
     }
     const Parent& at(Index p)const{return roots[p.x+size*p.y];}
-    bool projected()const{return head&&head->reserved[0]==projectedCrowns;}
-    // Older CRW1 maps already store one native pigment distribution.
-    // Preserve it on every path. Earlier maps and map-free worlds
-    // reconstruct the crown integral directly from the local guilds.
-    bool grouped()const{return !projected()||head->reserved[1]==standPigments;}
+    bool projected()const{return current||(head&&head->reserved[0]==projectedCrowns);}
+    bool grouped()const{return current||!projected()||head->reserved[1]==standPigments;}
     bool regional()const{return grouped()||head->reserved[1]==regionalPigments;}
-    bool heath()const{return !head||head->reserved[2]==regionalHerb;}
+    bool heath()const{return current||!head||head->reserved[2]==regionalHerb;}
     Map(const Map&)=delete;
     Map& operator=(const Map&)=delete;
     ~Map(){if(head)munmap(const_cast<Header*>(head),bytes);}
 };
-inline const Map active(std::getenv("PERI_COVER"));
+inline Map inventory(std::getenv("PERI_COVER"));
+inline const Map& active=inventory;
 }
