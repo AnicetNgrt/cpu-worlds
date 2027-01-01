@@ -840,22 +840,18 @@ struct TreeRange{
         }
         unsigned faces=charts(eye,reach);
         const bool shared=(faces&(faces-1))!=0;
-        // A grazing telephoto chart can span many periods in one
-        // direction. The first eight distinct tiles in each set are
-        // enough to fill it. Continue to test every subsequent tile
-        // and build its exact roots on demand, without flushing the
-        // useful prefix on each scan of the same region.
-        uint8_t visits[32*32];
-        uint8_t* used=scaleFactor>8.f?visits:nullptr;
-        if(used)std::fill_n(visits,32*32,uint8_t(0));
-        for(;faces;faces&=faces-1)projectChart(garden,c,frame,eye,d,__builtin_ctz(faces),shared,used,shell);
+        // A grazing telephoto chart can span many periods of the cache.
+        // Keep its new roots on the projection while preserving the local
+        // set for nearby ground.
+        const bool telephoto=scaleFactor>8.f;
+        for(;faces;faces&=faces-1)projectChart(garden,c,frame,eye,d,__builtin_ctz(faces),shared,telephoto,shell);
     }
 #else
     ;
 #endif
     #include "grove-scope.hpp"
     IN_TREES void projectChart(const Garden& garden,const Camera& c,const Frame& frame,
-                      const double* eye,double d,int axis,bool shared,uint8_t* used,const Inhabited& shell)
+                      const double* eye,double d,int axis,bool shared,bool telephoto,const Inhabited& shell)
 #ifdef PART_TREES
     {
         const float scaleFactor=garden.lens.geometry;
@@ -982,21 +978,18 @@ struct TreeRange{
             il=std::max(il,i0-margin);ir=std::min(ir,i0+margin);
             jl=std::max(jl,j0-margin);jr=std::min(jr,j0+margin);
         }
-        // A first pass names the stands that are not in store. Each is one
-        // item for all threads. The second pass then finds every one made.
-        std::vector<std::pair<int,int>> missing;
-        std::vector<std::shared_ptr<const Tile>> fresh;
-        auto make=[&](int pass){
-            if(pass)return;
-            if(used)fresh.resize(missing.size());
-            garden.crew->run(missing.size(),[&](size_t k){
-                if(!used){local(axis,sign,missing[k].first,missing[k].second,garden.sun);return;}
-                auto own=std::make_shared<Tile>();
-                own->generate(axis,sign,missing[k].first,missing[k].second,garden.sun);
-                fresh[k]=own;Aside::put(fresh[k]);
-            });
+        // A tile is planet-fixed. Name every tile this cone needs once,
+        // pin any live copy and give each miss to the crew. A large chart
+        // can exceed the root cache or collide with itself many times.
+        // Consume pinned roots in the original order even after eviction.
+        struct Visit {
+            int x,y;
+            bool boundary;
+            Footprint* record;
+            std::shared_ptr<const Tile> held;
         };
-        for(int pass=garden.crew?0:1;pass<2;make(pass++))
+        std::vector<Visit> visits;
+        std::vector<size_t> missing;
         for(int j=jl;j<=jr;j++)for(auto span:scope.row(j,il,ir).walks)for(int i=span.begin;i<=span.end;i++){
             if((i&(garden.shards-1))!=garden.shard)continue;
             double da=(i+.5)*width,db=(j+.5)*width;
@@ -1062,33 +1055,28 @@ struct TreeRange{
                    !keep(y0-z0*garden.upper,y1-z1*garden.upper,garden.topCap,step(c.up,c.forward,-garden.upper))||
                    !keep(-y0-z0*garden.lower,-y1-z1*garden.lower,garden.bottomCap,step(c.up,c.forward,garden.lower)))continue;
             }
-            // Use the identical anchor construction as Tile::generate.
-            // A miss still runs the original root and support tests.
-            if(!pass&&!used){
-                if(!local(axis,sign,i,j,garden.sun,false))missing.push_back({i,j});
-                continue;
-            }
             Footprint* record=nullptr;
-            if(used){
-                Footprint::Item sample;
-                auto& bank=Footprint::bin(i,j);
-                if(!bank.get(i,j,sign*(axis+1),sample))record=&bank;
-                else if(sample.bound<0.f||clipped(add(at(8360.),sample.center),sample.bound))continue;
-            }
-            // The picture itself keeps its tiles. The next one finds them there, so a view with more than the store holds makes none twice.
-            std::shared_ptr<const Tile> held;
-            if(!used)held=local(axis,sign,i,j,garden.sun);
-            else{
-                held=local(axis,sign,i,j,garden.sun,false);
-                if(!held)held=Aside::get(axis,sign,i,j);
-                if(!pass){if(!held)missing.push_back({i,j});continue;}
-                if(!held){
-                    auto own=std::make_shared<Tile>();
-                    own->generate(axis,sign,i,j,garden.sun);
-                    held=own;
-                }
-                Aside::put(held);
-            }
+            Footprint::Item sample;
+            auto& bank=Footprint::bin(i,j);
+            if(!bank.get(i,j,sign*(axis+1),sample))record=&bank;
+            else if(sample.bound<0.f||clipped(add(at(8360.),sample.center),sample.bound))continue;
+            auto held=local(axis,sign,i,j,garden.sun,false);
+            if(!held)held=Aside::get(axis,sign,i,j);
+            if(!held)missing.push_back(visits.size());
+            visits.push_back({i,j,boundary,record,std::move(held)});
+        }
+        auto make=[&](size_t k){
+            auto& visit=visits[missing[k]];
+            const auto keep=[&](const Tile&){return !telephoto;};
+            visit.held=local(axis,sign,visit.x,visit.y,garden.sun,true,keep);
+            Aside::put(visit.held);
+        };
+        if(garden.crew)garden.crew->run(missing.size(),make);
+        else for(size_t k=0;k<missing.size();++k)make(k);
+        for(const auto& visit:visits){
+            const auto& held=visit.held;
+            const bool boundary=visit.boundary;
+            auto* record=visit.record;
             const auto patch=held.get();
             if(record)record->remember(*patch);
             if(patch->trees.empty())continue;
@@ -1104,7 +1092,7 @@ struct TreeRange{
                 any_|=note(garden,c,q,add(relative,q.base),place,uint32_t(&q-patch->trees.data()));
             }
             if(any_)held_.push_back({held,relative,pin});
-            else if(used)spare_.push_back(held);
+            else if(telephoto)spare_.push_back(held);
         }
     }
 #else
