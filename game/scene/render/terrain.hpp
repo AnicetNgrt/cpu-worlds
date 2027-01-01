@@ -715,7 +715,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
     F diffuse=(sqrtF(sat(lambert))*4+sqrtF(sat(lambert-spread))+sqrtF(sat(lambert+spread)))
                 *(1.f/6.f)*terminator*visibility;
     F direct=sqrtF(sat(kd+.103f));
-    F grain=s.grain*.783f+s.sediment*.41f;
+    F grain=minerals::pigment(s.grain,s.sediment);
     F pigment=s.pigmentVariance;
     slope=sqrtF(sq(slope)+.71f*s.slopeVariance);
     F detail=s.fine;

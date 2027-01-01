@@ -855,10 +855,6 @@ struct Band {
 };
 }
 #include "joint-bed.hpp"
-// Solid-angle means of bands 2..8 in the continental chart. Where
-// two different rock models overlap, the sample owns the interpolation
-// weight for the mean, just as it owns the resolved displacement.
-inline constexpr float continentalMean[]={.08891756f,-.00025263f,.04768497f,.04703976f,.08887576f,-.02596012f,-.00225957f};
 struct Stratum {
     Vec axisU,axisV,axisW,gradient,vertical{};
     float curvature=0;
@@ -883,7 +879,7 @@ struct Stratum {
             table[j]=float(corner(t));
         }
     }
-    template<bool rooting=false> double setup(int id,int k,double x,double y,double z,double previous,const Vec& prior,const lithosphere::Location* crust=nullptr){
+    template<bool rooting=false> double source(int id,int k,double x,double y,double z,double previous,const Vec& prior,const lithosphere::Location* crust=nullptr){
         const auto& b=basis[k];
         double w=wavelength[k]<0?-wavelength[k]*planets[id][0]*1.e6:wavelength[k];
         kind=types[id][k];
@@ -977,14 +973,8 @@ struct Stratum {
         if(kind<=-6)originTint*=pigmentation(phaseX,phaseY,phaseZ);
         if(crust&&(kind==5||k==2)&&crust->evolved>0)originTint=primary;
         amp=float(amplitude(id,k));
-        float average=spectra[id][k].mean;
-        if(crust&&plates::pelagos().bed&&k>=2&&k<=8){
-            // Integrate over sphere area, not equally weighted chart
-            // pixels. Intermediate folded bands have a nonzero mean.
-            average+=float(crust->evolved)*(continentalMean[k-2]-average);
-        }
         const auto& chart=projectionTable[id][k];
-        originOffset=(origin-average)*amp;scale=chart.scale;wavelengthMeters=float(w);
+        scale=chart.scale;wavelengthMeters=float(w);
         auto slope=[&](int a){return float((b[a]*s.u+b[a+3]*s.v+b[a+6]*s.w)*amplitude(id,k)/w);};
         float coupling=float((s.u*.391-s.v*.277+s.w*.197)*amplitude(id,k));
         if(kind>=9)coupling*=.075f;
@@ -1000,7 +990,17 @@ struct Stratum {
         axisU=chart.u;axisV=chart.v;axisW=chart.w;
         return s.h;
     }
+    template<bool rooting=false> double setup(int id,int k,double x,double y,double z,double previous,const Vec& prior,const lithosphere::Location* crust=nullptr){
+        const double value=source<rooting>(id,k,x,y,z,previous,prior,crust);
+        if constexpr(rooting)if(k>=10)return value;
+        float average=spectra[id][k].mean;
+        if(crust&&plates::pelagos().bed&&k>=2&&k<=8)
+            average+=float(crust->evolved)*(layersByArea.continent[k].mean-average);
+        originOffset=(origin-average)*amp;
+        return value;
+    }
 };
+#include "mineral-area.hpp"
 // Differential denudation across a hard bed between weaker layers.
 // The signed separation is in metres. It measures the tilted carrier
 // against the revealed apron and the youngest, finer weathering front.
@@ -2488,7 +2488,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     layer=layer+ground.height;
     const bool boundary=lastFold==8&&(frame.crust.modern<1.f||any(ground.modern<1.f));
     auto shift=[&](int k){
-        return (continentalMean[k-2]-spectra[0][k].mean)*frame.layers[k].amp;
+        return (layersByArea.continent[k].mean-spectra[0][k].mean)*frame.layers[k].amp;
     };
     auto relative=[&](int k){
         F old=frame.layers[k].originOffset;
@@ -2498,18 +2498,18 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     Missing missing;
     // The eroded chart damps complete height bands in valleys. Carry
     // the same attenuation into the integral for the unresolved field.
-    // These are cumulative suffix moments measured on 393216 normals.
     const bool igneous=id==3||id==4;
     auto unresolved=[&](int k,F a,F b,F c){
         if constexpr(shading){
             if(lastFold==8&&k<=8){
-                constexpr float H[]={1884488.5f,1133182.71f,889887.23f,866055.76f,678513.67f,193259.31f,19907.49f,1155.427f,58.25132f,1.9816812f};
-                constexpr float S[]={.52934316f,.52934243f,.52933979f,.52929096f,.52838913f,.46159151f,.28757312f,.17337931f,.13803445f,.10225310f};
+                const auto& folded=layersByArea.continent;
+                const auto H=[&](int i){return folded[i].heightVariance;};
+                const auto S=[&](int i){return folded[i].slopeVariance;};
                 F h=sq(a),d=sq(b);
                 const int start=k<3?3:k;
                 F stress=sq(ground.rough);
-                F altitude=H[k]-H[start]+H[9]+(H[start]-H[9])*stress;
-                F tilt=S[k]-S[start]+S[9]+(S[start]-S[9])*stress;
+                F altitude=H(k)-H(start)+H(9)+(H(start)-H(9))*stress;
+                F tilt=S(k)-S(start)+S(9)+(S(start)-S(9))*stress;
                 missing.height=missing.height+(missing.prevHeight-h)*altitude;
                 missing.slope=missing.slope+(missing.prevSlope-d)*tilt;
                 missing.prevHeight=h;missing.prevSlope=d;
@@ -2537,7 +2537,8 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     V shapeGuide(0.f),shapeTilt(0.f),shapeDip(0.f);F shapeParent(0.f),shapeHump(0.f),shapeBench(0.f);::peri::relief::Terrace shapeSteps{F(0.f),V(0.f)};
     survey::Band saved;
     if constexpr(fixedId==2)saved.at(V(frame.grade.offset)+p);
-    F rock=0,grain=0,crust=0,ridges=0,dune=0,vein=0,prior=0,older=0,sediment=0,fine=0;
+    F rock=0,grain=0,crust=0,ridges=0,dune=0,vein=0,sediment=0,fine=0;
+    minerals::Bedding<F> bedding;
     F foldRise=0,recentWide=0;V foldTilt(0),foldSlope(0),foldWide(0),foldWorn(0);F standing=0;
     F stainAt[octaves],stainBand[octaves];int stains=0;
     bool outerField=remote;
@@ -2839,8 +2840,8 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
         // Smooth the fine ledge and most of the ripple. Do not feed
         // that displacement back into the coordinates of older rock.
         if(id==0&&k==11){
-            ripple=value-.817f*tint;
-            loose=(-.75f*s.amp)*ripple*blend;
+            ripple=value-minerals::carrier(k)*tint;
+            loose=(-minerals::loss(k)*s.amp)*ripple*blend;
         }
         if(id==0&&k==12)loose=loose-s.amp*(value-tint)*blend;
         if(id==0&&k==13&&jointbed::enabled)
@@ -2904,14 +2905,14 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
                 if(k==8)residual.z=(value-.466f*tint)*blend;
             }
             // The ripples under 60 m of the older Cinder look like fish scales: they stay in its height, under the places, and out of the light.
-            const F normalWeight=id==2&&k>=9?F(0.f):blend;
+            const F normalWeight=minerals::exposed(id,k)?blend:F(0.f);
             const F band=footprint*(s.scale*oblique);
             const bool soil=id==0&&k==11;
             // Skip a suffix-moment update only when every weight
             // through this band is exactly one in every lane.
             resolved=resolved&&all(blend>0x1.fffffep-1f);
             if(soil){
-                mantle=erosion*(.75f*normalWeight);
+                mantle=erosion*(minerals::loss(k)*normalWeight);
                 h11=sq(blend);n11=sq(normalWeight);
             }
             if(id==0&&k==12){
@@ -2932,7 +2933,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
                 // normal. Resolved rock facets gain projected area as
                 // they emerge. Keep the true bank and warp derivatives
                 // in the topographic recurrence above and below.
-                F exposed=smooth(0.f,.68f,value);
+                F exposed=minerals::curve(0.f,.68f,value);
                 g=g+grad*(normalWeight*exposed);
                 h10=sq(blend);n10=sq(normalWeight);
                 recentSlope=grad*(normalWeight*exposed);
@@ -2944,7 +2945,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
                 if(k==11){
                     // Integral of squared slope across the ripple cycle,
                     // projected on a uniformly oriented tangent plane.
-                    constexpr float variance=.6615003f*(2.f/3.f)/(1.85f*1.85f);
+                const float variance=layersByArea.ripple;
                     F response=smooth(.275f,.103f,footprint*s.scale);
                     unresolvedRidge=variance*sq(normalWeight)*(1.f-sq(response));
                 }
@@ -2959,10 +2960,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
                 if(k==7)divideGradient=g;
             }
             if(!resolved)unresolved(k,blend,normalWeight,blend);
-            // Preserve a band of weathering at every physically resolvable
-            // wavelength, with zero mean for spatially uniform material.
-            F grains=(k>=6?.281f:.121f);
-            if(((fixedId==0||s.kind<9)||s.kind>=15)&&s.kind!=3&&s.kind!=4)fine=fine+((tint*tint-.1368f)*2.71f+tint*.51f)*(grains*blend);
+            if(minerals::carries(s.kind))fine=fine+minerals::worn(tint)*(minerals::age(k)*blend);
             if((fixedId!=0&&s.kind>=9)&&s.kind<15){
                 if(s.kind==13)dune=hi(dune,tint*smooth(.104f,.018f,band));
                 else vein=hi(vein,tint*blend);
@@ -2982,24 +2980,19 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
             if(fixedId!=0&&s.kind<0)crust=crust+value*blend*(k<=4?1.f:.64f);
             if(k<4)ridges=ridges+value*blend*(k==0?.93f:.49f);
             F relative=footprint*s.scale;
-            if(k>=4 && ((fixedId==0||s.kind<9)||s.kind>=15) && s.kind!=3 && s.kind!=4){
-                F sign=(k&1)?-1:1;
-                // Pigment is tied to rock, independent of observer range.
-                // Only frequencies beyond the ray footprint are filtered.
-                sediment=sediment+tint*blend*sign*(k>8?.25f:.31f);
-                if((id==3 || id==4) && (k==6||k==8||k==11||k==13||k==15)){
-                    F stress=tint*.42f+prior*.72f+older*.23f;
-                    F fracture=smooth(.19f,.56f,stress)*smooth(-.36f,.42f,tint-.58f*older);
-                    vein=hi(vein,fracture*blend);
-                }
-                older=prior;prior=tint;
-            }
-            if(k>=4)grain=grain+tint*blend*(k<=7?.41f:.38f);
+            if(k>=4&&minerals::carries(s.kind))sediment=sediment+tint*blend*minerals::sedimentWeight(k);
+            bedding.add(id,k,s.kind,tint,[&](F crack){vein=hi(vein,crack*blend);});
+            if(k>=4)grain=grain+tint*blend*minerals::grainWeight(k);
             if(wallRock()){
                 for(;stains<k;stains++){stainAt[stains]=F(0);stainBand[stains]=F(0);}
                 stainAt[k]=tint;stainBand[k]=blend;stains=k+1;
             }
         }
+    }
+    if constexpr(shading){
+        grain=grain+missing.grain;
+        sediment=sediment+missing.sediment;
+        fine=fine+missing.weather;
     }
     if(id==0){
         // Evaluate smoothstep(x+dx)-smoothstep(x) in factored form so
@@ -3438,21 +3431,20 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
                 deposit.gradient*(recent*exposed);
             stoneGrade=stoneGrade+g;
             dune=dune+mellow*active;
-            // Suffix moments from 393216 equal-area terrain columns.
             // For residual X-aY the variance removed is a times the
             // full change plus a(1-a) times the squared correction.
             F rest=1.f-active;
-            F h=(1.f-h11)*(0.00108135513f+rest*0.000457540366f)+
-                (h11-h12)*(3.13321204e-06f+rest*3.35239703e-06f);
-            F s=(1.f-n11)*(0.0155817835f+rest*0.0114458473f)+
-                (n11-n12)*(0.00713243189f+rest*0.00715654732f);
+            const auto& a=layersByArea.loss[11];
+            const auto& b=layersByArea.loss[12];
+            F h=(1.f-h11)*(a.height+rest*a.removedHeight)+(h11-h12)*(b.height+rest*b.removedHeight);
+            F s=(1.f-n11)*(a.slope+rest*a.removedSlope)+(n11-n12)*(b.slope+rest*b.removedSlope);
             missing.height=hi(0.f,missing.height-active*h);
             missing.slope=hi(0.f,missing.slope-active*s)+
-                          unresolvedRidge*(.221f*.221f)*sq(1.f-.75f*active);
+                          unresolvedRidge*sq(1.f-minerals::loss(11)*active);
             // Subtract only the lost transfer from the three affected
             // bands. The remaining unresolved mountain and gully power
             // stays in the integrated footprint at all distances.
-            constexpr auto& s0=spectra[0];
+            const auto& s0=spectra[0];
             F lost=unload*(1.f+deposit.inherited-.5f*unload);
             F dh=(1.f-h10)*(s0[10].heightVariance-s0[11].heightVariance)+
                  (1.f-h11)*(s0[11].heightVariance-s0[12].heightVariance)+
@@ -3674,9 +3666,9 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
                     now=arete::crest<false>(seed,u-i,v-j,w-m,false).tint;
                 }else now=sample<false,false,fixedId==0,false,fixedId>(s,solid,origin,footprint).tint;
                 F old=stainAt[k],part=wall*stainBand[k],change=(now-old)*part;
-                fine=fine+((now*now-old*old)*2.71f+(now-old)*.51f)*(part*(k>=6?.281f:.121f));
-                sediment=sediment+change*((k&1)?-1.f:1.f)*(k>8?.25f:.31f);
-                grain=grain+change*(k<=7?.41f:.38f);
+                fine=fine+((now*now-old*old)*2.71f+(now-old)*.51f)*(part*minerals::age(k));
+                sediment=sediment+change*minerals::sedimentWeight(k);
+                grain=grain+change*minerals::grainWeight(k);
             }
         }
     }
