@@ -5,6 +5,7 @@
 extern "C" int peri_rt_packets(const float*,float,int,int,int,int,int,float*);
 #include "maps.hpp"
 #include "sky-cache.hpp"
+#include "detector-sum.hpp"
 #include "between-target.hpp"
 #include "terrain.hpp"
 #include "ice-tiles.hpp"
@@ -251,7 +252,7 @@ inline bool dryCityGrade(const geo::Frame& f,const geo::Intersection& hit,V d,F 
 // Sphere SDF has a closed form first zero along the ray. Its minimum
 // signed value on the half line also drives the gaseous scattering shell.
 template<class Solid,class Shelter>
-inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,const Vec& plateX,const Vec& plateY,V& color,F& depth,F& trans,F time,F pixel,float local,const geo::rootpack::Finish* ready,const sunshower::Window* storm,geo::contact_cache::Record* table,int x,int y,Solid&& solid,Shelter&& shelter,geo::igneous::Ember* ember,foliage::Layers* aperture=nullptr,daylight::LandSample* receipt=nullptr){
+inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,const Vec& plateX,const Vec& plateY,V& color,F& depth,footprint::Detector& apertureSum,F time,F pixel,float local,const geo::rootpack::Finish* ready,const sunshower::Window* storm,geo::contact_cache::Record* table,int x,int y,Solid&& solid,Shelter&& shelter,geo::igneous::Ember* ember,foliage::Layers* aperture=nullptr,daylight::LandSample* receipt=nullptr){
     const Body& b=world[id]; V p=o-V(b.pos);
     F t=-dot(p,d), r=b.radius;
     V q=p+d*t;
@@ -261,6 +262,7 @@ inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,
     const F pitch=t*pixel;
     const float relief=(frame.high-frame.low)*1.e-6f;
     const F support=.018f+.72f*pitch;
+    F trans=apertureSum.clear();
     const Mask vis=(trans>0)&(height2<.343f*r*r);
     const Mask wide=(trans>0)&(pitch>relief)&(signed2<(2*r+support)*support);
     if(!any(vis|wide))return;
@@ -373,7 +375,7 @@ inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,
         // exactly the depth limit the ordinary material path would retain.
         metropolis::LampWanted::covered=0;
         if(solid(id,sel(alpha>.5f,surface,depth),color,depth,contact,d,pixel,alpha,trans,dry)){
-            trans=0;
+            apertureSum.background(color);
             return;
         }
         if(any(alpha>0)){
@@ -411,8 +413,8 @@ inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,
                 }
             }
         }
-        color=color+mask(c*(trans*alpha),hit);
-        trans=trans*(1-alpha);
+        apertureSum.cover(c,mask(alpha,hit));
+        trans=apertureSum.clear();
         depth=sel(alpha>.5f,surface,depth);
     }
     if(id==2||(id==3&&volcanism::valid()))return;
@@ -432,7 +434,7 @@ inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,
         haze=haze*visibleColumn;
         haze=haze*(id==2?.11f:.32f);
         F side=id==0?.48f:.11f;
-        color=color+glow*mask(trans*haze*(side+.9f*sat(dot(n,key()))+.61f*sat(dot(n,sunlight()))),outside);
+        apertureSum.emit(glow*mask(haze*(side+.9f*sat(dot(n,key()))+.61f*sat(dot(n,sunlight()))),outside));
     }
 }
 }
@@ -1106,7 +1108,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                     width=2*pixel*dot(d,forward);
                 }
             }
-            F depth=farT, trans=1;
+            F depth=farT;
             V color(0);
             geo::igneous::Ember ember;
             const bool inside=cabin&&tether->enclosed(d,width,color,*cabin,x,y);
@@ -1305,6 +1307,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
             const bool boxed=!enclosed&&!sealed&&!hull&&trunk&&!(orbit&&!orbit->list(x,y).empty())&&trunk.boxed(d,width);
             if(boxed){trunk.draw(d,width,color,depth);enclosed=true;}
             if(!enclosed){
+                footprint::Detector apertureSum;
                 if(lofted&&detailBody<=3)frames[detailBody].emitters=lofted->grid.lookup(x,y);
                 for(int i=0;i<n;i++)if(touches(i)){
                     if(active[i].id==1)continue;
@@ -1312,12 +1315,12 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                     const geo::rootpack::Finish* ready=body==c.nearBody?prepared:nullptr;
                     if(body!=observer)ephemeris::bind(body,c.preciseTime());
                     const auto& lens=charts.lens[body];
-                    planet(frames[body],horizons[body].get(),body,V(lens.cam->pos),lens.turn(d),lens.cam->right,lens.cam->up,color,depth,trans,c.time,width,active[i].local,ready,&weather[0].weather,repeated.get(),x,y,solid,shelter,
+                    planet(frames[body],horizons[body].get(),body,V(lens.cam->pos),lens.turn(d),lens.cam->right,lens.cam->up,color,depth,apertureSum,c.time,width,active[i].local,ready,&weather[0].weather,repeated.get(),x,y,solid,shelter,
                            body==3&&geo::igneous::apertureEnabled()?&ember:nullptr,
                            (body==0&&c.nearBody==0&&foliage::Layers::skyline())||
                            (body==4&&glacierRim)||(body==3&&volcanicRim)?&leaf:nullptr,body==0?&bank:nullptr);
                     if(body!=observer)ephemeris::bind(observer,c.preciseTime());
-                    if(!any(trans>0))break;
+                    if(!any(apertureSum.clear()>0))break;
                 }
 // civ{
 #undef solid
@@ -1325,9 +1328,9 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                 if(!sealed){
 #ifdef PERI_PACKED_SKY
                 if(survey.pending||survey.data){
-                    if(any(trans>0)){
+                    if(any(apertureSum.clear()>0)){
                         const auto* sheet=survey.get(orbitmap::observer.detector);
-                        color=color+sky(maps,d,width,sheet,x,y,leaf.clip(),&leaf.relief)*trans;
+                        apertureSum.background(sky(maps,d,width,sheet,x,y,leaf.clip(),&leaf.relief));
                     }
                 }else
 #endif
@@ -1341,7 +1344,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
 #endif
                                          x,y,leaf.clip(),&leaf.relief);
                     };
-                    if(any(trans>0)){
+                    if(any(apertureSum.clear()>0)){
                 int idx=x/16;
                 V radiance;
                 if(cached.valid && cached.valid[idx]){
@@ -1350,9 +1353,10 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                     radiance=sky(maps,d,width);
                     if(cached.valid){cached.colors[idx]=radiance;cached.valid[idx]=1;}
                 }
-                color=color+radiance*trans;
+                apertureSum.background(radiance);
             }
                 }
+                color=apertureSum.read();
                 // A Glacia edge carries the whole farther ray through
                 // the other planets, star field, debris and atmosphere.
                 if(leaf.hasRim&&!glacierRim&&!volcanicRim)leaf.compose(color,depth);
@@ -1496,8 +1500,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                         path.apply(local,stop,width,ice,F(1),&marine,charts.lens[id].cam,x,y,F(0));
                         if(id==4&&curtains)ice=aurora::Curtains::illuminate(ice,glow);
                         if(id==4&&suspended.on)suspended.apply(local,stop,width,ice);
-                        V light=mix(color*color,ice*ice,leaf.area);
-                        color=sel(open,foliage::display(light),color);
+                        color=sel(open,footprint::Detector::partition(ice,color,leaf.area),color);
                         depth=sel(open&(leaf.area>.5f),stop,depth);
                     }
                 }
