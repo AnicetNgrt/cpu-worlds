@@ -75,9 +75,13 @@ A square must not touch a place: `heights pick` tells how far the next one is.
 
 Every viewing distance, shadow and precipitation query reads `PERI_NEAR_SKY`. The [reader](../../game/scene/render/near-sky-read.hpp) uses one volume per cloud type. Each weather square has a wind, a base, a height, an orientation and a share of the sky that each deck can occupy. The live water column sets the current share, independently above and below 5,190 m. Sunlight is interpolated at the cloud, so a change of observer leaves it in place.
 
-The source fields are procedural. The [skies solver](../simulate/skies.cpp) grows the eight kinds of moist air from the [specified atmospheric profiles](../rules/pelagos.md#skies). The [tile builder](../simulate/sky_tile.cpp) integrates rain, extinction and illumination at 25 sun positions. `cloud_globe.py IN OUT` packs the reference climate from `IN-<face>.air` and `IN-shapes.bin` for the offline [packer](../simulate/near_sky.cpp). The runtime has no second cloud map for distant views.
+The source fields are procedural. The [skies solver](../simulate/skies.cpp) grows nine kinds of moist air from the [specified atmospheric profiles](../rules/pelagos.md#skies). The [tile builder](../simulate/sky_tile.cpp) integrates rain, extinction and illumination at 25 sun positions. `cloud_globe.py IN OUT` packs the reference climate from `IN-<face>.air` and `IN-shapes.bin` for the offline [packer](../simulate/near_sky.cpp). The runtime has no second cloud map for distant views.
 
 The [regional forecast](mesoscale.cpp) moves vapour, liquid, rain and ice through 6,291,456 columns. It imports the winds, water, temperature and cold pools of the same saved [16-layer atmosphere](../../game/sim/src/sim/hydrometeors.hpp) at one instant. It combines them with boundary-layer winds and local terrain. Water exchanged through a face is counted once in each direction, including across cube edges. Precipitation, surface exchange and ventilation enter the global budget. A run stops on an invalid time step, unphysical mass or excessive water imbalance.
+
+Over land, the forecast measures how far the condensation level varies along the low wind. It weights neighbouring heights by the air crossing each face in half an hour. When the resulting vertical excursion exceeds two local deck depths, the renderer gets a lifted layer in place of a thin marine inversion. This rule selects 7,438 cells in the archived forecast. It uses no place names, camera positions or distances.
+
+The ninth volume grows in a periodic box about 15 km wide, with moist air beneath a stable lid. After ten simulated minutes on a 128 × 128 × 36 grid, the solver refines all three axes and integrates ten more minutes. The [volume packer](../simulate/near_volume.hpp) supplies the same extinction levels, occupancy, cover ranks and photon samples as for the original eight volumes. Both decks keep the forecast's cover and cloud bases.
 
 The [mixing pass](../simulate/sky_mixing.cpp) transports the fine fluctuations by periodic shears, lifts the undersides of warm clouds and lets falling ice drift with height. It refits the ice coverage curve and integrates sunlight along 25 sets of rays. For a field of separate clouds, the coverage curve stops when all available clouds are visible. Otherwise the transition to a wetter patch would fill the clear air between clouds and draw a bright ring. Continuous sheets retain their full optical range.
 
@@ -94,10 +98,10 @@ python3 live/pelagos_sky.py sky weather-982988.u8 d2d4a4dcad6492dc-clouds-of-pel
 PERI_NEAR_SKY=d7800cf8b034332e-skies-of-pelagos.near PERI_CLOUD_GLOBE=d2d4a4dcad6492dc-clouds-of-pelagos.globe build/two_skies 200
 ```
 
-To produce the worker atlas, use the reference atlas, the archived atmospheric state and the game data of this release. The [forecast recipe](pelagos_fronts.py) checks each input and both passes by SHA-256 before it runs the ray tests. Use `--surface surface.bin` to repeat the run from the exact sampled terrain instead of rebuilding it.
+To produce the worker atlas, use the reference atlas, the archived atmospheric state and the game data of this release. The [forecast recipe](pelagos_fronts.py) checks each input, the forecast, the lifted layer, the packed volume and the final atlas by SHA-256 before it runs the ray tests. Use `--surface surface.bin` to repeat the run from the exact sampled terrain instead of rebuilding it.
 
 ```sh
-make cloud_ground mesoscale sky_mixing cloud_prefix
+make cloud_ground mesoscale ridge_cloud sky_mixing cloud_prefix
 python3 live/pelagos_fronts.py d7800cf8b034332e-skies-of-pelagos.near weather-15776.bin skies-of-pelagos.near --data "$CPUW_DATA"
 ```
 

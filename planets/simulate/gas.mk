@@ -34,7 +34,7 @@ $(OUT)/sky_tile: simulate/sky_tile.cpp simulate/sky_tile.hpp simulate/skies.hpp 
 sky_view: $(OUT)/sky_view
 $(OUT)/sky_view: check/sky_view.cpp simulate/sky_tile.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $(FAST) $< -o $@
 near_sky: $(OUT)/near_sky
-$(OUT)/near_sky: simulate/near_sky.cpp simulate/near_sky.hpp simulate/sky_tile.hpp simulate/globe_weather.cpp simulate/globe_weather.hpp state/sphere.hpp simulate/cloud-globe-read.hpp simulate/cloud-globe.hpp; mkdir -p $(OUT) && $(CXX) $(DRAWN) -c simulate/globe_weather.cpp -o $(OUT)/globe_weather.o && $(CXX) $(FLAGS) $(FAST) simulate/near_sky.cpp $(OUT)/globe_weather.o -o $@
+$(OUT)/near_sky: simulate/near_sky.cpp simulate/near_volume.hpp simulate/near_sky.hpp simulate/sky_tile.hpp simulate/globe_weather.cpp simulate/globe_weather.hpp state/sphere.hpp simulate/cloud-globe-read.hpp simulate/cloud-globe.hpp; mkdir -p $(OUT) && $(CXX) $(DRAWN) -c simulate/globe_weather.cpp -o $(OUT)/globe_weather.o && $(CXX) $(FLAGS) $(FAST) simulate/near_sky.cpp $(OUT)/globe_weather.o -o $@
 two_skies: $(OUT)/two_skies
 $(OUT)/two_skies: check/two_skies.cpp $(wildcard simulate/cloud-globe*.hpp ../game/scene/render/near-sky*.hpp ../game/scene/render/radial.hpp); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
 cloud_prefix: $(OUT)/cloud_prefix

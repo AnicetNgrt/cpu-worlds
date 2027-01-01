@@ -65,6 +65,28 @@ static bool projectedColumns(){
     // column zero, and the original rain byte stays intact.
     return p[0]==aligned&&p[2]==alternate&&p[2*81]==last&&p[2*8]==p[0]&&p[1]==17;
 }
+// The forecast and the volume packer can be built separately. Check every
+// occupied slot before a renderer can receive a new weather map.
+static bool supportedVolumes(const nearsky::Sky& s){
+    int used[16]={};
+    const int n=s.head.weather;
+    for(int f=0;f<6;f++)for(int y=0;y<n;y++)for(int x=0;x<n;x++){
+        const auto& p=s.place(f,x,y);
+        used[p.kind&15]++;
+        used[p.kind>>4]++;
+    }
+    for(int k=0;k<15;k++)if(used[k]){
+        const auto& v=s.head.kind[k];
+        if(!v.n || (v.n&(v.n-1)) || v.m<8 || v.m!=4*v.M || v.n!=4*v.N ||
+           v.span<1 || n%v.span || v.levels<1 || v.levels>6 ||
+           (v.n>>(v.levels-1))<8 || !(v.wide>0 && v.step>0 && v.most>0)){
+            std::fprintf(stderr,"invalid cloud volume %d used by %d forecast cells\n",k,used[k]);
+            return false;
+        }
+        std::printf("kind %d used by %d cells, %d levels\n",k,used[k],v.levels);
+    }
+    return true;
+}
 // Walk by tile, not by centre. Isolated storm cells along the first row
 // and column used to fall outside the height calculation for the tile.
 static bool supportedBases(const nearsky::Sky& s){
@@ -175,6 +197,7 @@ int main(){
     if(!cloudKnots())return 1;
     if(!projectedColumns()){std::fprintf(stderr,"Cloud slab projection changed\n");return 1;}
     if(!nearsky::there()){std::fprintf(stderr,"Set PERI_NEAR_SKY to a packed cloud atlas.\n");return 2;}
+    if(!supportedVolumes(nearsky::sky()))return 1;
     if(!supportedBases(nearsky::sky()))return 1;
     if(!clearRoof(nearsky::sky()))return 1;
     const double time=nearsky::sky().head.time;

@@ -17,9 +17,22 @@ int main(int argc, char** argv) {
   };
   auto falls = [&](int64_t i, int64_t j, int64_t l) { if (ice) return 0.f; const float g = float(b->rho[l]) * b->now[SNOW][b->at(i, j, l)]; return b->T0[l] > 273 ? 1.5f * g / (1000 * 4e-4f) : 1.5f * g / (200 * 3e-4f); };
   int64_t m = 1; float most = 1e-4f, wet = 0; std::vector<uint8_t> has(size_t(n * n), 0); std::vector<int64_t> layers(size_t(b->m), 0);
-#pragma omp parallel for reduction(max : most, wet)
-  for (int64_t l = 0; l < b->m; l++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) { const float e = loss(i, j, l); if (e > least) layers[size_t(l)]++, has[size_t(j * n + i)] = 1; most = std::max(most, e); wet = std::max(wet, falls(i, j, l)); }
+  // Give each horizontal column to one thread. Several heights can
+  // contain cloud in that column, so accumulate the layer counts separately.
+  auto* atLevel = layers.data();
+  const int64_t levels = b->m;
+#pragma omp parallel for reduction(max : most, wet) reduction(+ : atLevel[:levels])
+  for (int64_t j = 0; j < n; j++) for (int64_t l = 0; l < levels; l++) for (int64_t i = 0; i < n; i++) {
+    const float e = loss(i, j, l);
+    if (e > least) {
+      atLevel[l]++;
+      has[size_t(j * n + i)] = 1;
+    }
+    most = std::max(most, e);
+    wet = std::max(wet, falls(i, j, l));
+  }
   int64_t first = b->m, seen = 0; for (int64_t l = 0; l < b->m; l++) if (layers[size_t(l)] > n * n / 20000) first = std::min(first, l), m = l + 1; for (uint8_t e : has) seen += e;
+  if (first == b->m) return fprintf(stderr, "no resolved cloud in %s\n", argv[1]), 1;
   h.n = int32_t(n); h.m = int32_t(std::min((m + 2 + k - 1) / k * k, b->m / k * k)); m = h.m; h.most = std::min(most, .3f); h.rainy = wet > .0005f; h.cover = float(seen) / float(n * n); h.base = float(b->height(first)); h.top = float(b->height(m - 1)); h.wind[0] = float(b->wind[first] + kind.along);
   t.thick.resize(size_t(n * n * m)); t.rain.resize(h.rainy ? t.thick.size() : 0); std::vector<float> e(t.thick.size());
 #pragma omp parallel for collapse(2)

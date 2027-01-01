@@ -310,6 +310,26 @@ struct Mesoscale {
             scratch.swap(scene);
         }
     }
+    // A marine inversion is thin. Estimate the vertical excursion of the
+    // lifting condensation level along the low wind over one mixing time.
+    // Use the finite-volume fluxes, including across cube edges. Flow
+    // along a ridge is different from flow over it, and two slopes of a
+    // ridge can cancel their mean rise without cancelling the turbulence.
+    float baseOf(int i)const{
+        return std::min(9900.f,std::max(surface[i].height+240.f,scene[i].base));
+    }
+    float excursion(int i,float base)const{
+        const auto& cell=mesh[i];
+        float flux=0,variance=0;
+        for(const auto& edge:cell.e){
+            const float weight=std::abs(edge.wind);
+            const float dz=baseOf(edge.cell)-base;
+            flux+=weight;variance+=weight*dz*dz;
+        }
+        // Each face carries both its upstream and downstream measure.
+        const float fraction=cap(.5f*flux*cell.invArea*(1800.f/dt));
+        return fraction*std::sqrt(variance/std::max(flux,1.e-6f));
+    }
     NearPlace project(int i)const{
         NearPlace p{};
         const auto& a=air[i];const auto& g=geo[i];const auto& m=mesh[i];
@@ -321,7 +341,7 @@ struct Mesoscale {
         auto code=[](float v){return int8_t(std::clamp(std::lround(2.f*v),-127l,127l));};
         p.wind[0]=code(u);p.wind[1]=code(v);p.wind[2]=code(u+du);p.wind[3]=code(v+dv);
         float shear=norm(du,dv),wind=norm(u,v);
-        float base=std::min(9900.f,std::max(surface[i].height+240.f,sky.base));
+        const float base=baseOf(i);
         // Longitudinal rolls require vertical shear in a shallow mixed
         // layer. Cold, stable marine air makes a sheet. A precipitating
         // and decoupled layer opens cells. Stronger plumes become towers.
@@ -335,16 +355,26 @@ struct Mesoscale {
             else if(low>.295f)k=sky.instability>.55f?Open:Closed;
             else k=base-g.base>870.f?Fair:Trade;
         }
+        // When the excursion exceeds two local deck depths, use the
+        // sheared mid-level cloud calculation. Keep the forecast's cover,
+        // wind, base and time. The template supplies the vertical structure.
+        float depth=std::clamp(.8f+.33f*m.instability+.55f*convective+.00046f*a.lift,.55f,1.6f);
+        if(k==Closed&&g.land>.5f){
+            const float displaced=excursion(i,base);
+            if(displaced>400.f*depth){
+                k=Layer;
+                depth=std::clamp((200.f*depth+.5f*displaced)/600.f,.65f,1.6f);
+            }
+        }
         int j=upper>.02f?Ice:None;
         auto heading=[](float e,float n){return int(std::lround(std::atan2(n,e)*8/M_PI))&15;};
-        int angle=k==Streets?heading(u,v):heading(du,dv);
+        int angle=(k==Streets||k==Layer)?heading(u,v):heading(du,dv);
         p.kind=uint8_t(k|j<<4);
         p.turn=uint8_t(angle|(heading(u+du,v+dv)<<4));
         p.cover=k==None?0:byte(255.f*low);p.high_cover=j==None?0:byte(255.f*upper);
         p.base=byte(base/40.f);
         p.high_base=byte(std::clamp(7450.f+52.f*g.heat+1250.f*convective-a.lift,5700.f,12500.f)/80.f);
         p.high_thick=byte(std::clamp(134.f+32.f*std::log2(std::max(.25f,19.f*sky.ice)),64.f,244.f));
-        float depth=std::clamp(.8f+.33f*m.instability+.55f*convective+.00046f*a.lift,.55f,1.6f);
         p.stretch=byte(64.f*depth);
         return p;
     }

@@ -41,6 +41,16 @@ mesoscale: $(OUT)/mesoscale
 $(OUT)/mesoscale: live/mesoscale.cpp live/cloud_ground.hpp live/cloud_analysis.hpp live/frame.hpp $(GAME)/../sim/src/sim/sphere-grid.hpp simulate/near_sky.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 sky_mixing: $(OUT)/sky_mixing
 $(OUT)/sky_mixing: simulate/sky_mixing.cpp simulate/near_sky.hpp simulate/sky_tile.hpp; mkdir -p $(OUT) && $(CXX) -std=c++17 -O3 -ffp-contract=off -fopenmp -Wall -Wextra $< -o $@
+# The meshed atmospheric state is reproducible with contraction disabled.
+# Keep the original atlas tools' math flags for the historic input volumes.
+.PHONY: ridge_cloud
+ridge_cloud: $(OUT)/skies_layer $(OUT)/sky_layer $(OUT)/add_layer
+$(OUT)/skies_layer: simulate/skies.cpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp
+	mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
+$(OUT)/sky_layer: simulate/sky_tile.cpp simulate/sky_tile.hpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp
+	mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
+$(OUT)/add_layer: live/add_layer.cpp simulate/near_volume.hpp simulate/near_sky.hpp simulate/sky_tile.hpp state/sphere.hpp
+	mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 squares: $(OUT)/squares $(OUT)/heights $(OUT)/added
 $(OUT)/squares: live/squares.cpp live/squares.hpp refine/region.cpp refine/region.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) live/squares.cpp refine/region.cpp -o $@
 $(OUT)/heights $(OUT)/added: $(OUT)/%: live/%.cpp live/squares.hpp $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) -DWITH_DUNES -DWITH_CRATERS -O2 -ffp-contract=off $< -o $@
