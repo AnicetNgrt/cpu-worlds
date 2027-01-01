@@ -280,6 +280,83 @@ struct Bent {
         if(!open&&(!room(p.z-z0-wall,adz,4)||!room(z1-wall-p.z,adz,5)))return 0;
         return std::min(most*.92,cell);
     }
+    // The full solid hull is a sweep of cubic superellipses. A shadow
+    // starting inside it still has to find the first free probe, since
+    // it may then enter another lobe of the same hull. Certify a block
+    // of probes together when the entire segment stays inside.
+    bool solidRun(P a,P b,double error)const{
+        if(wall>0.||half||!(z1>z0))return false;
+        const double lo=std::min(a.z,b.z)-error,hi=std::max(a.z,b.z)+error;
+        if(!(lo>=z0&&hi<=z1))return false;
+        const int first=std::clamp(int((lo-z0)/(z1-z0)*N),0,N-1);
+        const int last=std::clamp(int((hi-z0)/(z1-z0)*N),0,N-1);
+        if(last>first+4)return false;
+        const double x0=std::min(a.x,b.x)-error,x1=std::max(a.x,b.x)+error;
+        const double y0=std::min(a.y,b.y)-error,y1=std::max(a.y,b.y)+error;
+        for(int i=first;i<=last;++i){
+            // On just the traversed interval of this cubic section, bound
+            // each coefficient by its Taylor expansion about the midpoint.
+            // There are no higher terms for a Catmull-Rom cubic.
+            const double start=std::max(0.,(lo-z0)/(z1-z0)*N-i);
+            const double finish=std::min(1.,(hi-z0)/(z1-z0)*N-i);
+            const double m=.5*(start+finish),r=.5*(finish-start);
+            const auto limits=[&](double Sec::*term){
+                const double A=s[std::max(0,i-1)].*term,B=s[i].*term;
+                const double C=s[i+1].*term,D=s[std::min(N,i+2)].*term;
+                const double u=.5*(C-A),v=.5*(2*A-5*B+4*C-D),w=.5*(3*B-A-3*C+D);
+                const double value=B+m*(u+m*(v+m*w));
+                const double pad=1.e-11*(1.+std::abs(A)+std::abs(B)+std::abs(C)+std::abs(D));
+                const double e=pad+r*(std::abs(u+m*(2*v+3*m*w))+r*(std::abs(v+3*m*w)+r*std::abs(w)));
+                return std::pair<double,double>{value-e,value+e};
+            };
+            const auto x=limits(&Sec::x),y=limits(&Sec::y),n=limits(&Sec::n);
+            if(!(n.first>=1.&&n.second<16.))return false;
+            const auto width=[&](double Sec::*term){
+                return std::max(.001,std::max(.002,limits(term).first)+grow-1.e-11*(1.+std::abs(grow)));
+            };
+            const double X=std::max(x.second-x0,x1-x.first)/width(&Sec::w);
+            const double Y=std::max((y.second-y0)/width(&Sec::b),(y1-y.first)/width(&Sec::t));
+            if(!(X>=0.&&Y>=0.&&X<1.&&Y<1.))return false;
+            // Reduce the exponent, increasing both non-negative terms.
+            // Leave a margin for the native single and double precision
+            // gauges. All probes near a surface use the ordinary solver.
+            const auto upper=[&](double t){
+                if(n.first>=3.)return t*t*t;
+                if(n.first>=2.)return t*t;
+                if(n.first>=1.5)return t*std::sqrt(t);
+                return t;
+            };
+            if(!(upper(X)+upper(Y)<.9999)&&
+               !(std::pow(X,n.first)+std::pow(Y,n.first)<.9999))return false;
+        }
+        return true;
+    }
+    void leaveSolid(P p,P v,double& distance,double limit,double& gap,int& id,bool sure)const{
+        for(int n=0;n<400&&gap==0.&&distance<limit;){
+            if(wall<=0.&&!half&&n<=368){
+                double end=distance;
+                // Keep exactly the increasing sequence of binary64
+                // positions used by the point solver after the skip.
+                for(int j=0;j<32;++j)end+=.002;
+                const double margin=1.e-10*(1.+std::abs(p.x)+std::abs(p.y)+std::abs(p.z)+std::abs(end));
+                if(end<limit&&solidRun(p+v*distance,p+v*end,margin)){
+                    distance=end;n+=32;continue;
+                }
+            }
+            const int stop=std::min(400,n+16);
+            for(;n<stop&&gap==0.&&distance<limit;++n){
+                distance+=.002;
+                const P point=p+v*distance;
+                if(wall<=0.&&!half){
+                    const Sec section=at(point.z);
+                    if(section.n>=1.&&section.n<16.&&gauge(section,point.x,point.y)<.99999)continue;
+                }
+                gap=free(point,v,id,sure);
+            }
+        }
+    }
+
+
     // Ends of the stretch of a ray inside a constant section, taken less by `less`: from a (outside) towards b. 1e300: the ray passes it.
     double edge(P p,P d,double less,double a,double b)const{
         const Sec& c=s[0];const double w=std::max(1e-3,c.w+grow-less),t=std::max(1e-3,c.t+grow-less),u=std::max(1e-3,c.b+grow-less),way=b>a?1:-1,dx=d.x/w;double s_=a;
@@ -464,7 +541,7 @@ public:
         const double begin=s;bool leapt=false,spent=false,held=false,cut=false;double T=0,end=leave;P L;int F=0;for(int turn=0;turn<2;++turn){const bool sure=turn;s=begin;phase[7]+=turn;
         int id=0,asks=sure||stepping||!(b.zb>b.za)?0:4,rest=0;++phase[0];bool first=!stepping,long_=false;double k=b.free(p+v*s,v,id,sure,first?&long_:nullptr);
         if(k==0){if(outside&&cap==2){t=s;ln={0,0,v.z>0?-1.:1.};face=6;return true;}
-            for(int n=0;n<400&&k==0&&s<c;++n){s+=.002;k=b.free(p+v*s,v,id,sure);}first=false;if(k==0){why=5;return false;}if(!sure)why=6;}                        // started within matter: leave it first
+            b.leaveSolid(p,v,s,c,k,id,sure);first=false;if(k==0){why=5;return false;}if(!sure)why=6;}                        // started within matter: leave it first
         double was=s;bool clear=k>0,tried=false;int crossed=0;                                                    // was: last place known to be free
         const int most=sure?4000000:400;int n=0;for(;n<most&&s<end;++n){
             bool far=false;int next=id;++phase[sure?4:1];double m;if(first)m=k,far=long_,first=false;else m=b.free(p+v*s,v,next,sure,&far);leapt|=far;
