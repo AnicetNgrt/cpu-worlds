@@ -350,7 +350,7 @@ struct Fine {
         return nullptr;
     }
     __attribute__((noinline)) void contact(const Horizon& h,int part,F ix,F j,F weight,F y,F tangent,F alpha,
-                                          F& t0,F& t1,F& guess,F& drop,F scale,F& fraction)const{
+                                          F& t0,F& t1,F& guess,F& drop,F scale,F& fraction,F* previous=nullptr)const{
         Crossing past,next;
 #ifdef __AVX512F__
         alignas(64) Knot first[lanes]{},second[lanes]{};
@@ -442,6 +442,7 @@ struct Fine {
             const F fa=sat((y-u)/hi(1.e-10f,v-u));
             const F fb=sat((y-u1)/hi(1.e-10f,v1-u1));
             const F xa=mix(pa,qa,fa),xb=mix(pb,qb,fb);
+            if(previous)*previous=sel(live>0.f,lo(xa,xb),guess);
             // The profile scale is 2.52 times tan(half angle)/height.
             // End support within two projected detector pitches.
             const F reach=hi(.00001f,guess*(h.key.projection*(4.f/2.52f)));

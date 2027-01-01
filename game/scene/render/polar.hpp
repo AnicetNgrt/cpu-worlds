@@ -1586,7 +1586,10 @@ struct Horizon {
 #else
     ;
 #endif
-    struct Interval {F t0,t1,guess,alpha,fall,light,az,rank;};
+    struct Interval {
+        F t0,t1,guess,alpha,fall,light,az,rank;
+        F first=0.f,last=0.f,earlier=0.f;
+    };
     IN_GROUND Interval bracket(V ray,F pixel,F y,F* fraction=nullptr,int sx=-1,int sy=-1,const PolarLens* detector=nullptr)
 #ifdef PART_GROUND
     {
@@ -1810,22 +1813,26 @@ struct Horizon {
         F guess=mix(t0,t1,fract);
         F drop=span/hi(.000001f,t1-t0);
         guess=sel(first,frame.clearance/hi(.001f,-y),guess);
+        const F firstRange=t0,lastRange=t1;
+        F earlier=guess;
         if(detail){
             // First select a single visible pressure cell. A finer knot
             // may improve the solve inside polarEndpoint's trust interval,
             // never pull a crossing through a gap to a disconnected ridge.
             struct Root {F a,b,x,d,f;};
-            auto refine=[&](const Horizon& h,F i0,F i1,F phase){
+            auto refine=[&](const Horizon& h,F i0,F i1,F phase,F& proposal){
                 Root z{t0,t1,guess,drop,fract};
-                if(h.detail)h.detail->contact(h,part,i0,i1,phase,y,tangent,cov,z.a,z.b,z.x,z.d,scale,z.f);
+                if(h.detail)h.detail->contact(h,part,i0,i1,phase,y,tangent,cov,z.a,z.b,z.x,z.d,scale,z.f,&proposal);
                 if(frame.id==0){
                     z=firstInterval(Root{t0,t1,guess,drop,fract},z,pixel);
                 }
                 return z;
             };
-            auto now=refine(*this,ix,j,weight);
+            auto now=refine(*this,ix,j,weight,earlier);
             if(parent){
-                auto old=refine(*parent,a0,a1,phase);
+                F previous=guess;
+                auto old=refine(*parent,a0,a1,phase,previous);
+                earlier=mix(previous,earlier,arrival);
                 now={mix(old.a,now.a,arrival),mix(old.b,now.b,arrival),
                      mix(old.x,now.x,arrival),mix(old.d,now.d,arrival),mix(old.f,now.f,arrival)};
             }
@@ -1849,7 +1856,7 @@ struct Horizon {
         };
         F light=frame.id>1?F(1):mix(visibility(l),visibility(r),fract);
         if(parent)light=mix(parent->priorLight(a0,a1,phase,l,r,fract),light,arrival);
-        return {t0,t1,guess,cov,drop,light,az,l+fract};
+        return {t0,t1,guess,cov,drop,light,az,l+fract,firstRange,lastRange,earlier};
     }
 #else
     ;

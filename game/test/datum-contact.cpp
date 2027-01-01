@@ -20,12 +20,15 @@ namespace peri {
 struct Frame {int id=0;float clearance=1000.f,low=0.f,eye=10001000.f;};
 struct Point {V dp;F delta;};
 struct Ray {
+    V ray;
     F cosine;
     bool exact=false;
     const Frame& frame;
-    Ray(const Frame& f,float sea):frame(f){
+    Ray(const Frame& f,V d,F):ray(d),cosine(d.z),frame(f){}
+    Ray(const Frame& f,float sea):ray(0.f),frame(f){
         const double a=f.clearance,r=f.eye,b=sea;
         cosine=float(-(a*(2*r-a)+b*b)/(2*r*b));
+        ray=V(0.f,0.f,cosine);
     }
     Point at(F metres)const{
         const F d=metres*(metres+2.f*frame.eye*cosine);
@@ -47,6 +50,7 @@ struct Horizon {
 #define PART_GROUND
 #define IN_GROUND inline
 #include "../scene/render/polar-endpoint.hpp"
+#include "../scene/render/polar-recovery.hpp"
 #undef IN_GROUND
 #undef PART_GROUND
 static void dryBank(){
@@ -65,6 +69,17 @@ static void dryBank(){
         assert(std::abs(result.v[i]-10000.f)<.01f);
         assert(bed(result).v[i]>f.low);
     }
+    // Even when the suggested window extends past the datum crossing,
+    // a search cannot push the prior solution farther from the eye.
+    for(int i=0;i<16;++i){
+        auto early=[&](float limit){
+            return earlierDryContact(f,h,r,i,9982.f,10030.f,limit,F(.0002f));
+        };
+        assert(std::abs(early(10020.f)-10000.f)<.01f);
+        assert(early(9999.f)==9999.f);
+    }
+    h.pressure.atBank=-500.f;
+    assert(earlierDryContact(f,h,r,0,9982.f,10030.f,10020.f,F(.0002f))==10020.f);
 }
 }
 int main(){

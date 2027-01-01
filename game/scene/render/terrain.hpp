@@ -419,6 +419,9 @@ inline V mineralFloor(terrestrial::Column& c,V exposed,V residue,V grains,F sand
 
 #include "sea-floor.hpp"
 #include "polar-endpoint.hpp"
+#ifdef PART_GROUND
+#include "polar-recovery.hpp"
+#endif
 // Expose the still-water root to the stationary-pose cache in metres.
 IN_GROUND Intersection polarTrace(const Frame& frame,Horizon& horizon,V d,F pixel,F* still=nullptr,F* fraction=nullptr,int sx=-1,int sy=-1)
 #ifdef PART_GROUND
@@ -433,7 +436,48 @@ IN_GROUND Intersection polarTrace(const Frame& frame,Horizon& horizon,V d,F pixe
     const auto floor=[&](V way,Surface& to,V& at){
         const Ray r(frame,way,pixel);const auto span=horizon.bracket(way,pixel,r.cosine,nullptr,-1,-1,&frame.detector);at=V(0.f);if(!any(span.alpha>0.f))return F(0.f);
         const F far=polarEndpoint(frame,horizon,r,span);at=r.at(far).dp;to=evaluate<true>(frame,at,far,hi(.00001f,far*horizon.key.projection),1+.83f*smooth(.65f,.129f,absF(r.cosine)));return span.alpha;};
-    if(!seafloor::read(frame,d,sx,sy,field,floor))field=evaluate<true>(frame,p.dp,x,footprint,1+.83f*smooth(.65f,.129f,absF(ray.cosine)));
+    const bool net=seafloor::read(frame,d,sx,sy,field,floor);
+    auto material=[&]{
+        field=evaluate<true>(frame,p.dp,x,footprint,1+.83f*smooth(.65f,.129f,absF(ray.cosine)));
+    };
+    if(!net)material();
+    if(frame.id==0&&!net){
+        // A disagreement with the bed or an earlier foreground spoke
+        // warrants another pressure sample on the actual ray. A settled
+        // wet endpoint and partial sky coverage remain untouched.
+        const F pitch=hi(.00001f,x*(horizon.key.projection*(2.f/2.52f)));
+        const F error=absF(frame.clearance+p.delta-field.bed);
+        const F drift=hi(interval.first-x,x-interval.last);
+        const Mask sure=(interval.alpha>.9999f)&(interval.first>0.f)&
+                        (interval.last>interval.first)&(field.bed>frame.low);
+        const Mask lost=sure&(hi(8.f*error,drift)>pitch);
+        const F prior=interval.earlier;
+        const Mask second=sure&(prior>0.f)&(x-prior>pitch*4.f)&(interval.first-prior>pitch);
+        if(any(lost|second)){
+            const F old=x;
+            for(unsigned mask=lost|second;mask;mask&=mask-1){
+                const int i=__builtin_ctz(mask);
+                const float pad=4.f*pitch.v[i];
+                auto probe=[&](float a,float b){
+                    x.v[i]=earlierDryContact(frame,horizon,ray,i,std::max(.00001f,a-pad),b+pad,x.v[i],pixel);
+                };
+                if((1u<<i)&lost)probe(interval.first.v[i],interval.last.v[i]);
+                if((1u<<i)&second)probe(prior.v[i],prior.v[i]);
+            }
+            if(any(x<old)){
+                auto refresh=[&]{
+                    p=ray.at(x);footprint=hi(.00001f,x*horizon.key.projection);
+                    material();
+                };
+                refresh();
+                const Mask restore=(x<old)&(~(field.bed>frame.low));
+                if(any(restore)){
+                    x=sel(restore,old,x);
+                    refresh();
+                }
+            }
+        }
+    }
     ray.settle(x,p,footprint,field);
     V radial=norm(ray.up+p.dp*(1/frame.r));
     if(frame.id==0&&any(field.riverWet>0.f))brook::thin(frame,p.dp,radial,footprint,field);
