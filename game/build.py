@@ -190,6 +190,7 @@ def steps():
         s['sim-' + n] = tree('sim/src'), sim, lambda d, sim=sim: run(sim, d)
     traffic = [*HOST, '-w', '-Ilines-1', '-Istructure', '-c', 'render/traffic-draw.cpp', '-o', 'out.o']
     s['traffic'] = {**tree('traffic'), 'core.h': 'scene/core.h', 'render/civ-lampvalue.hpp': 'scene/render/civ-lampvalue.hpp',
+                    'render/footprint.hpp': 'scene/render/footprint.hpp',
                     'render/screen-size.hpp': 'scene/render/screen-size.hpp', 'render/traffic.hpp': 'scene/render/traffic.hpp'}, traffic, lambda d: run(traffic, d)
     cable = [*CLANG, '-std=c++17', *EXACT, '-march=x86-64-v3', '-w', '-O2', '-pthread', '-Isrc', '-Ikit/civ/structure', '-Ikit/civ/history/shared6',
              '-Ikit/civ/worlds/engine', '-Ikit/civ/fleet/engine', '-Ikit', '-c', 'src/civ-cable.cpp', '-o', 'raw.o']
