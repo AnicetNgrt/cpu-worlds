@@ -10,5 +10,7 @@ F falls(V n,F height,double time);
 // straight light, light turned a few times, light turned many times, light of the sky; then what they let through, and
 // the distance weighted by what they took.
 constexpr int fields=6;
-void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to);
+// begin excludes a near interval (e.g. the inside of a hull). All distances,
+// including the returned moment and the integration grid, are still from the eye.
+void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,F begin=F(0));
 }

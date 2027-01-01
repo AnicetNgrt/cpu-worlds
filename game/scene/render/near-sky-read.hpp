@@ -1241,7 +1241,7 @@ struct ScatterPool {
     }
 };
 template<bool wideRay>
-static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,F aperture,Mask lanes){
+static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,F aperture,Mask lanes,F begin){
     const Sky& s=sky();Round round(s,time);constexpr float R=10.f;
     const pelagic::Radial shell(R,_mm512_cvtss_f32(eyeHeight.v),-dot(eye,way));const V foot=eye+way*shell.pivot;const F impact=dot(foot,foot);const float top=sea+s.roof;
     const F crown=shell.root(top,impact),ground=shell.root(sea,impact);F t=hi(F(0),shell.enter(top,crown));const F end=lo(shell.exit(top,crown),sel((ground>0.f)&(shell.pivot>0.f),shell.enter(sea,ground),F(1.e3f)));
@@ -1317,6 +1317,25 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
         }
         return lo(end,hi(start,origin+x));
     };
+    auto indexAt=[&](F distance){
+        F d=distance-origin;
+        if constexpr(wideRay){
+            const F u=hi(d-tie,0.f);
+            d=sel((bend>0.f)&(d>tie),tie+u/hi(1.e-6f,1.f-bend*u),d);
+        }
+        return inverse(d);
+    };
+    // A solid enclosure displaces the medium. Begin with a fresh
+    // optical path at the exit, even if the displaced cloud would have
+    // been completely opaque. Keep every subsequent node on the same
+    // eye-anchored grid as the unobstructed ray.
+    const Mask clipped=live&(begin>t);
+    if(clipped){
+        t=sel(clipped,lo(begin,end),t);wasAt=t;
+        live&=(t<end)&(t<at[to]);
+        const F i=indexAt(t);
+        index=sel(clipped,sel(knot(i)>t,hi(0.f,i-1.f),i),index);
+    }
     // Every active lane advances its index, even beside much longer
     // rays. No fixed step budget can truncate a traversed layer.
     while(live){
@@ -1364,14 +1383,9 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
         const Mask vacant=on&~h.found&(h.free>pitch);
         if(vacant){
             const F limit=lo(end,t+h.free);
-            F d=limit-origin;
-            if constexpr(wideRay){
-                const F u=hi(d-tie,0.f);
-                d=sel((bend>0.f)&(d>tie),tie+u/hi(1.e-6f,1.f-bend*u),d);
-            }
             // A covered interval can straddle the first occupied
             // face. Always evaluate the centre on the near side.
-            const F last=hi(index,inverse(d)-(wideRay?mask(F(1),aperture>0.f):F(0)));
+            const F last=hi(index,indexAt(limit)-(wideRay?mask(F(1),aperture>0.f):F(0)));
             // Roundoff in the inverse may overstate the safe index by
             // one. Test the forward function before accepting the jump.
             const F step=knot(last);
@@ -1391,7 +1405,7 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
     }
     for(int i=last;i<=to;i++)for(int k=0;k<fields;k++)rows[i*fields+k]=sum[k];
 }
-static void bundle(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,Mask live){
+static void bundle(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,Mask live,F begin){
     // The physical beam at the near edge of the cloud shell is the
     // smallest sample this ray needs. Decide once, before the march.
     const pelagic::Radial shell(10.f,_mm512_cvtss_f32(eyeHeight.v),-dot(eye,way));
@@ -1400,10 +1414,10 @@ static void bundle(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at
     const F front=shell.enter(Projection::layerTop,shell.root(Projection::layerTop,impact));
     const F cone=width*hi(0.f,front);
     const F aperture=smooth(Projection::startBlend,Projection::endBlend,cone);
-    if(any(cone>15e-6f))walk<true>(eye,eyeHeight,way,sun,width,time,at,rows,to,aperture,live);
-    else walk<false>(eye,eyeHeight,way,sun,width,time,at,rows,to,F(0),live);
+    if(any(cone>15e-6f))walk<true>(eye,eyeHeight,way,sun,width,time,at,rows,to,aperture,live,begin);
+    else walk<false>(eye,eyeHeight,way,sun,width,time,at,rows,to,F(0),live,begin);
 }
-void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to){
+void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,F begin){
     // The sea horizon cuts the projected footprint into a near path
     // ending at water and a sky path through the far atmosphere. Both
     // follow the actual volume, with their own geometric endpoints.
@@ -1412,18 +1426,18 @@ void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,
     const F margin=sqrtF(F(std::max(0.f,(h-sea)*(20.f+h+sea))))-pivot;
     const F diameter=width*ball;
     const Mask across=h>=sea?(absF(margin)<diameter*.5f):Mask(0);
-    if(!across){bundle(eye,eyeHeight,way,sun,width,time,at,rows,to,0xffff);return;}
+    if(!across){bundle(eye,eyeHeight,way,sun,width,time,at,rows,to,0xffff,begin);return;}
     const F skyShare=mask(sat(.5f+margin/hi(1.e-12f,diameter)),across);
     const V up=norm(eye+way*pivot);
     const V outer=sel(across,norm(way+up*(width*.5f*(1.f-skyShare))),way);
     const V inner=sel(across,norm(way-up*(width*.5f*skyShare)),way);
-    bundle(eye,eyeHeight,outer,sun,width,time,at,rows,to,0xffff);
+    bundle(eye,eyeHeight,outer,sun,width,time,at,rows,to,0xffff,begin);
     constexpr int reserve=airbank::cloudRows+1;
     alignas(64) F storage[reserve*fields];
     std::vector<F> extended;
     if(to>=reserve)extended.resize(size_t(to+1)*fields);
     F* low=to<reserve?storage:extended.data();
-    bundle(eye,eyeHeight,inner,sun,width,time,at,low,to,across);
+    bundle(eye,eyeHeight,inner,sun,width,time,at,low,to,across,begin);
     for(int j=0;j<(to+1)*fields;j++){
         rows[j]=sel(across,mix(low[j],rows[j],skyShare),rows[j]);
     }

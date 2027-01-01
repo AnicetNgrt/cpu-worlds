@@ -157,7 +157,21 @@ static inline V nightLight(const pelagic::Medium& air,V n,V d,F height,F rise){
 // The same from the simulated skies of near-sky.hpp, with the light where the ray's cloud lies: both stars through the
 // air above it, and the sky.
 void Weather::nearRows(const pelagic::Medium& air,V d,F width,const F* at,F* rows,int to)const{
-    F seen[(airbank::cloudRows+1)*nearsky::fields];nearsky::look(air.p,F(air.eyeHeight),d,air.light,width,air.seconds,at,seen,to);
+    // Clip each shared ray at its own exit. The requested range can
+    // grow as further rows are published, so the exit must be found
+    // independently of the current stopping distance.
+    F begin=0;
+    if(indoors.any()){
+        if(air.eyeHeight>outer){
+            const pelagic::Radial shell(air.R,air.eyeHeight,-dot(air.p,d));
+            const V foot=air.p+d*shell.pivot;
+            begin=hi(F(0),shell.enter(outer,shell.root(outer,dot(foot,foot))));
+        }
+        const F entry=begin;F far=1.e3f;
+        indoors.clip(d,begin,far);
+        begin=mask(begin,begin>entry);
+    }
+    F seen[(airbank::cloudRows+1)*nearsky::fields];nearsky::look(air.p,F(air.eyeHeight),d,air.light,width,air.seconds,at,seen,to,begin);
     // A row depends only on the material up to that row. A longer request may arrive
     // after the first one or before it, including when two cameras share this process.
     const auto incident=air.incident(d);auto* path=radiometry::AtmosphereTransit::get(air.seconds);
@@ -489,7 +503,9 @@ void Weather::fromBank(airbank::Bank& bank,const Camera& c,V d,F depth,F t,F in,
     const pelagic::Medium air{R,tau,seconds,p,light,&eclipse,nimbus::Stack(seconds),pressure,altitude};
     if(any(finish>start)){
         cloud=cloudAt(bank,air,c,spot,d,sel(finish>start,finish,F(0)),alone);
-        if(any(cut>0.f)){                                            // what lies in a hall does not count
+        // The simulated volume already starts at the hall exit. A
+        // quotient of two opaque prefixes cannot recover the outside.
+        if(any(cut>0.f)&&!nearsky::there()){
             const auto before=cloudAt(bank,air,c,spot,d,sel(cut>0.f,start,F(0)),alone);
             const F rest=1.f/hi(1.e-4f,before.clear);
             auto off=[&](F a,F b){return sel(cut>0.f,hi(0.f,a-b)*rest,a);};
