@@ -112,6 +112,7 @@ struct Store {
     }
 };
 struct Patch {
+    std::vector<float> radii;
     float shade=0,thick=6,loose=0;          // shade: covered area per area of its blocks; thick: half height of the sheet's profile (1 - (z/H)^2)^2; loose: variance of the shade over 16 m that comes from clumps, not from single blocks
     std::vector<float> map[7];                   // shade of the columns against the mean, 2 m to 128 m wide
     void load(const float* b,int n,double slide,Store& blocks){
@@ -120,7 +121,7 @@ struct Patch {
         std::vector<std::vector<Store::Block>> cells(size_t(CELLS)*CELLS*LAYERS);map[0].assign(MAP*MAP,0);
         auto turn=[](double v){return v-SIDE*std::floor(v/SIDE);};
         for(int i=0;i<n;i++){
-            const float r=b[4*i+3]*1.03f,reach=r*1.35f+.05f;const double x=b[4*i],y=turn(b[4*i+1]+slide*x/SIDE),z=std::clamp<double>(b[4*i+2],-CELL*DEEP+reach,CELL*DEEP-reach);
+            const float r=b[4*i+3]*1.03f,reach=r*1.35f+.05f;radii.push_back(r);const double x=b[4*i],y=turn(b[4*i+1]+slide*x/SIDE),z=std::clamp<double>(b[4*i+2],-CELL*DEEP+reach,CELL*DEEP-reach);
             for(int c=int(std::floor((z-reach)/CELL+DEEP));c<=int(std::floor((z+reach)/CELL+DEEP));c++)for(int q=int(std::floor((y-reach)/CELL));q<=int(std::floor((y+reach)/CELL));q++)for(int p=int(std::floor((x-reach)/CELL));p<=int(std::floor((x+reach)/CELL));p++){
                 if(c<0||c>=LAYERS)continue;
                 cells[(size_t(c)*CELLS+(q&(CELLS-1)))*CELLS+(p&(CELLS-1))].push_back({float(x-CELL*p),float(y-CELL*q),float(z-CELL*(c-DEEP)),r,i});      // place against the cell's corner
@@ -139,13 +140,14 @@ struct Patch {
 // A finer population: the same sizes, 8 or 64 times smaller, spread by chance in a cube that repeats. The big blocks stir it; where the sheet is
 // thinner some are left out, so it follows clumps and gaps.
 struct Grit {
+    std::vector<float> radii;
     static constexpr int cells=24;float cell=0,density=0;      // width of a cell in m; shade per metre of path
     Store blocks;
     void make(float small,int seed){
         const float many=3;cell=std::cbrt(many*small*small*small*340);      // so wide that few blocks reach over a border
         const int n=int(many*cells*cells*cells);std::vector<std::vector<Store::Block>> list(size_t(cells)*cells*cells);double area=0;const float side=cells*cell;
         for(int i=0;i<n;i++){
-            const float q=(i+.5f)/n,r=small/std::sqrt(1-q*(1-1/(OCTAVE*OCTAVE))),x=side*part(uint32_t(i)*4u+seed),y=side*part(uint32_t(i)*4u+1u+seed),z=side*part(uint32_t(i)*4u+2u+seed),reach=1.35f*r;area+=3.14159265*r*r;
+            const float q=(i+.5f)/n,r=small/std::sqrt(1-q*(1-1/(OCTAVE*OCTAVE))),x=side*part(uint32_t(i)*4u+seed),y=side*part(uint32_t(i)*4u+1u+seed),z=side*part(uint32_t(i)*4u+2u+seed),reach=1.35f*r;area+=3.14159265*r*r;radii.push_back(r);
             for(int c=int(std::floor((z-reach)/cell));c<=int(std::floor((z+reach)/cell));c++)for(int b=int(std::floor((y-reach)/cell));b<=int(std::floor((y+reach)/cell));b++)for(int a=int(std::floor((x-reach)/cell));a<=int(std::floor((x+reach)/cell));a++){
                 auto w=[](int v){return size_t((v%cells+cells)%cells);};list[(w(c)*cells+w(b))*cells+w(a)].push_back({x-a*cell,y-b*cell,z-c*cell,r,i});
             }
