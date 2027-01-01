@@ -44,6 +44,9 @@ const Fleet& fleet(){
             k.low=low*1e3;k.high=high*1e3;k.medium=medium=="sea"?Sea:medium=="river"?River:medium=="land"?Land:medium=="space"?Space:Air;
             try{Body b{craft::Craft::load(where[0]=='/'?where:base+where),{},0};const P lo=b.c.low(),hi=b.c.high();b.mid=(lo+hi)*.5;b.reach=((hi-lo)*.5).size();k.reach=b.reach;k.under=-lo.y;k.beam=hi.x-lo.x;k.foot=.5*std::hypot(hi.x-lo.x,hi.z-lo.z);f.body.push_back(std::move(b));f.kind.push_back(k);}
             catch(const std::exception& e){std::fprintf(stderr,"PERI_TRAFFIC: %s\n",e.what());}}
+        // A rotor need not lie inside its stationary hull.
+        for(auto& body:f.body)for(const auto& g:body.c.discs)
+            body.reach=std::max(body.reach,(body.mid-g.f.b).size()+g.at[3][0]);
         for(size_t i=0;i<f.kind.size();++i)for(const auto& [id,t]:trades)if(id==f.kind[i].id)f.body[i].trade=t;
         for(size_t i=0;i<f.body.size();++i){Body& b=f.body[i];for(const auto& [id,q]:paints)if(id==f.kind[i].id)b.paint.push_back(q);const auto same=[](P a,P c){return std::abs(a.x-c.x)<5e-4&&std::abs(a.y-c.y)<5e-4&&std::abs(a.z-c.z)<5e-4;};
             b.coat.assign(b.c.piece.size(),-1);for(size_t n=0;n<b.coat.size();++n)for(size_t k=0;k<b.paint.size();++k)if(same(b.c.piece[n].tint,b.paint[k].colour)){b.coat[n]=short(k);break;}
@@ -147,11 +150,78 @@ struct Picture {
         }
         return false;
     }
+    // Area seen along one direction in the craft's local frame. The
+    // rounded box is the Minkowski sum of a smaller box and a sphere.
+    // These are projected physical areas in m², independent of the lens.
+    static double luminousArea(const craft::Piece& q,P direction){
+        if(q.shape==craft::RoundBox){
+            const auto v=q.f.turn(direction);
+            const double r=q.r,x=q.h.x-r,y=q.h.y-r,z=q.h.z-r;
+            const auto sin_=[](double t){return std::sqrt(std::max(0.,1.-t*t));};
+            return 4.*(y*z*std::abs(v.x)+x*z*std::abs(v.y)+x*y*std::abs(v.z))+
+                   4.*r*(x*sin_(v.x)+y*sin_(v.y)+z*sin_(v.z))+M_PI*r*r;
+        }
+        if(q.shape!=craft::Exact)return 0.;
+        const auto& s=q.s;
+        const double a=s.u.dot(direction),b=s.v.dot(direction),c=s.w.dot(direction);
+        const auto h=s.h;
+        if(s.kind==::civ::Oval){
+            const double x=h.y*h.z*a,y=h.x*h.z*b,z=h.x*h.y*c;
+            return M_PI*std::sqrt(x*x+y*y+z*z);
+        }
+        if(s.kind==::civ::Cylinder)return M_PI*h.x*h.z*std::abs(b)+4.*h.y*std::hypot(h.x*c,h.z*a);
+        return 0.;
+    }
+    V3 centre(const Seen& s,const craft::Piece& part)const{
+        const P delta=part.mid-s.body->mid;
+        return s.mid+s.pose.right*delta.x+s.pose.up*delta.y+s.pose.ahead*delta.z;
+    }
+    double resolvedElsewhere(const Seen& s,const craft::Piece& part,V3 offset)const{
+        if(!(part.glow>0.)||craft::Craft::filament(part))return 0.;
+        const double z=offset.dot(f);
+        if(!(z>0.))return 0.;
+        // The hull is adaptively sampled. Refine emission only if the
+        // physical body of a lamp is smaller than that quadrature.
+        const double frequency=std::max(1.,s.frequency);
+        const double visible=part.reach.size()*frequency/(z*pixel);
+        if(visible>=1.5)return 0.;
+        return 1.-craft::step(.25,1.5,visible);
+    }
+    void lightsOf(const Seen& s){
+        const auto& craft_=s.body->c;
+        const auto local=[&](V3 v){return P{v.dot(s.pose.right),v.dot(s.pose.up),v.dot(s.pose.ahead)};};
+        const P eye=s.body->mid-local(s.mid);
+        const double skip=std::max(0.,s.away-1.05*s.body->reach);
+        for(int i:craft_.glowing){
+            const auto& part=craft_.piece[i];
+            const V3 at=centre(s,part);
+            const double fraction=resolvedElsewhere(s,part,at);
+            if(!(fraction>0.))continue;
+            const double focal=.5/(pixel*at.dot(f));
+            const double x=.5*(cam.w-1)+focal*at.dot(r),y=.5*(cam.h-1)-focal*at.dot(u);
+            constexpr double edge=coverage::radius;
+            if(x< -edge||y< -edge||x>cam.w-1+edge||y>cam.h-1+edge)continue;
+            const double d=at.size();const V3 direction=at*(1./d);
+            const P way=local(direction);
+            const double area=luminousArea(part,way);
+            if(!(area>0.))continue;
+            const P begin=eye+way*skip;
+            craft::Seen hit;
+            hit.t=d-skip+part.reach.size();
+            if(!craft_.trace(begin,way,0.,hit)||hit.piece!=i)continue;
+            const auto k=craft_.look(hit,begin+way*hit.t,std::sqrt(area));
+            const P power=craft::mul(k.tint,k.colour)*(4.*k.glow*hit.through*fraction*area/(d*d));
+            spark.push_back({x,y,skip+hit.t,power,direction});
+        }
+    }
+
+
     void index(){
         across=(cam.w+side-1)/side;
         bins.resize(size_t(across)*((cam.h+side-1)/side));
         for(unsigned i=0;i<ship.size();++i)
             cover(ship[i].box,[&](Bin& q){q.hulls.push_back(i);});
+        for(const auto& actor:ship)lightsOf(actor);
         for(unsigned i=0;i<spark.size();++i){
             auto& light=spark[i];light.hidden=shadowed(light);
             if(!light.hidden)cover(lampBox(light),[&](Bin& q){q.lamps.push_back(i);});
@@ -159,23 +229,82 @@ struct Picture {
     }
 
     V3 ray(double x,double y)const{return f+r*((2*x+1-cam.w)*pixel)+u*((cam.h-1-2*y)*pixel);}
-    // Light that comes back from one ray of ship s: false when it passes.
-    bool shade(const Seen& s,V3 d,double width,P& light,double& t)const{
+    // The loader already retains the real blade stations, pitch,
+    // tint, sweep angle and angular speed. Intersect their plane on
+    // this sensor ray. The same shutter drives visibility and shadow.
+    template<class Hit> void blades(const Body& body,P o,P d,double near,double far,const Hit& hit)const{
+        for(const auto& g:body.c.discs){
+            const auto v=g.f.turn(d);
+            if(std::abs(v.y)<=1.e-12)continue;
+            const auto p=g.f.in(o);
+            const double t=-p.y/v.y;
+            if(!(near<t&&t<far))continue;
+            const auto x=p+v*t;
+            if(!(x.x*x.x+x.z*x.z>0.))continue;
+            P n;
+            const double swept=g.cover(x,v,n);
+            if(!(swept>0.))continue;
+            const double share=g.during(swept,std::atan2(x.x,x.z),key[13]);
+            if(share>0.)hit(t,g.f.out(n.dot(v)>0.?n*-1.:n),share,g,x);
+        }
+    }
+    double open(const Body& body,P o,P d,double far)const{
+        double left=1.;
+        blades(body,o,d,1e-3,far,[&](double,P,double share,const auto&,P){left*=1.-share;});
+        return left;
+    }
+    struct Partial {double t,share;P light;int member=-1;};
+    using Fragments=std::vector<Partial>;
+
+    P illuminate(const Seen& s,V3 base,P x,const craft::Seen& hit,const craft::Look& k)const{
         const auto in=[&](V3 a){return P{a.dot(s.pose.right),a.dot(s.pose.up),a.dot(s.pose.ahead)};};
-        const V3 base=s.mid-(s.pose.right*s.body->mid.x+s.pose.up*s.body->mid.y+s.pose.ahead*s.body->mid.z);const P way=in(d);const double go=std::max(0.,s.away-1.05*s.body->reach);const P o=in(V3{}-base)+way*go;
-        craft::Seen hit;hit.t=2.2*s.body->reach+(go>0?0:s.away);if(!s.body->c.trace(o,way,0,hit))return false;
-        const P x=o+way*hit.t;t=go+hit.t;craft::Look k=s.body->c.look(hit,x,width*t/std::max(.15,std::abs(hit.n.dot(way))));
-        if(s.livery.on)k.colour=painted(s.livery,*s.body,hit.piece,k.colour,k.normal.y);
         P sum{0,0,0};const P n=k.normal;const V3 spot=base+s.pose.right*x.x+s.pose.up*x.y+s.pose.ahead*x.z,foot=(s.pose.right*hit.n.x+s.pose.up*hit.n.y+s.pose.ahead*hit.n.z);
         const auto shadowed=[&](V3 dir){for(const auto& [b,q]:s.over){const V3 rel=spot+foot*.03-(q.at-eye),mid=q.right*b->mid.x+q.up*b->mid.y+q.ahead*b->mid.z-rel;const double along=mid.dot(dir);if(along<-b->reach||(mid-dir*along).size()>b->reach)continue;
-            if(b->c.blocked({rel.dot(q.right),rel.dot(q.up),rel.dot(q.ahead)},{dir.dot(q.right),dir.dot(q.up),dir.dot(q.ahead)},1e-3,along+b->reach))return true;}return false;};const auto sun=[&](V3 dir,double flux,P tint){if(flux<=0)return;const P l=in(dir);const double c=n.dot(l);if(c<=0||hit.n.dot(l)<=0)return;if(s.body->c.blocked(x+hit.n*(.004+1e-4*s.body->reach),l,1e-3,2.5*s.body->reach)||shadowed(dir))return;sum=sum+tint*(c*flux);};
+            if(b->c.blocked({rel.dot(q.right),rel.dot(q.up),rel.dot(q.ahead)},{dir.dot(q.right),dir.dot(q.up),dir.dot(q.ahead)},1e-3,along+b->reach))return true;}return false;};const auto sun=[&](V3 dir,double flux,P tint){if(flux<=0)return;const P l=in(dir);const double c=n.dot(l);if(c<=0||hit.n.dot(l)<=0)return;if(s.body->c.blocked(x+hit.n*(.004+1e-4*s.body->reach),l,1e-3,2.5*s.body->reach)||shadowed(dir))return;sum=sum+tint*(c*flux*open(*s.body,x+hit.n*.004,l,2.5*s.body->reach));};
         sun(s.light.key,s.light.keyFlux,{1,.955,.89});sun(s.light.amber,s.light.amberFlux,{1,.62,.36});
         const double high=n.dot(in(s.up));double sky=1;if(!s.over.empty()&&high>.5){int shut=0;for(int i=0;i<8;++i){const double a=(i+.5)*M_PI/4,e=i&1?.45:.85;shut+=shadowed((s.pose.right*(std::cos(a)*e)+s.pose.ahead*(std::sin(a)*e)+s.up*std::sqrt(1-e*e)).unit());}sky=1-shut/8.;}      // the part of the sky a ship above leaves open
         sum=sum+P{.34,.47,.70}*(sky*s.air*s.day*.42*(.5+.5*high))+(s.soil*s.day+s.glow)*(.5-.5*high)+P{.0010,.0012,.0017};
         if(s.lamps>.02)for(const Lamp& q:s.body->lamp){const V3 to=q.at-of(x);const double d2=std::max(1.,to.dot(to)),d=std::sqrt(d2),c=to.dot(of(n))/d;if(c<=0)continue;const double face=-to.dot(q.dir)/d;      // what the body's own lamps throw on it: the towns' rule, 250 lux on white = 1 (civ-lampvalue.hpp)
             const double part=q.landing?std::pow(std::max(0.,face),12.):soft((face+.35)/.5);if(part>0)sum=sum+q.tint*(peri::civ::lampvalue::power(float(q.candela))*part*c/d2*s.lamps);}
         if(hit.pane&&s.lamps>.02)sum=sum+P{1,.84,.62}*(peri::civ::lampvalue::lit(150)*s.lamps);      // behind a window: a room with its lights on, 150 lux
-        light=(craft::mul(k.colour,sum)*(1-.45*k.metal)+craft::mul(k.tint,k.colour)*(k.glow*4))*hit.through;return true;}
+        return (craft::mul(k.colour,sum)*(1-.45*k.metal)+craft::mul(k.tint,k.colour)*(k.glow*4))*hit.through;
+    }
+    // Light that comes back from one ray of ship s: false when it passes.
+    bool shade(const Seen& s,V3 d,double width,P& light,double& t,double far,Fragments& film)const{
+        const auto in=[&](V3 a){return P{a.dot(s.pose.right),a.dot(s.pose.up),a.dot(s.pose.ahead)};};
+        const V3 base=s.mid-(s.pose.right*s.body->mid.x+s.pose.up*s.body->mid.y+s.pose.ahead*s.body->mid.z);const P way=in(d);const double go=std::max(0.,s.away-1.05*s.body->reach);const P o=in(V3{}-base)+way*go;
+        craft::Seen hit;hit.t=2.2*s.body->reach+(go>0?0:s.away);const bool solid=s.body->c.trace(o,way,0,hit,false,width,false,go);
+        const double end=std::min(hit.t,far-go);
+        if(!s.body->c.hairs.empty()&&end>0.)
+            s.body->c.filaments(o,way,width,go,end,s.away+s.body->reach,[&](craft::Seen clip,P x,double share){
+                if(hit.pane&&hit.paneT<clip.t){clip.pane=true;clip.through=hit.through;}
+                auto coat=s.body->c.look(clip,x,width*(go+clip.t));
+                if(s.livery.on)coat.colour=painted(s.livery,*s.body,clip.piece,coat.colour,coat.normal.y);
+                film.push_back({go+clip.t,share,illuminate(s,base,x,clip,coat),clip.piece});
+            });
+        if(!s.body->c.discs.empty()&&end>0.)
+            blades(*s.body,o,way,0.,end,[&](double distance,P normal,double share,const auto& g,P local){
+                const double r=std::hypot(local.x,local.z);
+                const double tip=craft::step(g.at[3][0]*.905,g.at[3][0]*.925,r);
+                craft::Look coat;
+                coat.colour=craft::mix(g.tint*.92,P{.62,.58,.46},tip);
+                coat.rough=.88;coat.normal=normal;
+                craft::Seen blade;
+                blade.t=distance;blade.n=normal;
+                const auto colour=illuminate(s,base,o+way*distance,blade,coat);
+                film.push_back({go+distance,share,colour});
+            });
+
+        if(!solid)return false;
+        const P x=o+way*hit.t;t=go+hit.t;craft::Look k=s.body->c.look(hit,x,width*t/std::max(.15,std::abs(hit.n.dot(way))));
+        if(s.livery.on)k.colour=painted(s.livery,*s.body,hit.piece,k.colour,k.normal.y);
+        if(k.glow>0.){
+            const auto& part=s.body->c.piece[hit.piece];
+            if(luminousArea(part,way)>0.)k.glow*=1.-resolvedElsewhere(s,part,centre(s,part));
+        }
+        light=illuminate(s,base,x,hit,k);
+        return true;
+    }
     struct Surface {
         footprint::Layer<P,double> light;
         double inverse;
@@ -203,15 +332,28 @@ struct Picture {
             const auto d=aim*k;
             double far=world;
             P found{0,0,0};
+            Fragments film;
             if(occupied)for(unsigned j:candidates.hulls){
                 const auto& s=ship[j];
                 if(s.away-s.body->reach>=far||!s.support.touches(q))continue;
                 const double along=s.mid.dot(d);
-                if(along<-s.body->reach||(s.mid-d*along).size()>s.body->reach)continue;
+                const double beam=std::sqrt(.5)*(2.*pixel*q.side*k)*(s.away+s.body->reach);
+                if(along<-s.body->reach||(s.mid-d*along).size()>s.body->reach+beam)continue;
                 P body;double t;
-                if(shade(s,d,2*pixel*q.side*k,body,t)&&t<far&&t>0){far=t;found=body;}
+                if(shade(s,d,2*pixel*q.side*k,body,t,far,film)&&t<far&&t>0){far=t;found=body;}
             }
-            const Surface value{{found,far<world?0.:1.},far<world?1./far:0.};
+            Surface value{{found,far<world?0.:1.},far<world?1./far:0.};
+            if(!film.empty()){
+                // Crossing or mirrored rods can have equal depth. Make their
+                // order independent of the acceleration structure.
+                std::sort(film.begin(),film.end(),[](const auto& a,const auto& b){
+                    return a.t==b.t?a.member>b.member:a.t>b.t;
+                });
+                for(const auto& hit:film)if(hit.t<far){
+                    const footprint::Layer<P,double> front{hit.light*hit.share,1.-hit.share};
+                    value={front.over(value.light),hit.share/hit.t+front.clear*value.inverse};
+                }
+            }
             return footprint::integrate(value,q.side*q.side*k*k*k);
         };
         const coverage::Cell whole{double(x),double(y),1.};

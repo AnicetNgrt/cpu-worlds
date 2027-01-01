@@ -396,7 +396,7 @@ class Craft {
     struct Bunch {P mid,reach;int a,b;};std::vector<Bunch> bunches;           // ropes and rails in the order of the file, eight and eight, each lot with its bounds
     // The same trees once more, eight boxes to a node, asked all at once in single precision. to: >=0 a node, <0 the piece ~to; clear, thin: which of the eight are glass or a thin bar.
     struct alignas(32) Wide {float lo[3][8],hi[3][8];int to[8];unsigned clear=0,thin=0;};
-    std::vector<Wide> wide;int wideAt=-1,widePanesAt=-1;
+    std::vector<Wide> wide;int wideAt=-1,widePanesAt=-1,wideHair=-1;
     int widen(int root){
         struct Item {int node,piece;float lo[3],hi[3];double size()const{const double x=hi[0]-lo[0],y=hi[1]-lo[1],z=hi[2]-lo[2];return x*y+y*z+z*x;}};
         const auto asNode=[&](int i){Item q;q.node=i;q.piece=-1;for(int k=0;k<3;++k)q.lo[k]=node[i].lo[k],q.hi[k]=node[i].hi[k];return q;};
@@ -423,9 +423,9 @@ class Craft {
         node[me]=n;return me;
     }
 public:
-    std::vector<Piece> piece;Hulls bent;std::vector<Rub> rubs;std::vector<Mark> marks;std::vector<Post> crew;std::vector<Disc> discs;std::vector<int> wires;std::string people,flies;double age=.4;int rules=1;      // rules: 2 where the file's first line ends in "rules 2": boards without plank joints, ash, cabin light on the crew; without it nothing changes
+    std::vector<Piece> piece;Hulls bent;std::vector<Rub> rubs;std::vector<Mark> marks;std::vector<Post> crew;std::vector<Disc> discs;std::vector<int> wires,glowing,hairs;std::string people,flies;double age=.4;int rules=1;      // rules: 2 where the file's first line ends in "rules 2": boards without plank joints, ash, cabin light on the crew; without it nothing changes
     
-    size_t bytes()const{size_t b=sizeof(*this)+node.capacity()*sizeof(Node)+wide.capacity()*sizeof(Wide)+order.capacity()*sizeof(int)+piece.capacity()*sizeof(Piece)+bent.of.capacity()*sizeof(bent.of[0])+rubs.capacity()*sizeof(Rub)+marks.capacity()*sizeof(Mark)+discs.capacity()*sizeof(Disc)+wires.capacity()*sizeof(int);for(const auto& q:bent.of)b+=(sizeof(Bent)+q->cover.bytes())/size_t(std::max(1l,q.use_count()));for(const Disc& d:discs)b+=d.bars.capacity()*sizeof(int);return b;}
+    size_t bytes()const{size_t b=sizeof(*this)+node.capacity()*sizeof(Node)+wide.capacity()*sizeof(Wide)+order.capacity()*sizeof(int)+piece.capacity()*sizeof(Piece)+bent.of.capacity()*sizeof(bent.of[0])+rubs.capacity()*sizeof(Rub)+marks.capacity()*sizeof(Mark)+discs.capacity()*sizeof(Disc)+(wires.capacity()+glowing.capacity()+hairs.capacity())*sizeof(int);for(const auto& q:bent.of)b+=(sizeof(Bent)+q->cover.bytes())/size_t(std::max(1l,q.use_count()));for(const Disc& d:discs)b+=d.bars.capacity()*sizeof(int);return b;}
     P low()const{return {node[0].lo[0],node[0].lo[1],node[0].lo[2]};}
     P high()const{return {node[0].hi[0],node[0].hi[1],node[0].hi[2]};}
     // First entry into one piece. ln: normal in its own frame.
@@ -484,25 +484,123 @@ public:
     // pixel: width of a pixel per metre. Negative: no layers, everything solid. 0: only ropes and cages are left out (shadow rays, `open` has them).
     static bool fine(const Piece& p,P o,double pixel){return p.thin&&(pixel==0||(p.mid-o).size()*pixel*1.5>2*p.girth);}
     // Walk through the eight-wide tree. base: where the ray enters the whole craft; from there on single precision is exact to a hundredth of a millimetre, the boxes are a tenth larger all round.
-    template<class Try> void eight(int root,const double O[3],P d,const double inv[3],double base,double start,const double& t,bool any,unsigned skipClear,Try use)const{
+    template<bool filtered=false,class Try> void eight(int root,const double O[3],P d,const double inv[3],double base,double start,const double& t,bool any,unsigned skipClear,Try use,double padding=0.)const{
+        const __m256 lens=_mm256_set1_ps(float(padding));
         const __m256 ox=_mm256_set1_ps(float(O[0]+d.x*base)),oy=_mm256_set1_ps(float(O[1]+d.y*base)),oz=_mm256_set1_ps(float(O[2]+d.z*base)),ix=_mm256_set1_ps(float(inv[0])),iy=_mm256_set1_ps(float(inv[1])),iz=_mm256_set1_ps(float(inv[2])),in=_mm256_set1_ps(float(start-base)-1e-5f);
-        const bool nx=inv[0]<0,ny=inv[1]<0,nz=inv[2]<0;struct Wait {int to;float a;} st[256];int n=0;st[n++]={root,-1e30f};
+        const bool nx=inv[0]<0,ny=inv[1]<0,nz=inv[2]<0;// The SAH split can be arbitrarily uneven for 40 levels. The
+        // median rule afterwards adds at most 31 levels. Each expansion
+        // can leave seven siblings to visit.
+        struct Wait {int to;float a;} st[1+7*(40+31)];int n=0;st[n++]={root,-1e30f};
         while(n){const Wait w=st[--n];const float end=float(std::min(t-base,1e9))+1e-5f;if(w.a>end)continue;if(w.to<0){if(use(~w.to))return;continue;}
-            ++steps[0];const Wide& q=wide[w.to];const auto at=[](const float* p,__m256 o,__m256 i){return _mm256_mul_ps(_mm256_sub_ps(_mm256_load_ps(p),o),i);};
-            const __m256 a=_mm256_max_ps(_mm256_max_ps(at(nx?q.hi[0]:q.lo[0],ox,ix),at(ny?q.hi[1]:q.lo[1],oy,iy)),_mm256_max_ps(at(nz?q.hi[2]:q.lo[2],oz,iz),in));
-            const __m256 b=_mm256_min_ps(_mm256_min_ps(at(nx?q.lo[0]:q.hi[0],ox,ix),at(ny?q.lo[1]:q.hi[1],oy,iy)),_mm256_min_ps(at(nz?q.lo[2]:q.hi[2],oz,iz),_mm256_set1_ps(end)));
+            ++steps[0];const Wide& q=wide[w.to];const auto at=[&](const float* p,__m256 o,__m256 i,__m256 extra){
+                __m256 v=_mm256_mul_ps(_mm256_sub_ps(_mm256_load_ps(p),o),i);
+                if constexpr(filtered){
+                    const auto mag=_mm256_andnot_ps(_mm256_set1_ps(-0.f),i);
+                    v=_mm256_add_ps(v,_mm256_mul_ps(mag,extra));
+                }
+                return v;
+            };
+            const auto back=_mm256_sub_ps(_mm256_setzero_ps(),lens);
+            const __m256 a=_mm256_max_ps(_mm256_max_ps(at(nx?q.hi[0]:q.lo[0],ox,ix,back),at(ny?q.hi[1]:q.lo[1],oy,iy,back)),_mm256_max_ps(at(nz?q.hi[2]:q.lo[2],oz,iz,back),in));
+            const __m256 b=_mm256_min_ps(_mm256_min_ps(at(nx?q.lo[0]:q.hi[0],ox,ix,lens),at(ny?q.lo[1]:q.hi[1],oy,iy,lens)),_mm256_min_ps(at(nz?q.lo[2]:q.hi[2],oz,iz,lens),_mm256_set1_ps(end)));
             unsigned m=unsigned(_mm256_movemask_ps(_mm256_cmp_ps(a,b,_CMP_LE_OQ)));if(skipClear==1)m&=~q.clear;if(!m)continue;alignas(32) float A[8];_mm256_store_ps(A,a);
             const int first=n;for(;m;m&=m-1){const int i=__builtin_ctz(m);Wait x{q.to[i],A[i]};int j=n++;if(!any)while(j>first&&st[j-1].a<x.a){st[j]=st[j-1];--j;}st[j]=x;}      // the nearest on top
         }
     }
-    bool trace(P o,P d,double from,Seen& out,bool any=false,double pixel=-1,bool panes=false)const{
+    static bool filament(const Piece& p){
+        return p.shape==Exact&&p.s.kind==civ::Cylinder&&p.kind!=Glass
+            &&p.s.h.x==p.s.h.z&&p.s.h.y>p.s.h.x;
+    }
+    static double unresolved(const Piece& p,P o,P d,double pixel,double go){
+        const double foot=((p.s.c-o).dot(d)+go)*pixel;
+        if(!(foot>0.))return 0.;
+        return 1.-step(.65,1.5,2.*p.s.h.x/foot);
+    }
+    static bool filter(const Piece& p,P o,P d,double pixel,double go){
+        return go<0.?fine(p,o,pixel):filament(p)&&unresolved(p,o,d,pixel,go)>0.;
+    }
+    // Cross-section of the unit disk in the oriented rectangle [0,x]x[0,y].
+    static double quadrant(double x,double y){
+        const double u=std::min(std::abs(x),1.),v=std::min(std::abs(y),1.);
+        if(u*u+v*v<=1.)return std::copysign(u*v,x*y);
+        const auto arc=[](double t){return std::asin(t)+t*std::sqrt(std::max(0.,1.-t*t));};
+        return std::copysign(.5*(arc(u)+arc(v)-M_PI/2),x*y);
+    }
+    // Orthogonal projection of a cylinder is a rectangle plus two half
+    // ellipses. Integrate both caps as the axis turns towards the lens.
+    static double cylinder(double a,double b,double r,double h,double cos,double w){
+        const double x=a-.5*w,X=a+.5*w,y=b-.5*w,Y=b+.5*w;
+        if(X<=-h-r||x>=h+r||Y<=-r||y>=r)return 0.;
+        double area=std::max(0.,std::min(X,h)-std::max(x,-h))*
+                    std::max(0.,std::min(Y,r)-std::max(y,-r));
+        const double l=std::abs(cos)*r;
+        if(l>0.)for(double sign:{-1.,1.}){
+            const double lo=std::max(0.,(a*sign-.5*w-h)/l),hi=std::min(1.,(a*sign+.5*w-h)/l);
+            if(hi>lo)area+=r*l*(quadrant(hi,Y/r)-quadrant(lo,Y/r)-quadrant(hi,y/r)+quadrant(lo,y/r));
+        }
+        return std::clamp(area/(w*w),0.,1.);
+    }
+    template<class Receive> void filaments(P o,P d,double pixel,double go,double far,double bound,const Receive& receive)const{
+        if(wideHair<0)return;
+        // The entire beam through the craft fits within this expansion.
+        // Intersect against the actual members only in the surviving leaves.
+        const double lens=std::sqrt(.5)*pixel*bound+1.e-4;
+        const double eye[3]={o.x,o.y,o.z};
+        const auto inverse=[](double t){return std::abs(t)<1.e-12?1.e12:1./t;};
+        const double inv[3]={inverse(d.x),inverse(d.y),inverse(d.z)};
+        const auto observe=[&](int i){
+            const Piece& p=piece[i];const auto& s=p.s;
+            const double mix=unresolved(p,o,d,pixel,go);
+            if(!(mix>0.))return false;
+            const P delta=s.c-o;
+            const double z=delta.dot(d),a=s.v.dot(d),h=s.h.y,r=s.h.x;
+            if(z-h*std::abs(a)-r>=far)return false;
+            const double w=(z+go)*pixel;
+            const double l=std::sqrt(std::max(0.,1.-a*a));
+            const P u=l>1.e-9?(s.v-d*a)*(1./l):s.u,b=d.cross(u);
+            const double along=delta.dot(u),beside=delta.dot(b);
+            if(std::abs(beside)>=r+.5*w||std::abs(along)>=h*l+r+.5*w)return false;
+            double cover=cylinder(along,beside,r,h*l,a,w);
+            if(!(cover>0.))return false;
+            Seen q;q.piece=i;
+            if(mix<1.){
+                double t;P n;int id=0;
+                if(meet(p,o,d,0.,far,t,n,id)){
+                    const P x=o+d*t-s.c;
+                    q.t=t;q.ln=n;q.face=id;
+                    q.local={s.u.dot(x),s.v.dot(x),s.w.dot(x)};
+                    q.n=(s.u*n.x+s.v*n.y+s.w*n.z).unit();
+                    receive(q,o+d*t,1.-mix+mix*cover);
+                    return false;
+                }
+            }
+            const double at=l>1.e-9?std::clamp(-along/l,-h,h):0.;
+            const P normal=((u*a-d*l)*(2*h*l)+s.v*(-M_PI*.5*r*a)).unit();
+            const P x=s.c+s.v*at+normal*r,rel=x-s.c;
+            q.t=(x-o).dot(d);
+            if(!(q.t>0.&&q.t<far))return false;
+            q.n=normal;
+            q.local={s.u.dot(rel),s.v.dot(rel),s.w.dot(rel)};
+            q.ln={s.u.dot(normal),s.v.dot(normal),s.w.dot(normal)};
+            receive(q,x,mix*cover);
+            return false;
+        };
+        // Only clip the member after integrating its silhouette. A
+        // slanted bar can straddle the nearest background contact even
+        // when the centre line of the broad-phase beam is behind it.
+        const double finish=bound-go;
+        eight<true>(wideHair,eye,d,inv,0.,0.,finish,true,0,observe,lens);
+    }
+
+
+    bool trace(P o,P d,double from,Seen& out,bool any=false,double pixel=-1,bool panes=false,double go=-1.)const{
         const double lim=out.t;double start=from,beyond=from;int glazed=-1;Seen best;P one[3];const double inv[3]={1/(std::abs(d.x)<1e-12?1e-12:d.x),1/(std::abs(d.y)<1e-12?1e-12:d.y),1/(std::abs(d.z)<1e-12?1e-12:d.z)},O[3]={o.x,o.y,o.z};(void)one;
         for(int turn=0;turn<6;++turn){
             double t=lim;int hit=-1,face=0;P ln;struct Wait {int node;double a;} st[96];int n=0;const bool was=cut(64);if(panes&&panesAt<0&&!was)return false;const auto enter=[&](int i){const Node& q=node[i];double a=start,b=t;for(int k=0;k<3;++k){const double x=(q.lo[k]-O[k])*inv[k],y=(q.hi[k]-O[k])*inv[k];a=std::max(a,std::min(x,y));b=std::min(b,std::max(x,y));}return a>b?1e300:a;};{const int root=panes&&!was?panesAt:0;const double a=enter(root);if(a<1e300)st[n++]={root,a};}
-            const auto take=[&](int i){const Piece& p=piece[i];if(any&&p.kind==Glass||panes&&p.kind!=Glass||pixel>=0&&fine(p,o,pixel))return false;double s;P m;int f=0;++steps[1];if(meet(p,o,d,i==glazed?beyond:start,t,s,m,f,any)){t=s;hit=i;ln=m;face=f;return any;}return false;};
+            const auto take=[&](int i){const Piece& p=piece[i];if(any&&p.kind==Glass||panes&&p.kind!=Glass||pixel>=0&&filter(p,o,d,pixel,go))return false;double s;P m;int f=0;++steps[1];if(meet(p,o,d,i==glazed?beyond:start,t,s,m,f,any)){t=s;hit=i;ln=m;face=f;return any;}return false;};
             if(!was){if(n)eight(panes?widePanesAt:wideAt,O,d,inv,st[0].a,start,t,any,any?1:0,take);if(any&&hit>=0){out.t=t;out.piece=hit;return true;}}
             else while(n){const Wait w=st[--n];if(w.a>t)continue;++steps[0];const Node& q=node[w.node];                    // the nearer box first; what lies beyond the hit is dropped
-                if(q.b<0){for(int i=q.a;i<q.a-q.b;++i){const Piece& p=piece[order[i]];if(any&&p.kind==Glass||panes&&p.kind!=Glass||pixel>=0&&fine(p,o,pixel))continue;double s;P m;int f=0;++steps[1];if(meet(p,o,d,order[i]==glazed?beyond:start,t,s,m,f)){t=s;hit=order[i];ln=m;face=f;if(any){out.t=s;out.piece=hit;return true;}}}}
+                if(q.b<0){for(int i=q.a;i<q.a-q.b;++i){const Piece& p=piece[order[i]];if(any&&p.kind==Glass||panes&&p.kind!=Glass||pixel>=0&&filter(p,o,d,pixel,go))continue;double s;P m;int f=0;++steps[1];if(meet(p,o,d,order[i]==glazed?beyond:start,t,s,m,f)){t=s;hit=order[i];ln=m;face=f;if(any){out.t=s;out.piece=hit;return true;}}}}
                 else{Wait x{q.a,enter(q.a)},y{q.b,enter(q.b)};if(x.a<y.a)std::swap(x,y);if(x.a<1e300)st[n++]=x;if(y.a<1e300)st[n++]=y;}}
             if(hit<0){out.through=best.through;out.pane=best.pane;out.paneT=best.paneT;out.paneN=best.paneN;return false;}
             const Piece& p=piece[hit];const P world=(p.shape==Exact?p.s.u*ln.x+p.s.v*ln.y+p.s.w*ln.z:p.f.out(ln)).unit();
@@ -712,15 +810,23 @@ public:
             else throw std::runtime_error("unknown solid "+word);
             if(!q)throw std::runtime_error("bad line "+line);
             if(q>>word&&word=="thin"){q>>p.thin;p.girth=p.shape==Rib?c.bent[p.bent].r:std::max(p.s.h.x,p.s.h.z);const int me=int(c.piece.size());if(p.thin<0)c.wires.push_back(me);else held.push_back({p.thin,me});}
+            if(filament(p))c.hairs.push_back(int(c.piece.size()));
+            else if(p.glow>0.)c.glowing.push_back(int(c.piece.size()));
             c.piece.push_back(p);}
         if(int(c.piece.size())!=want)throw std::runtime_error("solids missing in "+file);
         // Rotors that stand still have no disc: their cage bars count as single wires.
         for(auto [g,i]:held){if(g>=1&&g<=int(c.discs.size()))c.discs[g-1].bars.push_back(i);else c.wires.push_back(i);}
         for(size_t i=0;i<c.piece.size();++i)c.order.push_back(int(i));c.node.reserve(c.piece.size()*2);c.build(0,int(c.piece.size()));
         const int all=int(c.order.size());for(int i=0;i<all;++i)if(c.piece[i].kind==Glass)c.order.push_back(i);if(int(c.order.size())>all)c.panesAt=c.build(all,int(c.order.size()));
-        c.wideAt=c.widen(0);if(c.panesAt>=0)c.widePanesAt=c.widen(c.panesAt);c.wide.shrink_to_fit();
+        c.wideAt=c.widen(0);if(c.panesAt>=0)c.widePanesAt=c.widen(c.panesAt);
+        if(!c.hairs.empty()){
+            const int start=int(c.order.size());
+            c.order.insert(c.order.end(),c.hairs.begin(),c.hairs.end());
+            c.wideHair=c.widen(c.build(start,int(c.order.size())));
+        }
+        c.wide.shrink_to_fit();
         for(int a=0;a<int(c.wires.size());a+=8){const int b=std::min(a+8,int(c.wires.size()));P lo{1e30,1e30,1e30},hi{-1e30,-1e30,-1e30};for(int i=a;i<b;++i){const Piece& p=c.piece[c.wires[i]];const double g=p.girth;lo={std::min(lo.x,p.mid.x-p.reach.x-g),std::min(lo.y,p.mid.y-p.reach.y-g),std::min(lo.z,p.mid.z-p.reach.z-g)};hi={std::max(hi.x,p.mid.x+p.reach.x+g),std::max(hi.y,p.mid.y+p.reach.y+g),std::max(hi.z,p.mid.z+p.reach.z+g)};}c.bunches.push_back({(lo+hi)*.5,(hi-lo)*.5,a,b});}
-        c.piece.shrink_to_fit();c.order.shrink_to_fit();c.node.shrink_to_fit();c.bent.of.shrink_to_fit();c.marks.shrink_to_fit();c.rubs.shrink_to_fit();c.wires.shrink_to_fit();return c;
+        c.piece.shrink_to_fit();c.order.shrink_to_fit();c.node.shrink_to_fit();c.bent.of.shrink_to_fit();c.marks.shrink_to_fit();c.rubs.shrink_to_fit();c.wires.shrink_to_fit();c.glowing.shrink_to_fit();c.hairs.shrink_to_fit();return c;
     }
 };
 }
