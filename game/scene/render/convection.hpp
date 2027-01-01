@@ -51,13 +51,13 @@
         }
         return pairAt(a.x,a.y,a.z,b.x,b.y,b.z);
     }
+#include "pressure-planes.hpp"
 // Fixed physical pressure integration from the observer to the far
 // limb. Native rays and the three nested angular ranges use the same
 // knots, inner pressure boundary and instantaneous atmospheric fields.
 static constexpr float localShadowWidth=.00143f,sharedShadowWidth=.0041f;
 static constexpr float resolvedShadow=.0018f,integratedShadow=.00412f;
-static constexpr float aperture=1.3f,overlapScale=1.1f;
-static constexpr float broadAperture=.27f,apertureWidth=.00575f;
+    static constexpr float overlapScale=1.1f;
 static constexpr float filamentTilt=.44f;
 struct Outer {
         constexpr static float filter=0.0799388387f;
@@ -236,7 +236,7 @@ struct Filament {
     F width;
     F mid,shorter,grain;
     Filament(F x,const met::Transport& t):width(x),mid(smooth(t.gyres?.0035f:.024f,t.gyres?.0006f:.003f,x)),
-                            shorter(smooth(.007f,.00085f,x)),grain(smooth(.003f,.00039f,x)){}
+            shorter(lo(mid,smooth(.007f,.00085f,x))),grain(lo(shorter,smooth(.003f,.00039f,x))){}
 };
 // Deform the full turbulent spectrum in the material frame. An
 // eddy's lifetime decreases with size. Resolve the parent flow in the
@@ -351,13 +351,13 @@ template<bool coarse> inline void intertwined(const V& swept0,const V& swept1,co
 }
 template<bool coarse,bool resolve=false> __attribute__((noinline)) AtmosphereSample condensate(V pos,V n,F h,F width,const LocalWind& w,
                                   const atmosphere::Field& f,float tau,const met::Tracer& sheet,const met::Drift& drift,Turbulence& local,F shared=0,
-                                  bool needStellar=true,F projectedWidth=0)const{
+                                  bool needStellar=true)const{
     // Integrate an advected hierarchy of cloudy updrafts and fine sheared
     // filaments. Use a rotated basis for each band to avoid a lattice.
     const bool live=f.hasPlumes();
     // Preserve the parent modes. Resolve the tilted filament and its
     // shorter descendants at the same support used in the humidity moments.
-    const Filament band(hi(width,projectedWidth),travel);
+    const Filament band(width,travel);
     F main=live?smooth(travel.gyres?.0067f:.098f,travel.gyres?.0008f:.011f,width):F(1);
     F detail=live?smooth(travel.gyres?.0052f:.036f,travel.gyres?.0007f:.0033f,width):F(1);
     Turbulence cloudlet;
@@ -844,7 +844,6 @@ struct Transfer { V source; F trans,depth; };
 // the contributing medium. Its other endpoint follows the predicted
 // eye position at a shared solar and meteorological epoch. Sampling
 // times depend on the ray, never on a cache hit or the tile schedule.
-float pressurePitch=1;
 bool pressureSlab=false;
 F* pupil=nullptr;
 struct Slab {
@@ -2483,7 +2482,6 @@ __attribute__((noinline)) void sheetNode(Beam& cache,const Camera& cam,int axis,
             solve.pressureSlab=true;
             ray.pupil=0;
             solve.pupil=&ray.pupil;
-            solve.pressurePitch=g.slope;
             solve.arcs.count=group.count;
             for(int i=0;i<group.count;i++){
                 auto& a=solve.arcs.items[i];
@@ -3098,14 +3096,14 @@ struct SolarQueue {
         Mask needed;
     };
     Eye eye[limit];
-    alignas(64) float packed[34][16*limit];
+    alignas(64) float packed[33][16*limit];
     int count=0,used=0;
-    void append(Mask active,const V& at,F radius,F filter,F projectedWidth,const LocalWind& wind,
+    void append(Mask active,const V& at,F radius,F filter,const LocalWind& wind,
                 const met::Tracer& sheet,const met::Drift& drift,const Turbulence& local){
         int j=0;
         auto put=[&](F lane){_mm512_mask_compressstoreu_ps(packed[j++]+used,active,lane.v);};
         auto vector=[&](const V& v){put(v.x);put(v.y);put(v.z);};
-        vector(at);put(radius);put(filter);put(projectedWidth);
+        vector(at);put(radius);put(filter);
         put(wind.storm);put(wind.front);put(wind.streamline);vector(wind.flow);vector(wind.strain);
         put(sheet.wet);put(sheet.soot);put(sheet.spin);put(sheet.top);
         vector(drift.a);vector(drift.b);vector(drift.foldA);vector(drift.foldB);
@@ -3125,12 +3123,12 @@ struct SolarQueue {
             };
             auto vector=[&](){return V{next(),next(),next()};};
             const V at=vector();
-            const F radius=next(),filter=next(),projectedWidth=next();
+            const F radius=next(),filter=next();
             const LocalWind wind{0,next(),next(),0,next(),vector(),vector()};
             const met::Tracer sheet{next(),next(),next(),next()};
             const met::Drift drift{vector(),vector(),vector(),vector()};
             Turbulence local{next(),next(),next()};
-            const auto q=owner.condensate<true,true>(at,at*(1/radius),radius-R,filter,wind,f,tau,sheet,drift,local,0,true,projectedWidth);
+            const auto q=owner.condensate<true,true>(at,at*(1/radius),radius-R,filter,wind,f,tau,sheet,drift,local,0,true);
             _mm512_store_ps(density+p,q.density.v);
             _mm512_store_ps(lit+p,q.lit.v);
         }
@@ -3253,10 +3251,8 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
     // The large-scale pressure fields repeat over a much wider
     // support than condensate. Interpolate the slow wind and humidity
     // on world-anchored, power-of-two groups of the same pressure planes.
-    // The local lift, plume density and solar solve retain their own sites.
-    static constexpr bool clipPressure=true;
-    const bool centered=clipPressure&&travel.gyres;
-    constexpr int hop=16;
+    // Share the same wind samples on both sides of any cut.
+    constexpr int hop=PressureGrid::hop;
     const bool guideAir=f.hasPlumes();
     if(stage){
         remain=mask(store->trans,active);
@@ -3272,104 +3268,24 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
     // A pressure knot is an intersection with a fixed plane of the
     // planet's coordinate frame. Nearby directions now traverse nearby
     // slices through an updraft, even on a grazing path.
-    constexpr float spacing=0.00184f;
-    constexpr float optic=50.8f;
-    constexpr float advance=0.7f;
-    constexpr float cone=0.31f;
-    constexpr float factor=0.299f;
-    constexpr float cutoff1=0.057f,cutoff2=0.107f,cutoff3=0.312f,
-                    cutoff4=0.436f,cutoff5=0.847f,cutoff6=1.2f;
-    constexpr float trapBase=0.14f;
-    constexpr float trapTop=trapBase+0.0578f;
-    constexpr float thinGain=0.329f;
-    constexpr float deepBase=-0.08f;
-    constexpr float deepLimit=-0.128f;
-    constexpr float lowerGain=0.47f;
+    constexpr float spacing=PressureGrid::spacing;
+    constexpr float trapBase=0.14f,trapTop=trapBase+.0578f;
     // The same plane family is used across a complete chart and all
     // its angular levels. Keep the signed eye coordinate until the last
     // subtraction to retain accuracy for observers already in the gas.
-    const F gsel=basis==0?d.x:basis==1?d.y:d.z;
-    const F nsel=basis==0?o.x:basis==1?o.y:o.z;
-    const F signedEye=sel(gsel<0,-nsel,nsel);
-    const F major=hi(.25f,absF(gsel));
-    const F inv=1.f/major;
-    const F period=spacing*inv;
+    const PressureGrid grid(basis==0?o.x:basis==1?o.y:o.z,basis==0?d.x:basis==1?d.y:d.z);
+    const F period=grid.period();
     auto sample=[&](V m,F at){
         // Do not resolve a horizontal fold narrower than the spacing
         // between guide samples along an oblique ray.
         const F side=.14f*float(hop)*period*len(cross(d,m));
-        const auto air=travel.at(m,u,axis,at*pixel,side);
+        const auto air=travel.at(m,u,axis,F(PressureGrid::guide),side);
         return Guide{at,travel.gyres?advected(air.gas,air.flow,air.shear):wind(m),air.gas,air.drift};
     };
-    const F knotOrigin=(signedEye+start*major)*(1.f/spacing);
-    const F base=floorF(knotOrigin*(1.f/hop)-.008f/hop)*float(hop);
-    auto radial=[&](F j){return (j*spacing-signedEye)*inv;};
-    const F projected=origin*pixel;
-    // At a broad aperture the horizontal footprint is not a bound
-    // on the support of the solar ray into a rising moist column.
-    const F large=travel.gyres?smooth(.0061f,.016f,projected):F(0);
-    constexpr float jump=0.02f;
-    constexpr float wideNear=0.0051f;
-    constexpr float wideFar=0.0105f;
-    constexpr float cameraFraction=.152f;
-    const F far=smooth(wideNear,wideFar,projected);
-    const F sensor=pixel*mix(1.13f,mix(cone,travel.gyres?0.411f:0.701f,far),smooth(.00086f,.00168f,projected));
+    const F base=grid.first(start);
+    auto radial=[&](F j){return grid.at(j);};
     const F nearPressure=sel((core>0)&(center<0),center+sqrtF(core),center-chord);
     const F farPressure=sel((core>0)&(center>0),center-sqrtF(core),center+chord);
-    // With unresolved angular structure, the projected cone constrains the
-    // finest resolvable pressure frequency in addition to the radial grid.
-    const F posScale=0.0197f*smooth(.0024f,.008f,projected)
-                      +0.0481f*smooth(.0002f,.00138f,projected)
-                      +optic*projected+0.116f*smooth(.00105f,.00249f,projected)
-                      +jump*smooth(.00196f,.00372f,projected);
-    const F visibilityCone=mix(sensor,pixel,cameraFraction);
-    // A unit square aperture has variance 1/12 on each axis.
-    // Approximate the atmospheric footprint by its RMS radius
-    // sqrt(2/12) times 1.12 for pressure interpolation and
-    // the transverse solar footprint by sqrt(1/12).
-    // Finite radial support already filters the distant plate.
-    // Keep fine pressure detail where a coarse transfer would
-    // leave the shadow wider than the unresolved condensate.
-    const F apertureWeight=smooth(0.00168f,0.0041f,projected);
-    const F broad=smooth(0.00865f,0.01225f,projected);
-    const F apertureRms=(travel.gyres?0.35207333f:0.457238085f)*apertureWeight*(1.f-broad);
-    const F coherence=apertureWeight*(1.f-broad);
-    // The filament uses (x + a*y, y - a*x, z). On a
-    // square normal to d the mean squared length of its two transformed
-    // half-diagonals is side^2/4 times trace(M (I-dd^T) M^T).
-    // The band cutoff already includes the lattice pitch.
-    // The radial march accounts for slant through the pressure layers.
-    const F projectedPitch=travel.gyres?
-        broad*pixel*.5f*sqrtF(2.f+filamentTilt*filamentTilt*(1.f+sq(d.z))):F(0);
-    const F shadowRms=mix(1.f,0.288675135f,coherence);
-    // A wide aperture already integrates over a longer radial span.
-    // Couple pressure spacing to the projected support of the advected
-    // mode and lower the cost of redundant shadow probes on that span.
-    const F radialDemand=smooth(.00015f,.00375f,projected);
-    // Spend the saved point correction on the fixed pressure planes.
-    // The optical aperture drives all paths, including foreground clips,
-    // smoothly restoring the ordinary pitch at smaller footprints.
-    F pitch=.8f;
-    // The projected pixel is a box in the plane normal to the
-    // observer ray. Its side is 2*tanHalf/h and its standard deviation
-    // along each axis is one third of the angular pressure footprint
-    // sqrt(3)*tanHalf/h. The sum of both variances is therefore 2/9.
-    // The path already integrates slant through the pressure planes.
-    // Projecting the lens a second time onto a grazing tangent surface
-    // washes out the thin upper layers.
-    const F apertureVariance=sq(projected)*(2.f/9.f);
-    const F screen=stage&&stage->grade>0?
-        stage->grade*smooth(.0053f,.00855f,(len(o)-envelope)*pixel)*
-        smooth(.032f,.024f,projected):F(0);
-    // A wide footprint intercepts enough flux to require a resolved
-    // shadow even when the radiance entering one cell is small. Use
-    // optical depth for far-side work instead of broadening the filter.
-    const F fullPupil=stage&&stage->grade>0?smooth(.0061f,.0095f,projected)*stage->grade:F(0);
-    const F radialBudget=orbitalAperture()?mix(1.f,pitch,smooth(.0024f,.0062f,projected)):F(1);
-    const F compensation=travel.gyres?mix(1.f,1.26f,radialDemand):F(1);
-    const F radialScale=mix(1.f,0.87f,coherence)*
-        (travel.gyres?mix(1.f,0.89f,apertureWeight)*mix(1.f,0.560000f,large):F(1));
-    const F sensitivity=mix(1.f,4.2f,apertureWeight)*(travel.gyres?mix(1.f,1.12f,radialDemand):F(1));
     // Longest visible path grazes the bottom of the atmosphere.
     // The coarsest pressure support can begin eight cells before entry.
     static_assert(4*((R+top)*(R+top)-(R+bottom)*(R+bottom))<6.60f*6.60f);
@@ -3380,22 +3296,22 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
 #endif
     // A pressure site has its own integration weight even when its
     // weather and illumination are evaluated alongside other sites.
-    struct Parcel {F t,cold,column,mass,left,right,tGuide,firstMoment,integrate,step;};
+    struct Parcel {F t,cold,column,tGuide,firstMoment,integrate,step;};
 #if defined(__AVX512F__)
     // Pack the remaining contributing lanes inside one pair of wind
     // guides. Each span in the compact vector belongs to one site.
     struct Batch {
         struct Entry {Mask bits;F at;};
         Entry nodes[8];
-        alignas(64) float input[9][16];
+        alignas(64) float input[6][16];
         alignas(64) int lanes[16];
         int count=0,used=0,from=0;
-        void append(int i,Mask active,F t,F cold,F column,F mass,F left,F right,F tGuide,F firstMoment,F integrate){
+        void append(int i,Mask active,F t,F cold,F column,F tGuide,F firstMoment,F integrate){
             from=i;
             nodes[count++]={active,t};
             int j=0;
             auto put=[&](F value){_mm512_mask_compressstoreu_ps(input[j++]+used,active,value.v);};
-            put(t);put(cold);put(column);put(mass);put(left);put(right);put(tGuide);put(firstMoment);put(integrate);
+            put(t);put(cold);put(column);put(tGuide);put(firstMoment);put(integrate);
             auto lane=_mm512_setr_epi32(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
             _mm512_mask_compressstoreu_epi32(lanes+used,active,lane);
             used+=__builtin_popcount(active);
@@ -3407,7 +3323,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
     const bool tail=packable&&!pressureSlab&&!pupil&&(!stage||stage->grade<=0);
 #endif
     auto shade=[&]<bool together>(int i,const Parcel& loaded,auto live,const auto& take) __attribute__((always_inline)){
-        const auto& [t,cold,column,mass,left,right,tGuide,firstMoment,integrate,step]=loaded;
+        const auto& [t,cold,column,tGuide,firstMoment,integrate,step]=loaded;
         auto vector=[&](V a){return V(take(a.x),take(a.y),take(a.z));};
         auto direction=[&](Molecular::Phase a){
             a.ray=take(a.ray);a.water=take(a.water);a.soot=take(a.soot);return a;
@@ -3423,30 +3339,16 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
         V pos=o+ray*t;
         F radius=len(pos),h=radius-R;
         V n=pos*(1/hi(.001f,radius));
-        F solar=dot(n,k),width=hi(.000018f,t*take(sensor));
+        const F solar=dot(n,k);
         LocalWind w;
         met::Tracer sheet;
         met::Drift drift{V(0),V(0),V(0),V(0)};
-        F shape=broadAperture+(aperture-broadAperture)/(1+width/apertureWidth);
-        // Pressure varies more slowly in the ice haze above the cold
-        // trap and in the deep, well-mixed layers below the condensate.
-        F volumeFilter=1.f+0.452f*cold+1.01f*column;
-        F blur=take(apertureRms)*(t*take(pixel));
-        // The unresolved turbulence filter already contains angular
-        // width and finite pressure-step support. Add only the variance
-        // left over after the isotropic axial share (one of three axes).
-        const F resolved=sq(width*shape),axial=sq(factor*take(period)*mass),coneVariance=sq(blur);
-        F variance=resolved+axial+coneVariance;
-        if(!together&&stage&&stage->grade>0){
-            const F covered=resolved+coneVariance+axial*(1.f/3.f);
-            variance=variance+screen*hi(0.f,apertureVariance-covered);
-        }
-        F filter=sqrtF(variance)*volumeFilter;
-        if(travel.gyres){
-            const F span=smooth(.049f,.005f,h)*smooth(.007f,.0009f,filter);
-            filter=filter*(0.8700000f*mix(1.f,.84f,span));
-        }
-        const bool moving=travel.gyres&&any(filter<.098f);
+        // RMS radius of a cubical transport element. The
+        // transport solver owns the material bandwidth and
+        // angular parents integrate the resulting radiance.
+        const F width=F(PressureGrid::parcel);
+        const F filter=width*(1.f+.452f*cold+1.01f*column);
+        const bool moving=travel.gyres;
         if(together||guideAir){
             auto bridge=[](LocalWind a,LocalWind b,F f){
                 return LocalWind{mix(a.eyeDistance,b.eyeDistance,f),mix(a.storm,b.storm,f),
@@ -3472,8 +3374,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
         // Molecular::radiation has zero direct and diffuse support
         // below both horizons. The shadow gate also has zero daylight.
         const bool needStellar=!physical||!all((solar<-.216f)&(companionSun<-.216f));
-        const F projectedWidth=t*take(projectedPitch);
-        auto a=condensate<false>(pos,n,h,filter,w,f,tau,sheet,drift,local,0,needStellar,projectedWidth);
+        auto a=condensate<false>(pos,n,h,filter,w,f,tau,sheet,drift,local,0,needStellar);
         Molecular::Column columnLight;
         F air=a.air,cloud=hi(0,a.density*96.f);
         if(together||physical){
@@ -3555,23 +3456,17 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
                 // the ratio of the two optical depths. The indirect component
                 // comes from the shared two-scattering solve.
                 if(any(litCloud&(a.density>.005f)&(day>.002f))){
-                    const F micro=smooth(.018f,.0015f,width*mix(1.f,0.4400000f,take(large)));
-                    // Finite-cone covariance. In a footprint wider than
-                    // the physical separation of the two beamlets, use
-                    // the conditioned mean optical depth of the shared
-                    // parcel. Keep a second displaced sample for every
-                    // resolved shadow. The blend has no angular step.
-                    F visibilityWidth=hi(width,t*take(visibilityCone));
-                    F spread=visibilityWidth*take(shadowRms)*(travel.gyres?0.3200000f:1.f);
+                    const F micro=smooth(.018f,.0015f,width);
+                    const F spread=width*.32f;
                     F merged=smooth(resolvedShadow*1.33f,integratedShadow*1.33f,spread);
                     // Estimate the response of the full physical knot.
                     // Geometry and angular splits may clip its path, but
                     // the source and extinction of the knot are fixed.
-                    F support=mass*(right-left);
+                    const F support=take(period)*.25f;
                     F response=(1.f-sq(sq(transmit(opacity*(support*.25f)))))*
                                smooth(.005f,.023f,a.density);
                     response=response*mix(1.f,day*sat(a.lit+.089f),0.650000f);
-                    merged=mix(merged,1.f,smooth(2.35f*0.007050f,0.007050f,response/(take(sensitivity)*mix(1.f,.13f,take(fullPupil)))));
+                    merged=mix(merged,1.f,smooth(2.35f*.00705f,.00705f,response));
                     // Moment closure of the finite shadow cone. The
                     // least-squares fit uses only local transport variables
                     // from the pressure solution and finite-step extinction.
@@ -3590,7 +3485,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
                             +0.216904277f*a.front*(h*8.f)
                             -0.059967359f*(h*8.f)*(h*8.f)
                             +0.069490645f*(h*8.f);
-                    F penalty=mix(0.94f,1.08f,smooth(.0021f,.0095f,visibilityWidth));
+                    F penalty=mix(0.94f,1.08f,smooth(.0021f,.0095f,width));
                     F shadow=sat(a.lit*(1.f-penalty*loss));
                     if(travel.gyres)shadow=shadow*transmit(.73f*hi(0,a.density-1.f));
                     const auto needed=litCloud&(a.density>.005f)&(day>.002f)&(merged<1.f);
@@ -3604,7 +3499,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
                             if(cell!=fillBlock){
                                 auto lightSite=[&](F knot){
                                     F lm=radial(knot+.5f);
-                                    F w=hi(.000018f,lm*sensor);
+                                    const F w=width;
                                     V pos=o+d*lm+k*(.0051f+.0033f*(1.f-smooth(.018f,.0015f,w)));
                                     return sample(norm(pos),lm);
                                 };
@@ -3627,12 +3522,12 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
                                 backlog.eye[backlog.count++]={columnLight,a,w.storm,w.belt,sheet.wet,sheet.soot,sheet.spin,
                                     h,solar,companionSun,-dot(d,n),air,cloud,opacity,intercepted,
                                     shadow,micro,merged,mask(smooth(.005f,.023f,a.density),live&(day>.002f)),bits};
-                                backlog.append(bits,at,r,filter,projectedWidth,sunWind,sunSheet,sunDrift,local);
+                                backlog.append(bits,at,r,filter,sunWind,sunSheet,sunDrift,local);
                                 queued=true;
                             }else
 #endif
-                                nearSun=condensate<true,true>(at,at*(1/r),r-R,filter,sunWind,f,tau,sunSheet,sunDrift,local,0,true,projectedWidth);
-                        }else nearSun=condensate<true>(at,at*(1/r),r-R,filter,w,f,tau,sheet,drift,local,shared,true,projectedWidth);
+                                nearSun=condensate<true,true>(at,at*(1/r),r-R,filter,sunWind,f,tau,sunSheet,sunDrift,local,0,true);
+                        }else nearSun=condensate<true>(at,at*(1/r),r-R,filter,w,f,tau,sheet,drift,local,shared,true);
                         if(!queued){
                             F second=nearSun.lit*transmit((a.density*.24f+nearSun.density*.85f)*(1.13f+1.11f*micro));
                             if(together||physical){
@@ -3681,8 +3576,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
                     // boundary. Integrate its linear term at the optical
                     // interval centroid, retaining the pressure sample
                     // and all geometric and shadow witnesses in place.
-                    const F sourceHeight=centered?
-                        h+dot(n,ray)*mask(firstMoment/hi(integrate,1.e-7f),integrate>0):h;
+                    const F sourceHeight=h+dot(n,ray)*mask(firstMoment/hi(integrate,1.e-7f),integrate>0);
                     const V glow=Noctilucent::emission(a,w,sheet,n,sourceHeight,dot(n,axis),night,intercepted,
                                                       integrate,opacity,attenuation,prior,travel.gyres,physical);
                     if constexpr(together){thermal=glow;haveThermal=true;}
@@ -3732,15 +3626,13 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
         const I index=_mm512_maskz_loadu_epi32(live,pending.lanes);
         int j=0;
         auto get=[&](){auto p=pending.input[j++];return F(_mm512_mask_loadu_ps(_mm512_set1_ps(*p),live,p));};
-        const F t=get(),cold=get(),column=get(),mass=get(),left=get(),right=get(),tGuide=get(),firstMoment=get(),integrate=get();
+        const F t=get(),cold=get(),column=get(),tGuide=get(),firstMoment=get(),integrate=get();
         auto take=[&](F a){return F(_mm512_permutexvar_ps(index,a.v));};
-        shade.template operator()<true>(i,Parcel{t,cold,column,mass,left,right,tGuide,firstMoment,integrate,0},live,take);
+        shade.template operator()<true>(i,Parcel{t,cold,column,tGuide,firstMoment,integrate,0},live,take);
         pending.count=pending.used=0;
     };
 #endif
-    int stride=1;
-    for(int i=0;i<limit;i+=stride){
-        stride=1;
+    for(int i=0;i<limit;++i){
         if(i==firstPass){
             if(incoming){
                 sum=sum+incoming->source*remain;
@@ -3782,21 +3674,11 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
                 shear=mid-.5f*(loSite.w.streamline+hiSite.w.streamline);
             }
         }
-        const F site0=radial(knot),site1=radial(knot+1);
-        range=hi(start,site0);
-        F step=hi(0,site1-range);
-        if(!any((step>0)&live))continue;
-        step=mask(lo(step,hi(0,end-range)),live);
-        const F left=hi(nearPressure,site0);
-        const F right=lo(farPressure,site1);
-        // Evaluate the uncut physical cell even when a ship or the
-        // camera clips its support. Only its Beer path length changes.
-        const F t=(left+right)*.5f;
-        // Measure the additional physical footprint since entering the
-        // gas. A vanishingly narrow beam no longer drops pressure detail
-        // merely because its observer starts farther back on that line.
-        const F reach=hi(0,t-origin)*pixel*1024.f;
-        const F demand=radialBudget*(posScale+advance*reach+(travel.gyres?.037f:0.f)*radialDemand)*radialScale*compensation*pressurePitch*(travel.gyres?1.4f:1.f);
+        const auto portion=grid.section(knot,nearPressure,farPressure,start,end,live);
+        const F step=portion.length;
+        range=portion.from;
+        if(!any(step>0.f))continue;
+        const F t=portion.centre;
         auto squared=[](float x){return x*x;};
         F elevation=radial2+sq(t-center);
         F tGuide=0;
@@ -3811,74 +3693,12 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
         // the cold trap and below the volatile decks the transported gas
         // is much smoother, so the quadrature shares optical support.
         const F cold=smooth(squared(R+trapBase),squared(R+trapTop),elevation);
-        const F low=smooth(squared(R+deepBase),squared(R+deepLimit),elevation);
         // Use the altitude of the compressed lower deck to allocate the
         // low-frequency pressure terms. Splitting a ray leaves each
         // parcel with the same physical sampling support.
         const F column=smooth(squared(R+.089f),squared(R-.112f),elevation);
-        // When a nearly opaque foreground hides the deeper pressure
-        // knots, transfer their remaining optical support continuously
-        // to the enclosing pressure cells. Never skip a leader segment.
-        F hidden=pressureSlab?.4f*smooth(.16f,.028f,remain)+1.2f*smooth(.028f,.003f,remain):F(0);
-        if(stage&&stage->grade>0){
-            const F saturated=smooth(.207f,.028f,remain)+.50f*smooth(.028f,.003f,remain);
-            hidden=hidden+fullPupil*(1.35f*saturated);
-        }
-        const F quality=travel.gyres?
-            hidden+demand+0.850000f*(.26978f*cold+lowerGain*low+0.1676200f*column):
-            demand+thinGain*cold+lowerGain*low+.289f*column;
-        // Finer knots retain a fraction of their optical support until
-        // the adjacent coarse knot has absorbed the entire interval.
-        // Shift mass between nested grids without moving a sample.
-        F smooth1=smooth(cutoff1,cutoff2,quality);
-        F smooth2=smooth(cutoff3,cutoff4,quality);
-        F smooth3=smooth(cutoff5,cutoff6,quality);
-        // The extra pressure terms are nonnegative. Only the monotone
-        // path demand can prove an entire packet's descendant weights
-        // vanish. Never step over a live lightning segment.
-        if(!(i&1)&&!pulse.leaders.count&&i>=firstPass&&all(demand>cutoff2+.0001f)){
-            stride=2;
-            if(!(i&3)&&all(demand>cutoff4+.0001f)){
-                stride=4;
-                if(!(i&7)&&all(demand>cutoff6+.0001f))stride=8;
-            }
-        }
-        F mass=1.f-smooth1;
-        if(!(i&1)){
-            mass=mass+2.f*(smooth1-smooth2);
-            if(!(i&3)){
-                mass=mass+4.f*(smooth2-smooth3);
-                if(!(i&7))mass=mass+8.f*smooth3;
-            }
-        }
-        // Each surviving pressure plane owns the projected interval
-        // halfway to either neighbour on its own nested grid. Clip the
-        // first and last intervals to the ray, including any unsupported
-        // tail. Multiplying the clipped fine cell by the coarser stride
-        // instead changes the total path as the shell moves past a knot.
-        F integrate=step*mass;
-        F firstMoment=0;
-        if(centered&&!(i&1)){
-            auto span=[&](float n,F weight){
-                const F jump=n*period,extend=.5f*(jump-period);
-                const F a=sel(site1-jump>start,hi(start,site0-extend),start);
-                const F b=sel(site0+jump<end,lo(end,site1+extend),end);
-                const F length=weight*hi(0.f,b-a);
-                firstMoment=firstMoment+length*(.5f*((a-t)+(b-t)));
-                return length;
-            };
-            F q=step*(1-smooth1)+span(2.f,smooth1-smooth2);
-            if(!(i&3)){
-                q=q+span(4.f,smooth2-smooth3);
-                if(!(i&7))q=q+span(8.f,smooth3);
-            }
-            integrate=mask(q,step>0);
-        }
-        if(!any((integrate>0)&live)){
-            if(pulse.leaders.count)sum=sum+V(.948f,.932f,1.f)*pulse.conduct(range,range+step,F(0),remain,response);
-            range=range+step;
-            continue;
-        }
+        F integrate=step;
+        const F firstMoment=portion.moment();
 #if defined(__AVX512F__)
         if(tail){
             Mask slots=live&(integrate>0);
@@ -3890,14 +3710,14 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
                 if(!any(slots)){range=range+step;continue;}
                 integrate=mask(integrate,live);
             }
-            if(count<=8&&(pending.count||i%hop+stride<hop)){
-                pending.append(i,slots,t,cold,column,mass,left,right,tGuide,firstMoment,integrate);
+            if(count<=8&&(pending.count||i%hop+1<hop)){
+                pending.append(i,slots,t,cold,column,tGuide,firstMoment,integrate);
                 range=range+step;
                 continue;
             }
         }
 #endif
-        shade.template operator()<false>(i,Parcel{t,cold,column,mass,left,right,tGuide,firstMoment,integrate,step},Mask(live),[](F a){return a;});
+        shade.template operator()<false>(i,Parcel{t,cold,column,tGuide,firstMoment,integrate,step},Mask(live),[](F a){return a;});
         range=range+step;
     }
 #if defined(__AVX512F__)
