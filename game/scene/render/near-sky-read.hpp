@@ -967,15 +967,18 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
     F sum[fields]={F(0),F(0),F(0),F(0),F(1),F(0)};const I lane=_mm512_setr_epi32(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);I next=ivec(0);F nextAt=at[0];
     auto store=[&](Mask due,const F* v){const I base=addi(muli(next,16*fields),lane);for(int k=0;k<fields;k++)_mm512_mask_i32scatter_ps(rows,due,addi(base,ivec(16*k)),v[k].v,4);next=_mm512_mask_add_epi32(next,due,next,ivec(1));nextAt=sel(due,F(_mm512_i32gather_ps(addi(_mm512_slli_epi32(_mm512_min_epi32(next,ivec(to)),4),lane),reinterpret_cast<const float*>(at),4)),nextAt);};
     F was=F(-1.f),wasRain=0,wasAt=t;Glow light{F(0),F(0),F(0),F(0)};Mask live=(t<end)&(t<at[to])&(impact<sq(F(R+top)));
-    Mask known=0,even=0,ice=0,once=0,twice=0;F veil=0;I kind=ivec(-1);
+    Mask known=0,ice=0,once=0,twice=0;F veil=0;
     for(int n=0;n<1500&&live;n++){
         const V pos=eye+way*t;const F height=shell.height(pos,t),up=(t-shell.pivot)/(R+height),size=width*t;Here h;find<wideRay>(s,round,pos,height,up,way,size,live,h,aperture);
         Mask cloud=h.found&((h.thick>0.f)|(h.rain>0.f));Glow now=light;
         // A ray whose first place in a cloud lies deep in it goes back, twice at most: the outermost part of a cloud gives most of its light.
         const F first=hi(h.thick,0.f);const Mask back=live&cloud&~known&~twice&(first*first*(t-wasAt)>2.5f),all=live;twice=back&once;once=back;cloud&=~back;live&=~back;
         if(back){t=sel(back,wasAt+(t-wasAt)*.35f,t);if(!live){live=all;continue;}}
-        // The light of a cloud is looked up at every second place of a ray in it, in a new cloud or another kind at once.
-        const Mask ask=cloud&~(known&even&_mm512_cmpeq_epi32_mask(h.kind,kind));even=cloud&ask;kind=_mm512_mask_mov_epi32(kind,cloud,h.kind);
+        // Every scattering endpoint needs the incident field at that point.
+        // The first sample can be a sunlit wisp and the very next one a
+        // dark opaque core. Carrying the first light into that core draws
+        // bright stripes whose position depends on the ray step.
+        const Mask ask=cloud;
         if(ask){
             const Glow g=glow<false,wideRay>(s,pos,sun,h.kind,h.turn,h.x,h.y,h.z,ask,size,up,aperture);
             // The atlas stores the unscattered solar beam in eighth-root space.
@@ -1008,9 +1011,11 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
         // Far away a step may be longer, but never more than a part of a cloud's height: a flat ray meets hundreds of clouds.
         // Keep the near step independent of density. A long jump after
         // crossing a thin edge can otherwise skip the rest of that cloud.
-        // Ice is thin and smooth: a step there may be several cells.
+        // Resolve crystal filaments at the active cell spacing. Skipping
+        // several occupied cells aliases the crystal layer into steps at
+        // the edges of the empty bricks underneath it.
         const F stride=lo(t*.004f,.00005f/(absF(up)+.007f));
-        const F go=lo(h.free,sel(h.found,hi(stride,h.cell*sel(h.high,2.3f,.77f)),F(1.f)));t=sel(on,lo(end,t+hi(go,.00001f)),t);live=on|back;
+        const F go=lo(h.free,sel(h.found,hi(stride,h.cell*sel(h.high,1.f,.77f)),F(1.f)));t=sel(on,lo(end,t+hi(go,.00001f)),t);live=on|back;
     }
     while(const Mask due=_mm512_cmple_epi32_mask(next,ivec(to)))store(due,sum);
 }
