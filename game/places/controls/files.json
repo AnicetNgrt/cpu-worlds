@@ -10,5 +10,5 @@
 "render/civ-dusk.hpp": "places/controls/render/civ-dusk.hpp",
 "render/civ-places.hpp": "scene/render/civ-places.hpp",
 "render/civ-settings.hpp": "scene/render/civ-settings.hpp",
-"render/screen-size.hpp": "traffic/render/screen-size.hpp"
+"render/screen-size.hpp": "scene/render/screen-size.hpp"
 }

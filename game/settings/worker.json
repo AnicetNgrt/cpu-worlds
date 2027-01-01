@@ -16,7 +16,6 @@
  "PERI_BLOCKS": "1",
  "PERI_BOTANY": "{game}/maps/solve-f5bb9040f8579b0a1a43852bdf344f2fc8738afe19651eb50adb92d792030135.bdr",
  "PERI_BULB_GRID": "1",
- "PERI_BY_PIXEL": "light,ground,stones,rings,kestrel,spray,ships,cover",
  "PERI_CAST_MIB": "128",
  "PERI_CAST_PROOF": "1",
  "PERI_CINDER": "{game}/maps/solve-26ae87f1e3d9389ab6893121a79c1f1da13543105a31bba5ded032ccf84aed93.pga",
