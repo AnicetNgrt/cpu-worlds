@@ -370,7 +370,16 @@ int main(int argc,char** argv)try{
   lift(h.kind[0],data.data(),0xa48176d2u,35.f);
   lift(h.kind[1],data.data(),0xb9362c4du,42.f);
   lift(h.kind[2],data.data(),0x1af52b07u,44.f);
-  for(int k=0;k<h.kinds;k++)solar(h.kind[k],data.data());
+  for(int k=0;k<h.kinds;k++){
+    NearKind& t=h.kind[k];
+    // The rank curve may remove whole clouds. Expanding it beyond
+    // the available columns turns dry gaps into a bright contour at
+    // the edge of a denser deck. Bound the curve itself, including
+    // the samples that arrive from adjacent, wetter cells.
+    if(t.n && t.cover<1.f)
+      for(auto& q:t.need)q=std::min(q,uint8_t(128));
+    solar(t,data.data());
+  }
   std::memcpy(data.data(),&h,sizeof h);
   FILE* out=std::fopen(argv[2],"wbx");if(!out)return std::perror(argv[2]),1;
   const bool written=std::fwrite(data.data(),1,data.size(),out)==data.size();
