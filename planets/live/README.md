@@ -81,6 +81,8 @@ The [regional forecast](mesoscale.cpp) moves vapour, liquid, rain and ice throug
 
 The [mixing pass](../simulate/sky_mixing.cpp) transports the fine fluctuations by periodic shears, lifts the undersides of warm clouds and lets falling ice drift with height. It refits the ice coverage curve and integrates sunlight along 25 sets of rays. For a field of separate clouds, the coverage curve stops when all available clouds are visible. Otherwise the transition to a wetter patch would fill the clear air between clouds and draw a bright ring. Continuous sheets retain their full optical range.
 
+Open and closed marine cells share a horizontal grid of about 120 m. The two simulations retain their own vertical profiles, condensate, rain and cell structure. The mixing pass rescales their horizontal extent before tracing the direct solar beams. This keeps the change of cloud type from also changing the sampling pitch by a factor of four.
+
 All these calculations run ahead of play. The stored field represents one seven-hour forecast. During a flight the live circulation and hydrometeor services keep advancing and the renderer uses their changing optical depths and the local drift of the volumes. Neither the regional forecast nor the solar solve runs per picture.
 
 To reproduce the reference atlas from archived simulation outputs on a build VM, use the same world second for the reference climate and the weather. The [packing recipe](pelagos_sky.py) lists the eight tile names and their SHA-256 digests in packing order. It verifies all ten inputs and the final bytes before publishing the file. The weather input is the output of `decks.py FILE.decks weather-982988.u8`.

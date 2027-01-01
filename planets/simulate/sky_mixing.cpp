@@ -370,6 +370,15 @@ int main(int argc,char** argv)try{
   lift(h.kind[0],data.data(),0xa48176d2u,35.f);
   lift(h.kind[1],data.data(),0xb9362c4du,42.f);
   lift(h.kind[2],data.data(),0x1af52b07u,44.f);
+  // Open and closed cells can occupy adjacent parts of a marine deck.
+  // Their source simulations covered one and four weather cells per
+  // side on equal grids. Map both to the geometric mean scale before
+  // tracing sunlight. The vertical profiles and column depths stay put.
+  auto& closed=h.kind[5];
+  auto& open=h.kind[6];
+  require(closed.n>0 && closed.n==open.n && closed.span==1 && open.span==4);
+  closed.wide=open.wide=std::sqrt(closed.wide*open.wide);
+  closed.span=open.span=2;
   for(int k=0;k<h.kinds;k++){
     NearKind& t=h.kind[k];
     // The rank curve may remove whole clouds. Expanding it beyond
