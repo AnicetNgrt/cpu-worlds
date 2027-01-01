@@ -33,6 +33,7 @@ extern "C" int peri_rt_packets(const float*,float,int,int,int,int,int,float*);
 #include "traffic.hpp"
 #include "nightglow.hpp"
 #include "shared-views.hpp"
+#include "limb-area.hpp"
 
 extern "C" peri_glow::Grid* peri_glow_bind(peri_glow::Grid* now) noexcept {
     auto* previous=peri_glow::sensor;
@@ -250,18 +251,22 @@ inline bool dryCityGrade(const geo::Frame& f,const geo::Intersection& hit,V d,F 
 // Sphere SDF has a closed form first zero along the ray. Its minimum
 // signed value on the half line also drives the gaseous scattering shell.
 template<class Solid,class Shelter>
-inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,V& color,F& depth,F& trans,F time,F pixel,float local,const geo::rootpack::Finish* ready,const sunshower::Window* storm,geo::contact_cache::Record* table,int x,int y,Solid&& solid,Shelter&& shelter,geo::igneous::Ember* ember,foliage::Layers* aperture=nullptr,daylight::LandSample* receipt=nullptr){
+inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,const Vec& plateX,const Vec& plateY,V& color,F& depth,F& trans,F time,F pixel,float local,const geo::rootpack::Finish* ready,const sunshower::Window* storm,geo::contact_cache::Record* table,int x,int y,Solid&& solid,Shelter&& shelter,geo::igneous::Ember* ember,foliage::Layers* aperture=nullptr,daylight::LandSample* receipt=nullptr){
     const Body& b=world[id]; V p=o-V(b.pos);
     F t=-dot(p,d), r=b.radius;
     V q=p+d*t;
     F h=dot(q,q), signed2=h-r*r;
     F radial=dot(p,p)-r*r;
     F height2=sel(t>0,signed2,radial);
-    Mask vis=(trans>0)&(height2<.343f*r*r);
-    if(!any(vis))return;
-    F w=hi(.000001f,t*pixel*r);
-    F H=.018f;
-    Mask hit=((t>0)&(signed2<(2*r+H)*H+w)|(F(frame.altitude)<17800.f))&vis;
+    const F pitch=t*pixel;
+    const float relief=(frame.high-frame.low)*1.e-6f;
+    const F support=.018f+.72f*pitch;
+    const Mask vis=(trans>0)&(height2<.343f*r*r);
+    const Mask wide=(trans>0)&(pitch>relief)&(signed2<(2*r+support)*support);
+    if(!any(vis|wide))return;
+    const F w=hi(.000001f,t*pixel*r),H=.018f;
+    const Mask centre=(((t>0)&(signed2<(2*r+H)*H+w))|(F(frame.altitude)<17800.f))&vis;
+    const Mask hit=centre|wide;
     if(any(hit)){
         geo::DrySample* dry=nullptr;
         geo::Intersection contact=ready?ready->contact(frame,d,pixel,horizon):
@@ -283,7 +288,32 @@ inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,
         geo::packice::Prepared sheet;
         if(id==0)geo::packice::contact(frame,horizon,d,contact,&sheet);
         F surface=contact.t;
-        F alpha=mask(contact.coverage,hit);
+        F alpha=mask(contact.coverage,centre);
+        // Once the cone spans the relief, a root along its centre
+        // does not measure the area of the pixel that the body owns.
+        // Project the local tangent onto both axes of this detector.
+        // The clipped square is a trapezoid or a pair of triangles.
+        const auto limb=wide&(absF(signed2)<(2*r+pitch+.018f)*(pitch+.018f));
+        if(any(limb)){
+            const F height=sqrtF(h);
+            const V normal=q*(1.f/hi(.000001f,height));
+            const F ax=absF(dot(normal,V(plateX))),ay=absF(dot(normal,V(plateY)));
+            const F a=hi(.000001f,hi(ax,ay)),b=lo(ax,ay);
+            const F z=((r-height)+(frame.level+contact.field.bed)*1.e-6f)/hi(.000001f,pitch);
+            const F edge=hi(0.f,.5f*(a+b)-absF(z));
+            const F corner=.5f*sq(edge)/(a*hi(1.e-8f,b));
+            F area=sel(edge<b,sel(z>0.f,1.f-corner,corner),sat(.5f+z/a));
+            // Integrate the projected disc at curved edges. The
+            // radius comes from the same footprint-filtered surface.
+            for(unsigned bits=limb&(absF(z)<.75f);bits;bits&=bits-1){
+                const int k=__builtin_ctz(bits);
+                const auto ray=[k](V a){return detector::Direction{a.x.v[k],a.y.v[k],a.z.v[k]};};
+                const double radius=frame.r*1.e-6+(frame.level+contact.field.bed.v[k])*1.e-6;
+                area.v[k]=float(detector::coverage(ray(p),ray(d),ray(V(plateX))*pixel.v[k],
+                                    ray(V(plateY))*pixel.v[k],radius,area.v[k]));
+            }
+            alpha=mix(alpha,area,mask(smooth(relief,2.f*relief,pitch),limb));
+        }
         if(aperture&&id==0&&horizon&&!horizon->detail&&frame.altitude<105000.f&&ephemeris::travelling()){
             const auto& scope=orbitmap::observer;
             auto near=[&](const LightTransport::Disk& disk){
@@ -935,7 +965,12 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
         for(int i=0;i<count;i++)if(bodies[i].row(y)){
             const Body& b=world[bodies[i].id];
             const auto& lens=charts.lens[bodies[i].id];
-            active[n++]=sphereRow(bodies[i],*lens.cam,lens.turn(ray0),b.pos,b.radius*1.16);
+            // A row of detector centres can miss a small disc even
+            // when the area of its pixels cuts through the limb.
+            // Keep the padded projection for unresolved bodies.
+            const double r=b.radius,dist2=bodies[i].order+1.16*1.16*r*r;
+            active[n++]=(bodies[i].id!=1&&dist2*pixel*pixel>.005*r*r)
+                ?bodies[i]:sphereRow(bodies[i],*lens.cam,lens.turn(ray0),b.pos,1.16*r);
         }
         // Along a ray the product of the two intersections of an
         // enclosing sphere is |eye-center|Ãƒâ€šÃ‚Â² - RÃƒâ€šÃ‚Â². These bounds are
@@ -1283,7 +1318,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                     const geo::rootpack::Finish* ready=body==c.nearBody?prepared:nullptr;
                     if(body!=observer)ephemeris::bind(body,c.preciseTime());
                     const auto& lens=charts.lens[body];
-                    planet(frames[body],horizons[body].get(),body,V(lens.cam->pos),lens.turn(d),color,depth,trans,c.time,width,active[i].local,ready,&weather[0].weather,repeated.get(),x,y,solid,shelter,
+                    planet(frames[body],horizons[body].get(),body,V(lens.cam->pos),lens.turn(d),lens.cam->right,lens.cam->up,color,depth,trans,c.time,width,active[i].local,ready,&weather[0].weather,repeated.get(),x,y,solid,shelter,
                            body==3&&geo::igneous::apertureEnabled()?&ember:nullptr,
                            (body==0&&c.nearBody==0&&foliage::Layers::skyline())||
                            (body==4&&glacierRim)||(body==3&&volcanicRim)?&leaf:nullptr,body==0?&bank:nullptr);
