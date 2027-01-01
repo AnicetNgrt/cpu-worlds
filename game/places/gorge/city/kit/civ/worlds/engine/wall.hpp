@@ -62,12 +62,43 @@ inline double dot_(double r,double d,double px){const double R=r+px/2,area=r>=px
 inline double lowExp(double g,double L,double px){if(px<.02*L)return std::exp(-std::max(0.,g)/L);const auto sum=[&](double x){return x<0?-L*(1-std::exp(x/L)):L*(1-std::exp(-x/L));};return (sum(std::max(0.,g)+px/2)-sum(std::max(0.,g)-px/2))/px;}
 // Rows of uneven height with pieces of uneven length. x,y: metres; W,H: usual size; vary: 0 machine-made .. .5 rubble; bond: shift from row to row.
 struct Piece {int i=0,j=0;double u=0,v=0,w=1,h=1,du=0,dv=0;};   // u,v: from the lower left; du,dv: signed distance to the nearest joint line across and along
+#ifdef __AVX512VL__
+// Hash four consecutive edges together. The row or column can move
+// by just one place in the original course(), so these four include
+// both ends of every possible result, including a staggered row.
+inline Piece course(double x,double y,double W,double H,double vary,double bond,unsigned k){
+    Piece p;
+    auto fill=[](double x){return _mm256_set1_pd(x);};
+    auto edges=[&](int i,int j,unsigned key){
+        auto index=_mm_add_epi32(_mm_set1_epi32(i),_mm_setr_epi32(-1,0,1,2));
+        auto h=_mm_xor_si128(_mm_mullo_epi32(index,_mm_set1_epi32(0x9e3779b1u)),_mm_set1_epi32(unsigned(j)*0x85ebca6bu^key*0xc2b2ae35u));
+        h=_mm_mullo_epi32(_mm_xor_si128(h,_mm_srli_epi32(h,15)),_mm_set1_epi32(0x2c1b3c6d));
+        h=_mm_mullo_epi32(_mm_xor_si128(h,_mm_srli_epi32(h,12)),_mm_set1_epi32(0x297a2d39));
+        h=_mm_xor_si128(h,_mm_srli_epi32(h,15));
+        return _mm256_cvtepi32_pd(index)+fill(vary*.8)*(_mm256_cvtepu32_pd(h)*fill(0x1p-32)-fill(.5));
+    };
+    int j=int(std::floor(y/H));
+    auto row=edges(j,31,k)*fill(H);
+    const int dy=y<row[1]?0:y>=row[2]?2:1;
+    p.j=(j-1)+dy;
+    const double y0=row[dy],y1=row[dy+1],at=x/W-bond*p.j-(vary>0?rnd(p.j,7,k):0);
+    int i=int(std::floor(at));
+    auto col=edges(i,p.j,k+1);
+    const int dx=at<col[1]?0:at>=col[2]?2:1;
+    p.i=(i-1)+dx;
+    const double x0=col[dx],x1=col[dx+1];
+    p.w=(x1-x0)*W;p.h=y1-y0;p.u=(at-x0)*W;p.v=y-y0;
+    p.du=p.u<p.w/2?p.u:p.u-p.w;p.dv=p.v<p.h/2?p.v:p.v-p.h;
+    return p;
+}
+#else
 inline Piece course(double x,double y,double W,double H,double vary,double bond,unsigned k){
     Piece p;auto line=[&](int j){return (j+vary*.8*(rnd(j,31,k)-.5))*H;};p.j=int(std::floor(y/H));if(y<line(p.j))--p.j;else if(y>=line(p.j+1))++p.j;
     const double y0=line(p.j),y1=line(p.j+1),at=x/W-bond*p.j-(vary>0?rnd(p.j,7,k):0);auto post=[&](int i){return i+vary*.8*(rnd(i,p.j,k+1)-.5);};
     p.i=int(std::floor(at));if(at<post(p.i))--p.i;else if(at>=post(p.i+1))++p.i;const double x0=post(p.i),x1=post(p.i+1);
     p.w=(x1-x0)*W;p.h=y1-y0;p.u=(at-x0)*W;p.v=y-y0;p.du=p.u<p.w/2?p.u:p.u-p.w;p.dv=p.v<p.h/2?p.v:p.v-p.h;return p;
 }
+#endif
 inline double seam(const Piece& p,double g,double px){return 1-(1-cover(p.du,g,px))*(1-cover(p.dv,g,px));}
 // Relief shadow once the relief is finer than a pixel: its mean, measured by shade-check at sun slopes (sideways per upwards) of .5, 1, 2, 4, 8. In percent.
 inline double faded(const double* m,double t){if(t<=.5)return m[0]*t*.02;const double x=std::min(3.9999,std::log2(t)+1);const int i=int(x);return .01*(m[i]+(m[i+1]-m[i])*(x-i));}
@@ -370,6 +401,135 @@ struct Wall {
     Look look(double a,double b,double open)const{Look l=look_(a,b,open);if(closeUp(16)&&px<closeNone&&k!=Bricks&&k!=Stones&&k!=Painted)l.c=l.c*std::max(.1,1+fine(k,mat,a,b,px,2).c);return l;}
     Look look_(double a,double b,double open)const{switch(k){case Painted:{Look l=renderLook(a,b);const double g=std::clamp(paint(a,b,age,px).c,0.,1.);l.c=mix(plain()*(1+.10*(noise(a/.6,b/.9,806)-.5)*keep(.9,px)-.10*age),mix(P{.10,.075,.06},P{.20,.085,.04},noise(a/.02,b/.02,807)),g);l.rough=.42+.40*g;l.lost=0;l.soak=.1;l.porous=g;return l;}case Plates:return plateLook(a,b);case Rammed:return rammedLook(a,b);case Colossal:return colossalLook(a,b);case Render:return renderLook(a,b);case Bricks:return brickLook(a,b);case Stones:return stoneLook(a,b);case CastBoards:return castLook(a,b);case Corrugated:return corrugatedLook(a,b);case Folded:return foldedLook(a,b,open);case Boards:return boardLook(a,b,open);default:return tileLook(a,b);}}
 };
+#ifdef __AVX512VL__
+// Evaluate the four taps of a relief derivative together. No texel is
+// interpolated from its neighbors. The four positions retain their own
+// row, column, chisel direction and octave keys, including across a joint.
+struct Relief {
+    using V=__m256d;
+    using I=__m128i;
+    const Wall& m;
+    V x,y;
+    static V f(double x){return _mm256_set1_pd(x);}
+    static I id(unsigned x){return _mm_set1_epi32(x);}
+    static V real(I i){return _mm256_cvtepi32_pd(i);}
+    static V zero(){return _mm256_setzero_pd();}
+    static V abs(V v){return _mm256_andnot_pd(f(-0.),v);}
+    static V ramp(V v){
+        v=_mm256_min_pd(_mm256_max_pd(v,zero()),f(1));
+        return v*v*(f(3)-f(2)*v);
+    }
+    static V sample(I i,I j,I k){
+        auto h=_mm_xor_si128(_mm_xor_si128(_mm_mullo_epi32(i,id(0x9e3779b1u)),
+                     _mm_mullo_epi32(j,id(0x85ebca6bu))),_mm_mullo_epi32(k,id(0xc2b2ae35u)));
+        h=_mm_mullo_epi32(_mm_xor_si128(h,_mm_srli_epi32(h,15)),id(0x2c1b3c6d));
+        h=_mm_mullo_epi32(_mm_xor_si128(h,_mm_srli_epi32(h,12)),id(0x297a2d39));
+        h=_mm_xor_si128(h,_mm_srli_epi32(h,15));
+        return _mm256_cvtepu32_pd(h)*f(0x1p-32);
+    }
+    V noise4(double w,double h,int key)const{
+        return skin::octaveCells(x/f(w),y/f(h),id(key));
+    }
+    V grain4(double size,int n,I key)const{
+        auto sum=zero();
+        double w=.5;
+        for(int i=0;i<n;++i){
+            double k=keep(size,m.px);
+            if(k<=0)break;
+            sum+=f(w*k)*(skin::octaveCells(x/f(size),y/f(size),_mm_add_epi32(key,id(i)))-f(.5));
+            size*=.47;w*=.62;
+        }
+        return sum;
+    }
+    struct Tile {I i,j;V u,w,d;};
+    Tile tile(double W,double H,double vary,unsigned key)const{
+        auto indices=[](V z){return _mm256_cvttpd_epi32(_mm256_floor_pd(z));};
+        auto offset=[&](I i,I j,I k){return real(i)+f(vary*.8)*(sample(i,j,k)-f(.5));};
+        auto edges=[](V u,I i,auto edge,V& low,V& high){
+            low=edge(i);high=edge(_mm_add_epi32(i,id(1)));
+            auto before=_mm256_cmp_pd_mask(u,low,_CMP_LT_OQ);
+            auto after=_mm256_cmp_pd_mask(u,high,_CMP_GE_OQ);
+            if(before|after){
+                i=_mm_mask_sub_epi32(i,before,i,id(1));
+                i=_mm_mask_add_epi32(i,after,i,id(1));
+                auto other=edge(_mm_mask_add_epi32(i,after,i,id(1)));
+                auto a=_mm256_mask_mov_pd(low,after,high);
+                auto b=_mm256_mask_mov_pd(high,before,low);
+                low=_mm256_mask_mov_pd(a,before,other);
+                high=_mm256_mask_mov_pd(b,after,other);
+            }
+            return i;
+        };
+        V y0,y1,x0,x1;
+        auto j=edges(y,indices(y/f(H)),[&](I j){return offset(j,id(31),id(key))*f(H);},y0,y1);
+        auto at=(x/f(W)-f(.5)*real(j))-sample(j,id(7),id(key));
+        auto i=edges(at,indices(at),[&](I i){return offset(i,j,id(key+1));},x0,x1);
+        auto distance=[](V u,V w){return abs(_mm256_mask_sub_pd(u,_mm256_cmp_pd_mask(u,w/f(2),_CMP_GE_OQ),u,w));};
+        auto u=(at-x0)*f(W),w=(x1-x0)*f(W);
+        return {i,j,u,w,_mm256_min_pd(distance(u,w),distance(y-y0,y1-y0))};
+    }
+    V bricks()const{
+        auto a=tile(Wall::brickW,Wall::brickH,.035,m.house%97+3);
+        auto rag=m.px>=.04?zero():f(.004)*(noise4(.02,.02,41)-f(.5))*f(keep(.04,m.px));
+        bool close=closeUp(16)&&m.px<closeNone;
+        if(close){
+            auto texture=f(.55)*(noise4(.031,.031,641)-f(.5))+f(.45)*(noise4(.009,.009,642)-f(.5))+
+                         f(.5)*_mm256_min_pd(zero(),noise4(.055,.055,643)-f(.36));
+            rag+=f(closeShare(m.px)*.0060)*texture;
+        }
+        auto d=a.d+rag;
+        auto face=ramp((d-f(Wall::joint/2))/f(.0025)),deep=f(.004)+f(.005)*sample(a.i,a.j,id(43));
+        auto h=f(.0025)*(sample(a.i,a.j,id(44))-f(.5))+f(.004)*(sample(a.i,a.j,id(45))-f(.5))*(a.u/a.w-f(.5));
+        auto burst=_mm256_cmp_pd_mask(sample(a.i,a.j,id(46)),f(.03*m.age),_CMP_LT_OQ);
+        h=_mm256_mask_sub_pd(h,burst,h,f(.012)*ramp((d-f(.004))/f(.012)));
+        auto more=zero();
+        if(close)for(int j=0;j<4;j++)more[j]=fine(Bricks,m.mat,x[j],y[j],m.px,1).h*face[j]+mortar(x[j],y[j],m.px).h*(1-face[j]);
+        return h*face-deep*(f(1)-face)+f(.0007)*grain4(.012,3,id(47))+more;
+    }
+    V stones()const{
+        bool rough=m.mat==Granite;
+        auto p=tile(rough?.62:.95,rough?.31:.42,rough?.42:.14,m.house%97+5);
+        auto rag=m.px>=.11?zero():f(rough?.018:.003)*(noise4(.07,.07,61)-f(.5))*f(keep(.14,m.px));
+        auto d=p.d+rag,face=ramp((d-f((rough?.018:.008)/2))/f(rough?.022:.006));
+        auto tool=zero();
+        if(m.px<.02){
+            auto turn=sample(p.i,p.j,id(62))*f(3.1416);
+            V co,si;
+            for(int j=0;j<4;j++){
+                if(j&&turn[j]==turn[0]){co[j]=co[0];si[j]=si[0];}
+                else{co[j]=std::cos(turn[j]);si[j]=std::sin(turn[j]);}
+            }
+            tool=(skin::octaveCells((x*co+y*si)/f(.011),(y*co-x*si)/f(.16),id(63))-f(.5))*f(keep(.022,m.px));
+        }
+        alignas(16) int i[4];
+        _mm_store_si128(reinterpret_cast<I*>(i),p.i);
+        I key=_mm_setr_epi32(65+i[0]%5,65+i[1]%5,65+i[2]%5,65+i[3]%5);
+        V h=f(rough?.014:.003)*(sample(p.i,p.j,id(64))-f(.5))+f(rough?.03:.0025)*grain4(rough?.24:.4,4,key)+
+            f(rough?.0012:.0016)*tool+f(.0016)*grain4(.012,2,id(66));
+        auto more=zero();
+        if(keep(.1,m.px)>0)for(int j=0;j<4;j++)
+            h[j]-=.012*mark(x[j],y[j],.9,.8,.35*m.age,.015,.05,.8,m.px,m.house%89+210).dish;
+        if(closeUp(16)&&m.px<closeNone)for(int j=0;j<4;j++){
+            h[j]+=fine(Stones,m.mat,x[j],y[j],m.px,1).h;
+            more[j]=mortar(x[j],y[j],m.px).h*(1-face[j]);
+        }
+        return h*face-f(rough?.016:.006)*(f(1)-face)+more;
+    }
+};
+#endif
+inline void derivatives(const Wall& m,double a,double b,double e,double& x,double& y){
+#ifdef __AVX512VL__
+    if(m.k==Stones||m.k==Bricks){
+        Relief tap{m,_mm256_setr_pd(a+e,a-e,a,a),_mm256_setr_pd(b,b,b+e,b-e)};
+        auto v=Relief::zero()+(m.k==Stones?tap.stones():tap.bricks());
+        x=-(v[0]-v[1])/(2*e);
+        y=-(v[2]-v[3])/(2*e);
+        return;
+    }
+#endif
+    x=-(m.height(a+e,b)-m.height(a-e,b))/(2*e);
+    y=-(m.height(a,b+e)-m.height(a,b-e))/(2*e);
+}
 struct Chart {P along,up;double a,b;bool flat;};
 inline Chart chart(P p,P n){Chart c;c.flat=std::abs(n.y)>.7;const P u=c.flat?P{0,0,1}:P{0,1,0};c.along=u.cross(n).unit();c.up=n.cross(c.along);c.a=p.dot(c.along);c.b=p.dot(c.up);return c;}
 inline Wall wall(Kind k,int mat,double px,unsigned id,const Weather& w,const Cause& q){const unsigned h=q.house?q.house:k==Plates?1:id;return {k,mat,id,h,px,std::clamp(w.age+.3*(rnd(int(h),21,5)-.5),0.,1.),w.wet,w.stone};}
@@ -424,6 +584,10 @@ struct Means {
             near_=q.under>1e8?0:fade(.2,to,px),top=flat?0:(1-low)*(eave/3.3*(1-near_)+(near_>0?near_*std::min(1.,(sum_(q.under+px/2,eave)-sum_(q.under-px/2,eave))/px):0)),zone[zones]={flat?0:1-low-top,low-mud,flat?1.:0.,mud,top};                    // Cause::ground: metres above the street if the caller knows it without a ray; share of the pixel that lies in the foot
         double green=0;if(k==Folded){if(!row[mats+8].on)return false;const double a=flat?-p.x:p.x*n.z-p.z*n.x,b=flat?p.z:p.y,old=age/(ages-1);
             for(int e=0;e<9;++e)for(int f=0;f<2;++f)green+=(f?.1:.9)/9*share(.25+noise((a+(e%3-1)*px/3)/.7,(b+(e/3-1)*px/3)/1.6,105)*.5+.9*old*(f&&!flat?.3:1)+.25*w.wet-.95,.3125,gone_(.5,0));}
+        // An aged row replaces the ordinary means, including all five
+        // accumulated channels. Select that row before interpolation.
+        // RGB and roughness have identical weights, so combine them in
+        // parallel and keep the original sequence of additions per channel.
         if(green==0&&wet==0&&!q.old&&q.under>1e8&&q.street>1e8){
             const auto add=[&](int z){
                 const double w0=zone[z]*(1-t),w1=zone[z]*t;
@@ -433,9 +597,35 @@ struct Means {
                 v[4]+=w0*a.metal;v[4]+=w1*b.metal;
             };
             if(flat)add(2);else{add(0);add(1);add(3);add(4);}
-        }else for(int c=0;c<(green>0?2:1);++c)for(int z=0;z<zones;++z)for(int a=0;a<2;++a)for(int b=0;b<2;++b){const double k_=(c?green:1-green)*zone[z]*(a?wet-u:1-wet+u)*(b?t:1-t);if(k_<=0)continue;const Mean& m=(c?row[mats+8]:r).at[z][u+a][i+b];for(int c=0;c<3;++c)v[c]+=k_*m.c[c];v[3]+=k_*m.rough;v[4]+=k_*m.metal;}
-        if(q.old&&grown[size_t(rowOf(mat,k,h))][0].on){const auto& G=grown[size_t(rowOf(mat,k,h))];const double D=std::clamp(w.wet/dampest,0.,1.)*(damps-1);const int d0=std::min(damps-2,int(D));for(double& x:v)x=0;
-            for(int d=0;d<2;++d)for(int z=0;z<zones;++z)for(int a=0;a<2;++a)for(int b=0;b<2;++b){const double k_=(d?D-d0:1-D+d0)*zone[z]*(a?wet-u:1-wet+u)*(b?t:1-t);if(k_<=0)continue;const Mean& m=G[size_t(d0+d)].at[z][u+a][i+b];for(int c=0;c<3;++c)v[c]+=k_*m.c[c];v[3]+=k_*m.rough;v[4]+=k_*m.metal;}}
+        }else{
+            auto accumulate=[&](double weight,const Row& list){
+                if(weight==0)return;
+                for(int z=0;z<zones;++z){
+                    if(zone[z]==0)continue;
+                    for(int a=0;a<2;++a){
+                        double pair=weight*zone[z]*(a?wet-u:1-wet+u);
+                        if(pair<=0)continue;
+                        for(int b=0;b<2;++b){
+                            double fraction=pair*(b?t:1-t);
+                            if(fraction<=0)continue;
+                            const Mean& m=list.at[z][u+a][i+b];
+                            for(int c=0;c<3;c++)v[c]+=fraction*m.c[c];
+                            v[3]+=fraction*m.rough;v[4]+=fraction*m.metal;
+                        }
+                    }
+                }
+            };
+            if(q.old&&grown[size_t(rowOf(mat,k,h))][0].on){
+                const auto& G=grown[size_t(rowOf(mat,k,h))];
+                const double D=std::clamp(w.wet/dampest,0.,1.)*(damps-1);
+                const int d0=std::min(damps-2,int(D));
+                accumulate(1-D+d0,G[size_t(d0)]);
+                accumulate(D-d0,G[size_t(d0+1)]);
+            }else{
+                accumulate(1-green,r);
+                if(green>0)accumulate(green,row[mats+8]);
+            }
+        }
         if(k==Plates&&!flat){Wall m{k,mat,id,h,px,0,0,w.stone};const P one=Wall::paintOf(h,0),two=Wall::paintOf(h,1),mid=mix(one,two,Wall::beltH/3.3);P s_{0,0,0};const double a=p.x*n.z-p.z*n.x,rows_=fade(4,8,px),wide=std::min(px,8.);
             for(double y_=p.y-wide/2,end=p.y+wide/2;y_<end&&rows_>0;){const auto r_=m.strake(a,y_);const double top_=std::min(end,y_+std::max(1e-6,r_.h-r_.v));s_=s_+(r_.belt?two:one)*((1+.07*(rnd(r_.j,43,h%991)-.5))*(top_-y_)/wide);y_=top_+1e-9;}s_=s_*rows_+mid*(1-rows_);const double part=.72,f[3]={s_.x/mid.x,s_.y/mid.y,s_.z/mid.z};for(int c=0;c<3;++c)v[c]*=1+part*(f[c]-1);}       // part: how much of the colour is still paint, not chalk or rust
         const double big=keep(5.2,px),x=flat?p.x:p.x*n.z-p.z*n.x,y=flat?p.z:p.y,pour=k==CastBoards&&!flat?1+.13*keep(2.56,px)*(rnd(int(std::floor(y/2.56)),int(h%31),87)-.5):1,tone=(q.quay>0?1-q.quay*(q.old?.14:.25)*below(.5):1)*toneOf(h,id)*(q.run>0?1-track(q,x,y,px,true).dark:1)*pour*(1+(big>0?.14*big*(noise(x/2.6,y/2.6,int(h%97)+231)-.5):0));                                         // clouds of several metres and the pours of concrete stay
@@ -444,12 +634,16 @@ struct Means {
 // PWC99 exact footprints and directional relief, ABI unchanged.
 
 
-inline Surface footprintDetail99(Kind k,int mat,P p,P n,double px,unsigned id,
+template<bool albedo=false> inline Surface footprintDetail99(Kind k,int mat,P p,P n,double px,unsigned id,
                                     const Weather& w,const Cause& q){
     Wall m=wall(k,mat,px,id,w,q);const Chart c=chart(p,n);
     m.level=c.flat; const double a=c.a,b=c.b; m.set(q,b);
     const double open=1.;
-    const double e=std::max(.0006,.5*px),da=-(m.height(a+e,b)-m.height(a-e,b))/(2*e),db=-(m.height(a,b+e)-m.height(a,b-e))/(2*e);
+    double da=0,db=0;
+    if constexpr(!albedo){
+        const double e=std::max(.0006,.5*px);
+        derivatives(m,a,b,e,da,db);
+    }
     Look l=m.look(a,b,open);Surface s;s.flat=n;const double tone=toneOf(m.house,id);P col=l.c*tone;double rough=l.rough,soft_=1;
     if(!c.flat){
         if(l.porous>0&&k!=Boards){const double low=q.ground<3?lowExp(q.ground,.7,px):0,need=w.wet*(.05+1.0*q.shade)*open+.75*low*w.wet,m1=fade(.15,1.8,px),m2=fade(.017,.2,px),spot=noise(a/.55,b/.8,house_(id)+176)*.6*m1+.3*(1-m1)+noise(a/.06,b/.06,177)*.3*m2+.15*(1-m2);
@@ -457,41 +651,48 @@ inline Surface footprintDetail99(Kind k,int mat,P p,P n,double px,unsigned id,
     }else if(n.y>0){col=mix(col,w.stone*.8,.5*w.dust*(.6+.8*(noise(a/1.9,b/1.9,138)-.5)*keep(1.9,px)));
     }
     s.colour={std::clamp(col.x,.004,.9),std::clamp(col.y,.004,.9),std::clamp(col.z,.004,.9)};s.metal=l.metal;
+    if constexpr(albedo)return s;
     double x=da*soft_,y=db*soft_;const double lean=std::hypot(x,y),most=1.7;if(lean>most){x*=most/lean;y*=most/lean;}s.normal=(n+c.along*x+c.up*y).unit();
     s.rough=std::pow(std::clamp(sq_(sq_(rough))+l.lost,1e-5,1.),.25);return s;
 
 }
-inline Surface footprint99(Kind k,int mat,P p,P n,double px,unsigned id,const Weather& w,Cause q){
+template<bool albedo=false> inline Surface footprint99(Kind k,int mat,P p,P n,double px,unsigned id,const Weather& w,Cause q){
     real(p,n,q);
     if(q.far()&&px>Means::from&&Means::has(k)){
         Surface s;
         if(q.far()->read(mat,k,p,n,px,id,w,q,s)){
             double t=Means::toward(px);if(t>=1)return s;
             Cause near_=q;near_.stored(nullptr,q.ground);near_.blended=true;
-            Surface d=footprintDetail99(k,mat,p,n,px,id,w,near_);
+            Surface d=footprintDetail99<albedo>(k,mat,p,n,px,id,w,near_);
             d.colour={d.colour.x*std::pow(s.colour.x/d.colour.x,t),d.colour.y*std::pow(s.colour.y/d.colour.y,t),d.colour.z*std::pow(s.colour.z/d.colour.z,t)};
+            if constexpr(albedo)return d;
             d.rough=d.rough+(s.rough-d.rough)*t;d.metal=d.metal+(s.metal-d.metal)*t;d.normal=mix(d.normal,s.normal,t).unit();
             return d;
         }
     }
-    return footprintDetail99(k,mat,p,n,px,id,w,q);
+    return footprintDetail99<albedo>(k,mat,p,n,px,id,w,q);
 }
 
 // Same call as civ::surface(), with the causes. p and n in the part's own metres; px: pixel on the surface in metres.
-inline Surface surface(int mat,P p,P n,double px,unsigned id,const Weather& w,const Cause& q={}){
-    if(q.age>=0){Weather own=w;own.age=std::clamp(q.age,0.,1.);own.wet=std::clamp(q.damp,0.,Means::dampest);Cause r=q;r.age=-1;r.old=true;r.shade=.5;return surface(mat,p,n,px,id,own,r);}
+template<bool albedo=false> inline Surface surface(int mat,P p,P n,double px,unsigned id,const Weather& w,const Cause& q={}){
+    if(q.age>=0){Weather own=w;own.age=std::clamp(q.age,0.,1.);own.wet=std::clamp(q.damp,0.,Means::dampest);Cause r=q;r.age=-1;r.old=true;r.shade=.5;return surface<albedo>(mat,p,n,px,id,own,r);}
     const Kind k=q.as!=None?q.as:kind(mat);if(k==None)return civ::surface(mat,p,n,px,id,w,q.under<1e8?q.under:6);
     // Existing unoccluded dry path. At shorter distances, near sources
     // of dirt, a changed coating or active close-up, use the full solver.
     if(px>=.06&&q.age<0&&!q.old&&q.as==None&&q.ground>=3&&q.under>1e8&&
        q.water==0&&q.run==0&&q.quay==0&&q.hand==0&&!closeUp(16)&&!closeUp(32))
-        return footprint99(k,mat,p,n,px,id,w,q);
+        return footprint99<albedo>(k,mat,p,n,px,id,w,q);
     if(q.far()&&px>Means::from&&Means::has(k)){P p_=p,n_=n;real(p_,n_,q);Surface s;if(q.far()->read(mat,k,p_,n_,px,id,w,q,s)){const double t=Means::toward(px);if(t>=1)return s;
-        Cause near_=q;near_.stored(nullptr,q.ground);near_.blended=true;Surface d=surface(mat,p,n,px,id,w,near_);d.colour={d.colour.x*std::pow(s.colour.x/d.colour.x,t),d.colour.y*std::pow(s.colour.y/d.colour.y,t),d.colour.z*std::pow(s.colour.z/d.colour.z,t)};d.rough=d.rough+(s.rough-d.rough)*t;d.metal=d.metal+(s.metal-d.metal)*t;d.normal=mix(d.normal,s.normal,t).unit();return d;}}
+        Cause near_=q;near_.stored(nullptr,q.ground);near_.blended=true;Surface d=surface<albedo>(mat,p,n,px,id,w,near_);d.colour={d.colour.x*std::pow(s.colour.x/d.colour.x,t),d.colour.y*std::pow(s.colour.y/d.colour.y,t),d.colour.z*std::pow(s.colour.z/d.colour.z,t)};if constexpr(albedo)return d;
+            d.rough=d.rough+(s.rough-d.rough)*t;d.metal=d.metal+(s.metal-d.metal)*t;d.normal=mix(d.normal,s.normal,t).unit();return d;}}
     real(p,n,q);px=std::max(px,1e-5);Wall m=wall(k,mat,px,id,w,q);const Chart c=chart(p,n);m.level=c.flat;const double a=c.a,b=c.b;m.set(q,b);
     // Rain reaches the wall only below the shelter of the edge above it.
     const double dry=c.flat||q.under>1e8?0:q.seen*(1-soft((q.under-1.1*q.out-.22*(noise(a/.35,b/.6,house_(id)+129)-.5)*std::min(1.,q.out/.2)*keep(.7,px))/(.25+.5*q.out))),open=1-dry;
-    const double e=std::max(.0006,.5*px),da=-(m.height(a+e,b)-m.height(a-e,b))/(2*e),db=-(m.height(a,b+e)-m.height(a,b-e))/(2*e);
+    double da=0,db=0;
+    if constexpr(!albedo){
+        const double e=std::max(.0006,.5*px);
+        derivatives(m,a,b,e,da,db);
+    }
     Look l=m.look(a,b,open);Surface s;s.flat=n;const double tone=toneOf(m.house,id);P col=l.c*tone;double rough=l.rough,soft_=1;
     if(!c.flat){
         // Below an edge water runs down in strands that thin out; dust stays where no rain comes.
@@ -537,6 +738,7 @@ inline Surface surface(int mat,P p,P n,double px,unsigned id,const Weather& w,co
     // Rain now: pores fill and go dark, then a film closes over them and shines.
     if(q.water>0){const double wetted=std::clamp(q.water*open*1.25+.35*(noise(a/.6,b/.9,139)-.5)*q.water*keep(1.2,px),0.,1.),soak=wetted*l.soak;col=P{std::pow(std::max(1e-6,col.x),1+.45*soak),std::pow(std::max(1e-6,col.y),1+.42*soak),std::pow(std::max(1e-6,col.z),1+.38*soak)};rough=mix({rough,0,0},{.14,0,0},soft(wetted*1.5-.35)).x;}
     s.colour={std::clamp(col.x,.004,.9),std::clamp(col.y,.004,.9),std::clamp(col.z,.004,.9)};s.metal=l.metal;
+    if constexpr(albedo)return s;
     double x=da*soft_,y=db*soft_;const double lean=std::hypot(x,y),most=1.7;if(lean>most){x*=most/lean;y*=most/lean;}s.normal=(n+c.along*x+c.up*y).unit();
     s.rough=std::pow(std::clamp(sq_(sq_(rough))+l.lost,1e-5,1.),.25);return s;
 }

@@ -1,5 +1,5 @@
 #include "civ-piece.hpp"
-#include "civ-farlazy.hpp"
+#include "civ-far-shared.hpp"
 #include <malloc.h>
 #define PERI_CIV_PRIME_ROOM 1
 // sign_word.py was here
@@ -403,6 +403,62 @@ struct Query {
         }
         return dark;
     }
+    // When just one or two of the sixteen origins survive, use the
+    // existing eight-child traversal. Its widened float slabs and the
+    // exact per-leaf gate are the scalar equivalents of Strip::overlap
+    // and SunRays::inside. No descendant can gain another active origin.
+    static bool boxContact(const Solid& s,P o,P d,double reach){
+        if(!(s.h.x>1.e-12&&s.h.y>1.e-12&&s.h.z>1.e-12)){
+            SunRays one{{fill(o.x),fill(o.y),fill(o.z)},d};
+            return one.box(1,s,fill(.001),fill(reach))!=0;
+        }
+        P e=o-s.c;
+        double a=-1.e30,b=1.e30;
+        const auto cut=[&](P v,double h){
+            double dir=d.dot(v)/h,at=e.dot(v)/h;
+            if(std::abs(dir)<1.e-15)return std::abs(at)<=1.;
+            const double n=dir>0?-1.:1.;
+            a=std::max(a,(n-at)/dir);
+            b=std::min(b,(-n-at)/dir);
+            return true;
+        };
+        return cut(s.u,s.h.x)&&cut(s.v,s.h.y)&&cut(s.w,s.h.z)&&a<b&&.001<a&&a<reach;
+    }
+    __attribute__((noinline)) bool one(int root,int first,P o,P d)const{
+        const Part& part=f.part[root];
+        if(part.wide.empty()){
+            Found h;h.t=reach;
+            return f.trace(root,o,d,.001,h,true);
+        }
+        Eight ray(o,d);Forest::Slope slope(d);
+        Down<> run(part,ray,.001,reach,first);
+        int start,end;
+        while(run.next(start,end)){
+            if(!Forest::passes(*run.node,run.slot,o,slope,0,.001,reach))continue;
+            for(int j=start;j<end;++j){
+                int k=part.order[j];
+                if(k>=0){
+                    const auto& s=part.solid[k];
+                    double t;P n;
+                    if(s.kind==Box?boxContact(s,o,d,reach):meet(s,o,d,.001,reach,t,n))return true;
+                }else if(oneCopy(part.copy[~k],o,d))return true;
+            }
+        }
+        return false;
+    }
+    inline bool oneCopy(const Copy& e,P o,P d)const{
+        auto map=[&](P p){return P{p.dot(e.u)/e.sx,p.dot(e.v)/e.sy,p.dot(e.w)/e.sz};};
+        return one(e.part,0,map(o-e.at),map(d));
+    }
+    inline Mask narrow(int root,int first,const Twins& rays,Mask mask,const Copy* e=nullptr)const{
+        Mask dark=0;
+        while(mask){
+            int k=take(mask);
+            const P o=rays.origin(k),d=rays.lo.d;
+            if(e?oneCopy(*e,o,d):one(root,first,o,d))dark|=1u<<k;
+        }
+        return dark;
+    }
     __attribute__((noinline)) Mask blocked(int root,const Twins& rays,Mask mask)const{
         const Part& part=f.part[root];
         Mask dark=0;
@@ -413,6 +469,7 @@ struct Query {
             }
             return dark;
         }
+        if(__builtin_popcount(mask)<=2&&reach<1.e30)return narrow(root,0,rays,mask);
         Strip wide(rays,reach);
         struct Pending{int id;Mask mask;};
         Pending stack[264];int n=1;
@@ -421,6 +478,10 @@ struct Query {
             auto next=stack[--n];
             Mask active=next.mask&~dark;
             if(!active)continue;
+            if(__builtin_popcount(active)<=2&&reach<1.e30){
+                dark|=narrow(root,next.id,rays,active);
+                continue;
+            }
             const auto& cell=part.wide[next.id];
             int total=cell.many();
             for(int j=total-1;j>=0;j--){
@@ -435,7 +496,8 @@ struct Query {
                     if(i>=0)dark|=solid(rays,part.solid[i],lanes);
                     else{
                         const auto& e=part.copy[-1-i];
-                        dark|=blocked(e.part,rays.step(e),lanes);
+                        if(__builtin_popcount(lanes)<=2&&reach<1.e30)dark|=narrow(root,0,rays,lanes,&e);
+                        else dark|=blocked(e.part,rays.step(e),lanes);
                     }
                     lanes&=~dark;
                 }
@@ -539,7 +601,7 @@ template<int N> struct BeamQuery {
         Light rays;Bits enabled{},dark{};
         for(int i=0;i<N;i++){rays[i]=group.disk[start+i];for(int j=0;j<count;j++)
             enabled[i]|=((group.hit[map[j]].active>>(start+i))&1u)<<j;}
-        visit(root,low,high,rays,enabled,dark);
+        if(live(enabled,dark))visit(root,low,high,rays,enabled,dark);
         for(int i=0;i<N;i++)while(dark[i])out.blocked[map[take(dark[i])]]|=1u<<(start+i);
     }
 };
@@ -581,7 +643,9 @@ void shades(const Forest& f,int root,const Group& g,Response& out){
             P origin[16]{};
             for(unsigned k=0;k<n;++k)origin[k]=g.hit[pack.sorted[j+k]].origin;
             auto a=Triplet::read(origin),b=Triplet::read(origin+8);
-            BeamQuery<6>{ray}.dispatch(root,a,b,g,0,n,pack.sorted+j,out);
+            // Only samples from one physical disc have a tight cone.
+            BeamQuery<4>{ray}.dispatch(root,a,b,g,0,n,pack.sorted+j,out);
+            BeamQuery<2>{ray}.dispatch(root,a,b,g,4,n,pack.sorted+j,out);
         }
     }
 }
@@ -608,14 +672,38 @@ inline void shades(const civ::Forest& f,int root,const Group& group,Response& ou
             enable[0]|=(item.active&1u)<<k;
             enable[1]|=((item.active>>4)&1u)<<k;
         }
-        active.visit(root,Triplet::read(origin),Triplet::read(origin+8),rays,enable,dark);
+        // The directions of two stars can be arbitrarily far apart.
+        // A shared slab interval then admits nearly the whole city.
+        active.scalar(root,Triplet::read(origin),Triplet::read(origin+8),rays,enable,dark);
         for(int i=0;i<2;++i)while(dark[i])out.blocked[pack.sorted[j+take(dark[i])]]|=i?16u:1u;
     }
 }
 }
 namespace radialQueue88::walk88 {
 using namespace civ;
-struct Ray {P on,to,left;int source;Found hit;bool wall;};
+// Diffuse paths need the winning point, its local frame normal, and the
+// world normal. A complete material frame is only needed on the eye path.
+struct Arrival {
+    double t;
+    const Solid* what;
+    P n,ln,local;
+    int mat;
+    unsigned key,owner,house;
+    Found full()const{
+        Found h;h.t=t;h.what=what;h.hit=what!=nullptr;h.n=n;h.ln=ln;h.local=local;
+        h.mat=mat;h.key=key;h.owner=owner;h.house=house;
+        return h;
+    }
+    void record(const Found& h){
+        t=h.t;what=h.what;n=h.n;ln=h.ln;local=h.local;
+        mat=h.mat;key=h.key;owner=h.owner;house=h.house;
+    }
+    bool wins(const Forest& f,const Solid& s,const Forest::Way* me)const{
+        Found h;h.what=what;return f.wins(s,h,me);
+    }
+};
+struct Ray {P on,to,left;int source;Arrival hit;bool wall;};
+
 // Narrow ray traversal for an AVX2 wide Forest. Inputs are ordinary
 // off-camera diffuse rays, with slim::eye == 0 and slitshut::wide == 0.
 // The first node of each instance is tested before pushing a recursive
@@ -649,13 +737,183 @@ struct Slopes {
         return unsigned(_mm256_movemask_ps(_mm256_cmp_ps(t,out,_CMP_LE_OQ)));
     }
 };
+// At many neighboring receivers the weather solver asks for the first
+// floor and lintel on vertical segments. Clip the spatial BVH to a small
+// swept column, replacing every single-child chain with its destination.
+// Where more than one child remains, keep the same box, label and order.
+// Entries only encode parts of the acceleration structure, never hits.
+struct Column {
+    struct Branch {
+        int node;
+        int target[8];unsigned mask;
+    };
+    static constexpr int limit=32;
+    static constexpr double width=1.,height=8.;
+    uint64_t stamp=0;
+    int x,y,z;
+    int uses=0,start;
+    int size;
+    Branch branch[limit];
+    struct Vertical {
+        __m256 x0,x1,y0,y1,z0,z1;
+        Vertical(int x,int y,int z){
+            // Origins inside 10 km. At <= 10 m, allow for the widened
+            // float origin, the 1e-14 replacement directions, and rounding
+            // at both ends. Retain the entire two-sided segment.
+            auto wall=[](double v){return _mm256_set1_ps(float(v));};
+            x0=wall(x*width-.02);x1=wall((x+1)*width+.02);
+            y0=wall(y*height-10.02);y1=wall((y+1)*height+10.02);
+            z0=wall(z*width-.02);z1=wall((z+1)*width+.02);
+        }
+        unsigned operator()(const Part::Wide& w)const{
+            auto overlap=[&](int i,__m256 low,__m256 high){
+                auto a=_mm256_cmp_ps_mask(_mm256_load_ps(w.side[i]),high,_CMP_LE_OQ);
+                return _mm256_mask_cmp_ps_mask(a,_mm256_load_ps(w.side[3+i]),low,_CMP_GE_OQ);
+            };
+            return overlap(0,x0,x1)&overlap(1,y0,y1)&overlap(2,z0,z1);
+        }
+    };
+    static constexpr int none=0x7fffffff;
+    __attribute__((noinline)) int build(const Part& q,int pos,const Vertical& cell){
+        // Use the ordinary walker below the cut in a dense column.
+        while(size<limit){
+            const auto& w=q.wide[pos];
+            unsigned bits=cell(w);
+            if(!bits)return none;
+            if((bits&(bits-1))==0){
+                int k=__builtin_ctz(bits),p=w.child[k];
+                if(p<0)return ~(pos*8+k);
+                pos=p;
+                continue;
+            }
+            int target=none;unsigned count=0;
+            int slot=size++;auto& b=branch[slot];b.node=pos;b.mask=0;
+            for(int j=0;j<8;++j)b.target[j]=none;
+            for(;bits;bits&=bits-1){
+                int j=__builtin_ctz(bits),n=w.child[j];
+                int ref=n<0?~(pos*8+j):build(q,n,cell);
+                b.target[j]=ref;
+                if(ref!=none){target=ref;count++;b.mask|=1u<<j;}
+            }
+            return count<=1?target:slot;
+        }
+        return pos+limit;
+    }
+    static const Column* at(const Part& q,P o,P d,double reach){
+        if(!((d.y==1||d.y==-1)&&d.x==0&&d.z==0&&reach<=10&&o.dot(o)<1.e8&&
+             q.wide.size()>=256&&q.wide.size()<(1u<<26)&&::radialQueue88::admitted(q)))return nullptr;
+        uint64_t stamp;
+        std::memcpy(&stamp,reinterpret_cast<const unsigned char*>(&q.wide[0])+240,8);
+        if((stamp>>48)!=0x562b)return nullptr;
+        int x=int(std::floor(o.x/width)),y=int(std::floor(o.y/height)),z=int(std::floor(o.z/width));
+        unsigned key=unsigned(x)*0xd568aa47u+unsigned(y)*0x9e3779b9u+unsigned(z)*0x40b917c3u;
+        static thread_local std::unique_ptr<Column[]> table;
+        if(!table)table.reset(new Column[256]);
+        auto& m=table[key>>24];
+        if(m.stamp!=stamp||m.x!=x||m.y!=y||m.z!=z){
+            m.x=x;m.y=y;m.z=z;m.stamp=stamp;m.uses=1;
+            return nullptr;
+        }
+        if(m.uses<2){
+            if(++m.uses<2)return nullptr;
+            m.size=0;
+            m.start=m.build(q,0,Vertical(x,y,z));
+        }
+        return &m;
+    }
+};
 struct Next {int node;float low;};
-struct Walker {
+template<bool distanceOnly> inline bool shape(const Solid& s,P o,P d,double to,double& x,P& n){
+    if(s.kind!=Box||!meetFast())return meet(s,o,d,.001,to,x,n);
+    Unit3 unit;
+    if(!unit3(s,o-s.c,d,unit))return meet(s,o,d,.001,to,x,n);
+    auto sign=_mm256_set1_pd(-0.),one=_mm256_set1_pd(1.);
+    auto speed=_mm256_andnot_pd(sign,unit.d);
+    auto at=_mm256_xor_pd(unit.p,_mm256_and_pd(sign,unit.d));
+    auto flat=_mm256_cmp_pd_mask(speed,_mm256_set1_pd(1.e-15),_CMP_LT_OQ);
+    auto pos=one+at,neg=one-at;
+    if((flat&7)&&(_mm256_mask_cmp_pd_mask(flat&7,_mm256_min_pd(pos,neg),_mm256_setzero_pd(),_CMP_LT_OQ)))return false;
+    auto lo=_mm256_mask_div_pd(_mm256_set1_pd(-1.e30),~flat,pos,-speed);
+    auto hi=_mm256_mask_div_pd(_mm256_set1_pd(1.e30),~flat,neg,speed);
+    double a=std::max(std::max(lo[0],lo[1]),lo[2]);
+    double b=std::min(std::min(hi[0],hi[1]),hi[2]);
+    if(!(a>.001&&a<b&&a<to))return false;
+    x=a;
+    if constexpr(!distanceOnly){
+        auto first=_mm256_cmp_pd_mask(_mm256_set1_pd(a),lo,_CMP_EQ_OQ);
+        int k=__builtin_ctz(first);
+        double value=(_mm256_movemask_pd(unit.d)>>k&1)?1.:-1.;
+        P m{k==0?value:0.,k==1?value:0.,k==2?value:0.};
+        n=(s.u*(m.x/s.h.x)+s.v*(m.y/s.h.y)+s.w*(m.z/s.h.z)).unit();
+    }
+    return true;
+}
+#ifdef __AVX512F__
+// Intersect the lateral faces together. The two end caps come first,
+// followed by the sides and chamfers in Span::plane order. A tie keeps
+// the previous normal even when the coincident slopes differ.
+inline void loftSides(Span& s,const double* k,P p,P d){
+    const double ax=-k[2]+k[4],bx=-k[2]-k[4],az=-k[3]+k[5],bz=-k[3]-k[5];
+    const double corner=-k[2]-k[3]+k[7],l=corner+k[4],r=corner-k[4],gap=k[0]+k[1]-k[6];
+    const __mmask8 live=(k[6]>0||k[7]!=0)?255:0x33;
+    const auto X=_mm512_setr_pd(-1,0,-1,-1,1,0,1,1);
+    const auto Z=_mm512_setr_pd(0,-1,-1,1,0,1,-1,1);
+    const auto Y=_mm512_setr_pd(ax,az,l+k[5],l-k[5],bx,bz,r+k[5],r-k[5]);
+    const auto room=_mm512_setr_pd(k[0],k[1],gap,gap,k[0],k[1],gap,gap);
+    auto dot=[&](P v){return (X*_mm512_set1_pd(v.x)+Y*_mm512_set1_pd(v.y))+Z*_mm512_set1_pd(v.z);};
+    const auto speed=dot(d),span=room-dot(p);
+    const __mmask8 flat=_mm512_cmp_pd_mask(_mm512_abs_pd(speed),_mm512_set1_pd(1e-15),_CMP_LT_OQ);
+    const auto zero=_mm512_setzero_pd();
+    if(_mm512_mask_cmp_pd_mask(live&flat,span,zero,_CMP_LT_OQ)){s.b=-1.e30;s.a=1.e30;return;}
+    const __mmask8 enter=_mm512_cmp_pd_mask(speed,zero,_CMP_LT_OQ);
+    const auto t=_mm512_maskz_div_pd(live&~flat,span,speed);
+    const auto from=_mm512_mask_mov_pd(_mm512_set1_pd(-1e30),live&~flat&enter,t);
+    const auto to=_mm512_mask_mov_pd(_mm512_set1_pd(1e30),live&~flat&~enter,t);
+    s.b=std::min(s.b,_mm512_reduce_min_pd(to));
+    double a=_mm512_reduce_max_pd(from);
+    if(a>s.a){
+        int i=__builtin_ctz(_mm512_cmp_pd_mask(_mm512_set1_pd(a),from,_CMP_EQ_OQ));
+        s.a=from[i];s.n={X[i],Y[i],Z[i]};
+    }
+}
+#endif
+template<bool distanceOnly> inline bool convex(const Solid& s,P o,P d,double to,double& x,P& n){
+    if(s.kind==Box)return shape<distanceOnly>(s,o,d,to,x,n);
+    if(!(s.kind==Loft||s.kind==Cylinder||s.kind==Oval)||!meetFast())return meet(s,o,d,.001,to,x,n);
+    Unit3 unit;
+    if(!unit3(s,o-s.c,d,unit))return meet(s,o,d,.001,to,x,n);
+    P p=point(unit.p),v=point(unit.d);
+    Span span;
+    if(s.kind!=Oval){
+        span.plane({0,1,0},1,p,v);span.plane({0,-1,0},1,p,v);
+        if(!span.ok()||span.a>=to||span.b<=.001)return false;
+    }
+    if(s.kind==Loft)loftSides(span,s.s,p,v);
+    else{
+        const Quad r({0,0,0},{1,s.kind==Oval?1.:0.,1});
+        double a,b;
+        if(!r.span(p,v,a,b))return false;
+        if(a>span.a){
+            span.a=a;
+            if constexpr(!distanceOnly)span.n=r.grad(p+v*a);
+        }
+        span.b=std::min(span.b,b);
+    }
+    if(!(span.a>.001&&span.a<span.b&&span.a<to))return false;
+    x=span.a;
+    if constexpr(!distanceOnly){
+        auto m=span.n;
+        n=(s.u*(m.x/s.h.x)+s.v*(m.y/s.h.y)+s.w*(m.z/s.h.z)).unit();
+    }
+    return true;
+}
+template<bool distanceOnly=false,bool any=false> struct Walker {
     const Forest& f;
-    Found& h;
+    Arrival& h;
     using Way=Forest::Way;
-    __attribute__((always_inline)) bool inner(const Copy& e,P o,P d,unsigned key,Way& me){
+    __attribute__((always_inline)) bool inner(const Copy& e,P o,P d,unsigned key,Way& me,const Part::Wide& w,int k,const Forest::Slope& slope,double old){
         const auto& q=f.part[e.part];
+        const auto passes=[&](){return Forest::passes(w,k,o,slope,0,.001,old);};
         const P r=o-e.at;
         const __m256d colX=_mm256_setr_pd(e.u.x,e.v.x,e.w.x,0.),
                       colY=_mm256_setr_pd(e.u.y,e.v.y,e.w.y,0.),
@@ -663,28 +921,42 @@ struct Walker {
                       scale=_mm256_setr_pd(e.sx,e.sy,e.sz,1.);
         const auto project=[&](P x){
             const auto v=(colX*_mm256_set1_pd(x.x)+colY*_mm256_set1_pd(x.y))+colZ*_mm256_set1_pd(x.z);
-            return _mm256_div_pd(v,scale);
+            return v;
         };
         auto a=project(r),b=project(d);
+        if(_mm256_cmp_pd_mask(scale,_mm256_set1_pd(1.),_CMP_NEQ_UQ)){
+            a=_mm256_div_pd(a,scale);b=_mm256_div_pd(b,scale);
+        }
         unsigned sub=(key^e.seed)*2654435761u+e.name;
-        if(q.wide.empty())return f.trace(e.part,point(a),point(b),.001,h,false,sub,&me);
+        if(q.wide.empty()){
+            if(!passes())return false;
+            Found r=h.full();
+            if(!f.trace(e.part,point(a),point(b),.001,r,any,sub,&me))return false;
+            h.record(r);return true;
+        }
         Slopes ray(a,b);
         __m256 t;
         unsigned active=ray.intersect(q.wide[0],high(h.t),t);
-        if(!active)return false;
+        if(!active||!passes())return false;
         return walk(q,ray,sub,&me,active,t);
     }
-    __attribute__((noinline)) bool walk(const Part& q,const Slopes& ray,unsigned key,const Way* parent,unsigned active,__m256 t){
+    template<bool column=false> __attribute__((noinline)) bool walk(const Part& q,const Slopes& ray,unsigned key,const Way* parent,unsigned active,__m256 t,const Column* map=nullptr,int initial=0){
         P o=point(ray.o),d=point(ray.d);
         Forest::Slope slope(d);
         slope.x=ray.inv[0];slope.y=ray.inv[1];slope.z=ray.inv[2];
         Way me{parent,&q,o,d,.001};
-        Next pending[Forest::WAITS];int count=0,node=0;bool hit=false;
+        Next pending[Forest::WAITS];int count=0,node=initial;bool hit=false;
         float far=high(h.t);
+        const Column::Branch* branch=nullptr;
+        if constexpr(column)pending[count++]={map->start,0};
         for(;;){
             if(active){
                 auto& w=q.wide[node];
-                const auto child=[&](int k){int id=w.child[k];return id>=0?id:~(node*8+k);};
+                const auto child=[&](int k){
+                    if constexpr(column)if(branch)return branch->target[k];
+                    int id=w.child[k];
+                    return id>=0?id+(column?Column::limit:0):~(node*8+k);
+                };
                 int k=__builtin_ctz(active);active&=active-1;
                 if(!active)node=child(k);
                 else{
@@ -703,47 +975,147 @@ struct Walker {
                 }while(pending[count].low>far);
                 node=pending[count].node;
             }
-            if(node>=0){active=ray.intersect(q.wide[node],far,t);continue;}
+            if(node>=0){
+                if constexpr(column){
+                    branch=node<Column::limit?map->branch+node:nullptr;
+                    node=branch?branch->node:node-Column::limit;
+                }
+                active=ray.intersect(q.wide[node],far,t);
+                if constexpr(column)if(branch)active&=branch->mask;
+                continue;
+            }
             const auto& w=q.wide[(~node)>>3];int k=(~node)&7;
-            if(!Forest::passes(w,k,o,slope,0,.001,h.t))continue;
+            const double prior=h.t;
             const int code=~w.child[k],first=code>>2,end=first+(code&3)+1;
             for(int i=first;i<end;++i){
                 me.now=i;int idx=q.order[i];
                 if(idx>=0){
                     const Solid& s=q.solid[idx];double limit=h.t;
-                    uint64_t raw;std::memcpy(&raw,&limit,8);++raw;std::memcpy(&limit,&raw,8);
+                    if constexpr(!any){uint64_t raw;std::memcpy(&raw,&limit,8);++raw;std::memcpy(&limit,&raw,8);}
                     P n;double x;
-                    if(!meet(s,o,d,.001,limit,x,n)||!(x<h.t||(x==h.t&&f.wins(s,h,&me))))continue;
-                    h.slit=0;h.t=x;h.n=n;h.mat=s.mat;
+                    if(!convex<distanceOnly>(s,o,d,limit,x,n))continue;
+                    if constexpr(!any){
+                        if(x==h.t){
+                            if constexpr(distanceOnly){if(s.kind!=Tube)continue;}
+                            else if(!h.wins(f,s,&me))continue;
+                        }else if(!(x<h.t))continue;
+                    }
+                    if(!Forest::passes(w,k,o,slope,0,.001,prior))continue;
+                    h.t=x;
+                    if constexpr(!distanceOnly){
+                    h.n=n;h.mat=s.mat;
                     if(Forest::houseOn())h.house=0;
-                    h.size=std::max({s.h.x,s.h.y,s.h.z});
                     h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+s.name;
-                    h.local=o+d*x;h.what=&s;h.ld=d;h.owner=key;h.ln=n;
-                    h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=true;
+                    h.local=o+d*x;h.what=&s;h.owner=key;h.ln=n;
+                    }
                 }else{
                     const Copy& e=q.copy[-1-idx];const double was=h.t;
-                    if(!inner(e,o,d,key,me)||!(h.t<=was))continue;
-                    for(P& a:h.ax)a=e.u*a.x+e.v*a.y+e.w*a.z;
+                    if(!inner(e,o,d,key,me,w,k,slope,prior)||!(h.t<=was))continue;
+                    if constexpr(!distanceOnly){
                     h.n=(e.u*(h.n.x/e.sx)+e.v*(h.n.y/e.sy)+e.w*(h.n.z/e.sz)).unit();
                     if(e.dress)h.mat=dressed(e.dress,h.mat);
                     if(e.house)h.house=e.house;
+                    }
                 }
-                me.was=i;hit=true;
+                me.was=i;hit=true;if constexpr(any)return true;
             }
             far=high(h.t);
         }
     }
 };
+template<bool any> inline bool segment(const Forest& f,int root,P o,P d,double& limit){
+    const Part& part=f.part[root];
+    Slopes ray(vec(o),vec(d));
+    if constexpr(!any)if(const Column* cell=Column::at(part,o,d,limit)){
+        if(cell->start==Column::none)return false;
+        Arrival h{};h.t=limit;
+        if(!Walker<true,false>{f,h}.walk<true>(part,ray,1,nullptr,0,_mm256_setzero_ps(),cell))return false;
+        limit=h.t;
+        return true;
+    }
+    __m256 t;unsigned active=ray.intersect(part.wide[0],high(limit),t);
+    if(!active)return false;
+    Arrival h{};h.t=limit;
+    if(!Walker<true,any>{f,h}.walk(part,ray,1,nullptr,active,t))return false;
+    limit=h.t;
+    return true;
+}
+// Pair an independently generated ray with another one during the
+// unbranched part of their traversal. Each half computes the same eight
+// slab intervals as Slopes::intersect. A branch, a leaf or an empty mask
+// returns both rays to their own depth-first walks at the current node.
+struct Tandem {
+    __m512 ahead[3],behind[3],inv[3];
+    int first[3],second[3];
+    static inline __m512 pair(__m256 a,__m256 b){
+        return _mm512_insertf32x8(_mm512_castps256_ps512(a),b,1);
+    }
+    static inline __m512 pair(float a,float b){
+        return _mm512_mask_blend_ps(0xff00,_mm512_set1_ps(a),_mm512_set1_ps(b));
+    }
+    Tandem(const Slopes& x,const Slopes& y):
+        first{x.nearX,x.nearY,x.nearZ},second{y.nearX,y.nearY,y.nearZ}{
+        for(int i=0;i<3;i++){
+            ahead[i]=pair(x.ahead[i],y.ahead[i]);
+            behind[i]=pair(x.behind[i],y.behind[i]);
+            inv[i]=pair(x.rcp[i],y.rcp[i]);
+        }
+    }
+    template<bool matching> inline unsigned test(const Part::Wide& w,float far,__m512& t)const{
+        auto side=[&](int a,int b){
+            if constexpr(matching)return _mm512_broadcast_f32x8(_mm256_load_ps(w.side[a]));
+            return pair(_mm256_load_ps(w.side[a]),_mm256_load_ps(w.side[b]));
+        };
+        auto into=[&](int i){return (side(first[i],second[i])-ahead[i])*inv[i];};
+        auto leave=[&](int i){return (side(2*i+3-first[i],2*i+3-second[i])-behind[i])*inv[i];};
+        t=_mm512_max_ps(_mm512_max_ps(into(0),into(1)),into(2));
+        t=_mm512_max_ps(t*_mm512_set1_ps(.9999994f),_mm512_set1_ps(.001f*.999999f));
+        __m512 out=_mm512_min_ps(_mm512_min_ps(leave(0),leave(1)),leave(2));
+        out=_mm512_min_ps(out*_mm512_set1_ps(1.0000006f),_mm512_set1_ps(far));
+        return _mm512_cmp_ps_mask(t,out,_CMP_LE_OQ);
+    }
+    template<bool matching> static inline void begin(const Forest& f,const Part& q,Ray& a,Ray& b,double far){
+        a.hit=Arrival{};a.hit.t=far;
+        b.hit=Arrival{};b.hit.t=far;
+        Slopes x(vec(a.on),vec(a.to)),y(vec(b.on),vec(b.to));
+        Tandem check(x,y);
+        int node=0;
+        for(;;){
+            __m512 t;
+            const auto& w=q.wide[node];
+            unsigned mask=check.test<matching>(w,high(far),t);
+            unsigned l=mask&255,r=mask>>8;
+            if(l&&l==r&&(l&(l-1))==0){
+                int sub=w.child[__builtin_ctz(l)];
+                if(sub>=0){node=sub;continue;}
+            }
+            a.wall=l&&Walker<>{f,a.hit}.walk(q,x,1,nullptr,l,_mm512_castps512_ps256(t),nullptr,node);
+            b.wall=r&&Walker<>{f,b.hit}.walk(q,y,1,nullptr,r,_mm512_extractf32x8_ps(t,1),nullptr,node);
+            return;
+        }
+    }
+};
 inline void trace(const Forest& f,int root,Ray* row,int count,double far){
     const Part& part=f.part[root];
-    for(int i=0;i<count;++i){
+    auto solo=[&](int i){
         auto& e=row[i];auto& h=e.hit;
-        h=Found{};h.t=far;
-        if(part.wide.empty()){e.wall=f.trace(root,e.on,e.to,.001,h);continue;}
+        h=Arrival{};h.t=far;
+        if(part.wide.empty()){Found q;q.t=far;e.wall=f.trace(root,e.on,e.to,.001,q);h.record(q);return;}
         Slopes ray(vec(e.on),vec(e.to));
         __m256 t;unsigned active=ray.intersect(part.wide[0],high(far),t);
-        e.wall=active&&Walker{f,h}.walk(part,ray,1,nullptr,active,t);
+        e.wall=active&&Walker<>{f,h}.walk(part,ray,1,nullptr,active,t);
+    };
+    if(part.wide.empty()||count<6){for(int i=0;i<count;++i)solo(i);return;}
+    int pending[4]={};
+    for(int i=0;i<count;i++){
+        P d=row[i].to;
+        int key=int(d.x<=-1.e-14)+2*int(d.z<=-1.e-14);
+        if(int j=pending[key]){
+            pending[key]=0;
+            Tandem::begin<false>(f,part,row[i],row[j-1],far);
+        }else pending[key]=i+1;
     }
+    for(int j:pending)if(j)solo(j-1);
 }
 
 }
@@ -763,7 +1135,10 @@ struct Beam {
     P eye,unit;
     alignas(32) double sample[3][N],iv[3][N],len[N];
     P dir(int i)const{return {sample[0][i],sample[1][i],sample[2][i]};}
-    Bits wide=0;
+    Bits wide=0;__mmask16 negative[3];
+    bool contained=false;
+    int reachAxis=0;
+    float dotBound=0;
     alignas(32) float nearSlope[3][N],farSlope[3][N];
     // Two rounded representations of the exact origins, in the same order as
     // the front and back reciprocal products in Forest::trace8.
@@ -774,38 +1149,36 @@ struct Beam {
         int k;
     };
     void project(const Part::Wide& w,int k,Bits mask,const float* maxZ,Projected& child)const{
-        Bits take=0;
-        __m256 a[3],b[3],c[3],d_[3];
-        for(int j=0;j<3;j++){
-            a[j]=_mm256_set1_ps(w.side[j][k]-plus[j]);
-            b[j]=_mm256_set1_ps(w.side[j+3][k]-minus[j]);
-            c[j]=_mm256_set1_ps(w.side[j+3][k]-minus[j]);
-            d_[j]=_mm256_set1_ps(w.side[j][k]-plus[j]);
-        }
-        for(int i=0;i<N;i+=8){
-            if(!(mask&(255u<<i)))continue;
-            auto edge=[&](int j,bool enter){
-                const auto slope=_mm256_load_ps((enter?nearSlope[j]:farSlope[j])+i);
-                auto side=enter?_mm256_blendv_ps(a[j],b[j],slope):_mm256_blendv_ps(c[j],d_[j],slope);
-                return _mm256_mul_ps(side,slope);
-            };
-            const auto v=_mm256_max_ps(_mm256_max_ps(edge(0,true),edge(1,true)),edge(2,true));
-            const auto u=_mm256_min_ps(_mm256_min_ps(edge(0,false),edge(1,false)),edge(2,false));
-            const auto lo=_mm256_max_ps(v*_mm256_set1_ps(.9999994f),_mm256_set1_ps(float(from)*.999999f));
-            const auto hi=_mm256_min_ps(u*_mm256_set1_ps(1.0000006f),_mm256_load_ps(maxZ+i));
-            take|=unsigned(_mm256_movemask_ps(_mm256_cmp_ps(lo,hi,_CMP_LE_OQ)))<<i;
-            _mm256_store_ps(child.t+i,lo);
-        }
-        child.active=take&mask;child.k=k;
+        // A fixed split among the axes avoids repeating six per-lane
+        // signs at each node. A packet straddling zero uses exact masks.
+        auto lower=[&](int j){
+            auto v=_mm512_loadu_ps(nearSlope[j]);
+            auto a=_mm512_set1_ps(w.side[j][k]-plus[j]);
+            auto b=_mm512_set1_ps(w.side[j+3][k]-minus[j]);
+            return _mm512_mask_blend_ps(negative[j],a,b)*v;
+        };
+        auto upper=[&](int j){
+            auto v=_mm512_loadu_ps(farSlope[j]);
+            auto a=_mm512_set1_ps(w.side[j+3][k]-minus[j]);
+            auto b=_mm512_set1_ps(w.side[j][k]-plus[j]);
+            return _mm512_mask_blend_ps(negative[j],a,b)*v;
+        };
+        auto v=_mm512_max_ps(_mm512_max_ps(lower(0),lower(1)),lower(2));
+        auto u=_mm512_min_ps(_mm512_min_ps(upper(0),upper(1)),upper(2));
+        auto lo=_mm512_max_ps(v*_mm512_set1_ps(.9999994f),_mm512_set1_ps(float(from)*.999999f));
+        auto hi=_mm512_min_ps(u*_mm512_set1_ps(1.0000006f),_mm512_loadu_ps(maxZ));
+        _mm512_storeu_ps(child.t,lo);
+        child.active=_mm512_mask_cmp_ps_mask(mask,lo,hi,_CMP_LE_OQ);child.k=k;
     }
 };
-struct Scan {
+template<bool centre> struct Scan {
     const Forest& f;
     const double* px;
     Found* hits;
     slim::List* lists;
     Bits retry=0;
     alignas(32) float maxZ[N];
+    alignas(64) double closest[N];
     static constexpr int limit=80;
     // The projected centre and every slit/thin decision refer to the current
     // copy's frame. No frame or depth cache survives beyond this call.
@@ -813,24 +1186,21 @@ struct Scan {
         const int c=~w.child[k],end=(c>>2)+(c&3)+1;
         Bits centres=0,changed=0;
         const double org[3]={r.eye.x,r.eye.y,r.eye.z};
-        __m256d lo[3],hi[3];
-        for(int j=0;j<3;j++){
-            lo[j]=_mm256_set1_pd(double(w.side[j][k])-org[j]);
-            hi[j]=_mm256_set1_pd(double(w.side[j+3][k])-org[j]);
-        }
-        for(int i=0;i<N;i+=4){
-            if(!(live&(15u<<i)))continue;
-            auto begin=_mm256_set1_pd(from);
-            auto end=_mm256_setr_pd(hits[i].t,hits[i+1].t,hits[i+2].t,hits[i+3].t);
+        for(int i=0;i<N;i+=8){
+            if(!((live>>i)&255u))continue;
+            auto begin=_mm512_set1_pd(from);
+            auto end=_mm512_loadu_pd(closest+i);
             for(int j=0;j<3;j++){
-                auto d=_mm256_load_pd(r.iv[j]+i);
-                auto x=d*lo[j],y=d*hi[j];
-                begin=_mm256_max_pd(begin,_mm256_min_pd(x,y));
-                end=_mm256_min_pd(end,_mm256_max_pd(x,y));
+                auto d=_mm512_loadu_pd(r.iv[j]+i);
+                auto x=d*_mm512_set1_pd(double(w.side[j][k])-org[j]);
+                auto y=d*_mm512_set1_pd(double(w.side[j+3][k])-org[j]);
+                begin=_mm512_max_pd(begin,_mm512_min_pd(x,y));
+                end=_mm512_min_pd(end,_mm512_max_pd(x,y));
             }
-            centres|=unsigned(_mm256_movemask_pd(_mm256_cmp_pd(begin,end,_CMP_LE_OQ)))<<i;
+            centres|=unsigned(_mm512_cmp_pd_mask(begin,end,_CMP_LE_OQ))<<i;
         }
         centres&=live;
+        if constexpr(centre)if(!centres)return 0;
 
         for(int a=c>>2;a<end;a++){
             const int j=q.order[a];
@@ -839,11 +1209,11 @@ struct Scan {
                 Bits eligible=live&(r.wide|centres)&~retry;
                 if(!eligible)continue;
                 int counts[N];
-                for(Bits work=eligible;work;work&=work-1){int i=__builtin_ctz(work);counts[i]=lists[i].n;}
+                if constexpr(!centre)for(Bits work=eligible;work;work&=work-1){int i=__builtin_ctz(work);counts[i]=lists[i].n;}
                 auto child=visit(e.part,&r,&e,r.eye,nullptr,(key^e.seed)*2654435761u+e.name,depth+1,eligible);
                 for(Bits work=eligible&~retry;work;work&=work-1){
                     int i=__builtin_ctz(work);
-                    for(int t=counts[i];t<lists[i].n;t++){
+                    if constexpr(!centre)for(int t=counts[i];t<lists[i].n;t++){
                         auto& y=lists[i].l[t];
                         y.n=(e.u*(y.n.x/e.sx)+e.v*(y.n.y/e.sy)+e.w*(y.n.z/e.sz)).unit();
                         if(e.dress)y.mat=dressed(e.dress,y.mat);
@@ -851,10 +1221,12 @@ struct Scan {
                     }
                     if(!(child&(1u<<i)))continue;
                     Found& h=hits[i];changed|=1u<<i;
-                    for(P& b:h.ax)b=e.u*b.x+e.v*b.y+e.w*b.z;
+                    if constexpr(!centre)for(P& b:h.ax)b=e.u*b.x+e.v*b.y+e.w*b.z;
                     h.n=(e.u*(h.n.x/e.sx)+e.v*(h.n.y/e.sy)+e.w*(h.n.z/e.sz)).unit();
-                    if(e.dress)h.mat=dressed(e.dress,h.mat);
-                    if(e.house)h.house=e.house;
+                    if constexpr(!centre){
+                        if(e.dress)h.mat=dressed(e.dress,h.mat);
+                        if(e.house)h.house=e.house;
+                    }
                 }
                 continue;
             }
@@ -864,9 +1236,16 @@ struct Scan {
             const bool shut=gap>0||slitshut::marked(s);
             for(Bits work=(thin?live:centres)&~retry;work;work&=work-1){
                 int i=__builtin_ctz(work);auto bit=1u<<i;
-                auto& h=hits[i];auto& l=lists[i];
+                auto& h=hits[i];
                 auto o=r.eye,d=r.dir(i);
-                if(thin){
+                if constexpr(centre){
+                    if(!(centres&bit))continue;
+                    if(thin){
+                        double length=d.size();
+                        if(slim::of(s,o,d*(1/length),length,px[i],nullptr))continue;
+                    }
+                }else if(thin){
+                    auto& l=lists[i];
                     slim::Cover v;
                     if(slim::of(s,o,d*(1/r.len[i]),r.len[i],px[i],&v)){
                         if(v.share>.002&&v.t>from&&v.t<h.t){
@@ -880,30 +1259,51 @@ struct Scan {
                 double t;P m;float slit=0;
                 double to=h.t;unsigned long long u;std::memcpy(&u,&to,8);++u;std::memcpy(&to,&u,8);
                 bool hit;
-                if(shut){
+                if(!centre&&shut){
                     slitshut::unit=r.unit;slitshut::wide=px[i];
                     hit=slitshut::meet(s,gap,o,d,from,to,t,m,slit);
                 }else hit=meet(s,o,d,from,to,t,m);
                 if(!hit)continue;
                 if(!(t<h.t)){retry|=bit;continue;}
                 changed|=bit;
-                h.slit=slit;h.t=t;h.n=m;h.mat=s.mat;
+                h.t=t;h.n=m;h.hit=true;
+                if constexpr(!centre){
+                h.slit=slit;h.mat=s.mat;
                 if(Forest::houseOn())h.house=0;
                 h.size=std::max({s.h.x,s.h.y,s.h.z});
                 h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+s.name;
                 h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.ln=m;
                 h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=true;
-                maxZ[i]=float(t)*1.0000002f;
+                }
+                closest[i]=t;maxZ[i]=float(t)*1.0000002f;
             }
         }
         return changed;
     }
     __attribute__((noinline)) Bits node(const Part& q,int pos,const Beam& r,const Bundle& cone,float far,
                          unsigned key,int depth,Bits mask){
-        if(depth>=limit){retry|=mask;return 0;}
-        auto& w=q.wide[pos];
-        auto children=cone.ask(w,float(from)*.999999f,far);
-        if(!children)return 0;
+        Bits children;
+        for(;;){
+            if(depth>=limit){retry|=mask;return 0;}
+            const auto& w=q.wide[pos];
+            children=cone.ask(w,float(from)*.999999f,far);
+            if(!children)return 0;
+            // Under checked containment, a descendant passing the very
+            // same rounded slabs necessarily passed its parent. A unique
+            // continuation then needs no lane order or projection. A
+            // possible aggregate or thin cutoff keeps the original walk.
+            if(!r.contained||(children&(children-1)))break;
+            int k=__builtin_ctz(children),child=w.child[k];
+            if(child<0)break;
+            if(r.wide&&(thinFar()||!q.few.empty())){
+                int j=r.reachAxis;
+                float span=std::max(std::abs(w.side[j][k]-r.plus[j]),std::abs(w.side[j+3][k]-r.minus[j]));
+                float cutoff=span*r.dotBound*(q.few.empty()?.03f:1.f);
+                if(!(w.side[j+3][k]-w.side[j][k]>cutoff+1.e-10f))break;
+            }
+            pos=child;++depth;
+        }
+        const auto& w=q.wide[pos];
         Beam::Projected next[8];int count=0;
         Bits todo=0;
         const bool groups=q.few.size()>q.wide.size();
@@ -936,41 +1336,56 @@ struct Scan {
             todo|=out.active;
             count++;
         }
-        Bits touched=0;
-        // A node need not have the same ordering for adjacent centres. Select
-        // an anchor ray, then include every ray agreeing on its next child.
-        // At tied entrance distances the larger child was popped first.
-        while((todo&=~retry)){
-            const int anchor=__builtin_ctz(todo);
-            int best=-1;
-            for(int j=0;j<count;++j)if(next[j].active&(1u<<anchor)){
-                if(best<0||next[j].t[anchor]<next[best].t[anchor]||
-                    (next[j].t[anchor]==next[best].t[anchor]&&next[j].k>next[best].k))best=j;
-            }
-            auto& chosen=next[best];Bits now=chosen.active&~retry;
-            for(int j=0;j<count;j++){
-                if(j==best)continue;
-                auto& other=next[j];
-                const Bits overlap=now&other.active;
-                if(!overlap)continue;
-                for(int l=0;l<N;l+=8){
-                    if(!(overlap&(255u<<l)))continue;
-                    auto a=_mm256_load_ps(other.t+l),b=_mm256_load_ps(chosen.t+l);
-                    auto earlier=other.k>chosen.k?_mm256_cmp_ps(a,b,_CMP_LE_OQ):_mm256_cmp_ps(a,b,_CMP_LT_OQ);
-                    now&=~(overlap&(unsigned(_mm256_movemask_ps(earlier))<<l));
-                }
-            }
-            chosen.active&=~now;
-            todo=0;
-            for(int j=0;j<count;j++)todo|=next[j].active;
-            for(int l=0;l<N;l+=8){
-                if(!(now&(255u<<l)))continue;
-                auto late=_mm256_cmp_ps(_mm256_load_ps(chosen.t+l),_mm256_load_ps(maxZ+l),_CMP_GT_OQ);
-                now&=~(unsigned(_mm256_movemask_ps(late))<<l);
-            }
-            if(!now)continue;
+        if(!count)return 0;
+        if(count==1){
+            auto& chosen=next[0];
+            Bits now=chosen.active&~retry;
+            if(!now)return 0;
             int k=chosen.k,p=w.child[k];
+            return p<0?leaf(q,w,k,r,key,depth,now):node(q,p,r,cone,far,key,depth+1,now);
+        }
+        // Front to back at each lane. If two children cover disjoint
+        // pixels, both can run immediately. Equal entrances pop the
+        // higher child index first. Re-test depth after a closer hit.
+        Bits touched=0;
+        auto run=[&](Beam::Projected& a,Bits now){
+            if(!now)return;
+            int k=a.k,p=w.child[k];
             touched|=p<0?leaf(q,w,k,r,key,depth,now):node(q,p,r,cone,far,key,depth+1,now);
+        };
+        auto valid=[&](Beam::Projected& a,Bits m){
+            return _mm512_mask_cmp_ps_mask(m&~retry,_mm512_loadu_ps(a.t),_mm512_loadu_ps(maxZ),_CMP_LE_OQ);
+        };
+        if(count==2){
+            auto& a=next[0];auto& b=next[1];
+            Bits behind=_mm512_mask_cmp_ps_mask(a.active&b.active,_mm512_loadu_ps(b.t),_mm512_loadu_ps(a.t),_CMP_LE_OQ);
+            run(a,a.active&~behind&~retry);
+            run(b,valid(b,b.active));
+            if(behind)run(a,valid(a,behind));
+            return touched;
+        }
+        // All minima at once, including sparse rays with different
+        // leading children. Each surviving lane advances exactly once
+        // per round, until all later candidates are beyond its hit.
+        while((todo&=~retry)){
+            __m512 best=_mm512_set1_ps(1.e38f);
+            __m512i lead=_mm512_set1_epi32(-1);
+            for(int j=0;j<count;j++){
+                auto& a=next[j];
+                auto t=_mm512_loadu_ps(a.t);
+                auto use=_mm512_mask_cmp_ps_mask(a.active,t,best,_CMP_LE_OQ);
+                best=_mm512_mask_mov_ps(best,use,t);
+                lead=_mm512_mask_set1_epi32(lead,use,j);
+            }
+            todo=0;
+            for(int j=0;j<count;j++){
+                auto& a=next[j];
+                Bits now=valid(a,a.active);
+                Bits visit=_mm512_mask_cmpeq_epi32_mask(now,lead,_mm512_set1_epi32(j));
+                a.active=now&~visit;
+                todo|=a.active;
+                run(a,visit);
+            }
         }
         return touched;
     }
@@ -979,13 +1394,16 @@ struct Scan {
         const Part& q=f.part[p];if(!mask)return 0;
         if(q.wide.empty()||depth>=limit){retry|=mask;return 0;}
         Beam a;
+        if(!e)for(int i=0;i<N;i++)closest[i]=hits[i].t;
         if(e){
             auto r=parent->eye-e->at;
             eye={r.dot(e->u)/e->sx,r.dot(e->v)/e->sy,r.dot(e->w)/e->sz};
+            if constexpr(!centre){
             auto U=parent->unit;
             auto length=[&](P x){return std::sqrt(x.x*x.x*U.x*U.x+x.y*x.y*U.y*U.y+x.z*x.z*U.z*U.z);};
             a.unit={length(e->u)/std::abs(e->sx),length(e->v)/std::abs(e->sy),length(e->w)/std::abs(e->sz)};
-        }else a.unit={1,1,1};
+            }
+        }else if constexpr(!centre)a.unit={1,1,1};
         a.eye=eye;
         double org[3]={eye.x,eye.y,eye.z},lo[3]={1e300,1e300,1e300},hi[3]={-1e300,-1e300,-1e300};
         for(int j=0;j<3;j++){
@@ -998,70 +1416,90 @@ struct Scan {
         }
         float far=0;const double wide=slim::wide();
         const bool sameScale=!e||(e->sx==1.&&e->sy==1.&&e->sz==1.);
-        const auto sign=_mm256_set1_pd(-0.),low=_mm256_set1_pd(1.e-14),one=_mm256_set1_pd(1.);
-        const auto first=_mm256_set1_pd(1.e300),last=_mm256_set1_pd(-1.e300);
-        __m256d mins[3]={first,first,first},maxs[3]={last,last,last};
-        for(int i=0;i<N;i+=4){
-            unsigned bits=(mask>>i)&15u;
+        // Carry eight exact directions through a copy at a time.  The
+        // scalar and vector projections use identical multiply/add/divide
+        // sequences. Only rays in the subpacket contribute to the cone.
+        auto fill=[](double t){return _mm512_set1_pd(t);};
+        const auto sign=fill(-0.),low=fill(1.e-14),one=fill(1.);
+        const auto first=fill(1.e300),last=fill(-1.e300);
+        __m512d mins[3]={first,first,first},maxs[3]={last,last,last};
+        for(int i=0;i<N;i+=8){
+            __mmask8 bits=mask>>i;
             if(!bits)continue;
-            auto active=_mm256_castsi256_pd(_mm256_sllv_epi64(_mm256_set1_epi64x(bits),_mm256_setr_epi64x(63,62,61,60)));
-            __m256d axes[3];
+            __m512d axes[3];
             if(e){
-                auto x=_mm256_load_pd(parent->sample[0]+i);
-                auto y=_mm256_load_pd(parent->sample[1]+i);
-                auto z=_mm256_load_pd(parent->sample[2]+i);
-                const auto turn=[&](P v){
-                    return (x*_mm256_set1_pd(v.x)+y*_mm256_set1_pd(v.y))+z*_mm256_set1_pd(v.z);
-                };
+                auto x=_mm512_loadu_pd(parent->sample[0]+i);
+                auto y=_mm512_loadu_pd(parent->sample[1]+i);
+                auto z=_mm512_loadu_pd(parent->sample[2]+i);
+                auto turn=[&](P v){return (x*fill(v.x)+y*fill(v.y))+z*fill(v.z);};
                 axes[0]=turn(e->u);axes[1]=turn(e->v);axes[2]=turn(e->w);
                 if(!sameScale){
-                    axes[0]=axes[0]/_mm256_set1_pd(e->sx);
-                    axes[1]=axes[1]/_mm256_set1_pd(e->sy);
-                    axes[2]=axes[2]/_mm256_set1_pd(e->sz);
+                    axes[0]=axes[0]/fill(e->sx);
+                    axes[1]=axes[1]/fill(e->sy);
+                    axes[2]=axes[2]/fill(e->sz);
                 }
             }else{
                 auto p=directions+i;
-                axes[0]=_mm256_setr_pd(p[0].x,p[1].x,p[2].x,p[3].x);
-                axes[1]=_mm256_setr_pd(p[0].y,p[1].y,p[2].y,p[3].y);
-                axes[2]=_mm256_setr_pd(p[0].z,p[1].z,p[2].z,p[3].z);
+                axes[0]=_mm512_setr_pd(p[0].x,p[1].x,p[2].x,p[3].x,p[4].x,p[5].x,p[6].x,p[7].x);
+                axes[1]=_mm512_setr_pd(p[0].y,p[1].y,p[2].y,p[3].y,p[4].y,p[5].y,p[6].y,p[7].y);
+                axes[2]=_mm512_setr_pd(p[0].z,p[1].z,p[2].z,p[3].z,p[4].z,p[5].z,p[6].z,p[7].z);
             }
-            auto L=_mm256_sqrt_pd((axes[0]*axes[0]+axes[1]*axes[1])+axes[2]*axes[2]);
-            _mm256_store_pd(a.len+i,L);
-            _mm_store_ps(a.foot+i,_mm256_cvtpd_ps(_mm256_loadu_pd(px+i)*L));
-            auto thickness=_mm256_loadu_pd(px+i);
-            auto limit=_mm256_setr_pd(hits[i].t,hits[i+1].t,hits[i+2].t,hits[i+3].t);
-            auto radii=_mm256_set1_pd(wide)*thickness*limit*L;
-            auto thin=_mm256_cmp_pd(_mm256_set1_pd(q.least),radii,_CMP_LT_OQ);
-            a.wide|=unsigned(_mm256_movemask_pd(thin))<<i;
-            auto footprint=_mm256_and_pd(thin,thickness*L*_mm256_set1_pd(.5));
+            auto L=centre?_mm512_setzero_pd():_mm512_sqrt_pd((axes[0]*axes[0]+axes[1]*axes[1])+axes[2]*axes[2]);
+            _mm512_storeu_pd(a.len+i,L);
+            auto thickness=_mm512_loadu_pd(px+i);
+            auto width=thickness*L;
+            _mm256_store_ps(a.foot+i,_mm512_cvtpd_ps(width));
+            __mmask8 thin=0;
+            if constexpr(!centre){
+                auto radii=fill(wide)*thickness*_mm512_loadu_pd(closest+i)*L;
+                thin=_mm512_mask_cmp_pd_mask(bits,fill(q.least),radii,_CMP_LT_OQ);
+                a.wide|=unsigned(thin)<<i;
+            }
+            auto foot=_mm512_maskz_mul_pd(thin,width,fill(.5));
             for(int j=0;j<3;j++){
                 auto v=axes[j];
-                _mm256_store_pd(a.sample[j]+i,v);
-                auto abs=_mm256_andnot_pd(sign,v);
-                auto tiny=_mm256_cmp_pd(abs,low,_CMP_LT_OQ);
-                auto d=_mm256_blendv_pd(v,low,tiny),len=_mm256_andnot_pd(sign,d);
-                auto dir=_mm256_or_pd(one,_mm256_and_pd(sign,d));
+                _mm512_storeu_pd(a.sample[j]+i,v);
+                auto tiny=_mm512_cmp_pd_mask(_mm512_abs_pd(v),low,_CMP_LT_OQ);
+                auto d=_mm512_mask_mov_pd(v,tiny,low);
                 auto mid=one/d;
-                auto front=dir/(len+footprint);
-                auto back=_mm256_blendv_pd(mid,dir/_mm256_max_pd(len-footprint,_mm256_set1_pd(1.e-12)),thin);
-                _mm_store_ps(a.nearSlope[j]+i,_mm256_cvtpd_ps(front));
-                _mm_store_ps(a.farSlope[j]+i,_mm256_cvtpd_ps(back));
-                _mm256_store_pd(a.iv[j]+i,mid);
-                auto lo=_mm256_min_pd(front,back),hi=_mm256_max_pd(front,back);
-                mins[j]=_mm256_min_pd(mins[j],_mm256_blendv_pd(first,lo,active));
-                maxs[j]=_mm256_max_pd(maxs[j],_mm256_blendv_pd(last,hi,active));
+                auto front=mid,back=mid;
+                if(thin){
+                    auto len=_mm512_abs_pd(d);
+                    auto dir=_mm512_or_pd(one,_mm512_and_pd(sign,d));
+                    front=dir/(len+foot);
+                    back=_mm512_mask_div_pd(mid,thin,dir,_mm512_max_pd(len-foot,fill(1.e-12)));
+                }
+                _mm256_store_ps(a.nearSlope[j]+i,_mm512_cvtpd_ps(front));
+                _mm256_store_ps(a.farSlope[j]+i,_mm512_cvtpd_ps(back));
+                _mm512_storeu_pd(a.iv[j]+i,mid);
+                auto lo=_mm512_min_pd(front,back),hi=_mm512_max_pd(front,back);
+                mins[j]=_mm512_mask_min_pd(mins[j],bits,mins[j],lo);
+                maxs[j]=_mm512_mask_max_pd(maxs[j],bits,maxs[j],hi);
             }
         }
-        auto max4=[](__m256d x){
-            auto pair=_mm_max_pd(_mm256_castpd256_pd128(x),_mm256_extractf128_pd(x,1));
-            return _mm_cvtsd_f64(_mm_max_sd(pair,_mm_unpackhi_pd(pair,pair)));
-        };
         for(int j=0;j<3;j++){
-            hi[j]=max4(maxs[j]);lo[j]=-max4(_mm256_xor_pd(mins[j],sign));
+            hi[j]=_mm512_reduce_max_pd(maxs[j]);
+            lo[j]=_mm512_reduce_min_pd(mins[j]);
         }
         a.wide&=mask;
-        for(Bits work=mask;work;work&=work-1)far=std::max(far,maxZ[__builtin_ctz(work)]);
+        for(Bits work=mask;work;work&=work-1){
+            int i=__builtin_ctz(work);
+            far=std::max(far,maxZ[i]);
+        }
+        for(int j=0;j<3;j++)a.negative[j]=_mm512_movepi32_mask(_mm512_castps_si512(_mm512_loadu_ps(a.nearSlope[j])));
 
+        a.contained=::radialQueue88::admitted(q);
+        if(a.wide&&a.contained){
+            // Every surviving t is at most the outer slab exit on a
+            // common axis. Choose the most tightly bounded reciprocal.
+            double m=1.e300;
+            for(int j=0;j<3;j++){
+                double v=std::max(std::abs(hi[j]),std::abs(lo[j]));
+                if(v<m)m=v,a.reachAxis=j;
+            }
+            float w=_mm512_mask_reduce_max_ps(a.wide,_mm512_loadu_ps(a.foot));
+            a.dotBound=float(m*w*1.01);
+        }
         Bundle cone(org,org,lo,hi);
         return node(q,0,a,cone,far,key,depth,mask);
     }
@@ -1179,6 +1617,17 @@ struct Place {
     bool trace(P o,P d,double from,Found& h,bool any=false)const{
         const bool hit=kit.lib.f.trace(root,o,d,from,h,any);if(hollows.empty()||(hit&&any))return hit;
         Found g;g.t=h.t;if(!hollows.rock(o,d,from,g))return hit;h=g;return true;
+    }
+    // The short rays used by the weathering solver ask only for a distance.
+    // Shadows need just the yes/no answer. Keep full hits for camera and
+    // material queries, and use the original walker for layered geometry.
+    template<bool any> bool segment(P o,P d,Found& h)const{
+        if(!hollows.empty()||h.hit||h.what||h.t<.001||slim::take||slim::eye>0||slitshut::wide>0||
+           !::radialQueue88::enabled()||::radialQueue88::mobileRoot()||kit.lib.f.part[root].wide.empty())
+            return trace(o,d,.001,h,any);
+        bool got=::radialQueue88::walk88::segment<any>(kit.lib.f,root,o,d,h.t);
+
+        return got;
     }
     std::unordered_map<int,char> beneath;                               // of these: the longer ones 3 cm lower, seen only in the wedge at a bend
     struct Paved {way::Ground g;double phase=0;int as=-1,kind=0;double shift=0;int yard=-1;};std::vector<std::vector<std::array<double,4>>> yards;              // phase: makes `along` count from the start of the way, whatever the picture's middle; as: a wedge between two pieces wears the pattern of this one
@@ -1582,7 +2031,7 @@ static const Place& place(){static const Place& p=harbour();static const bool to
 static const Rooms& rooms(){static const Rooms r;return r;}
 // Light from sky and walls at one pixel. Each pixel of a 4 x 4 block has its own directions; their mean over the block's 16 sets,
 // taken only from the same surface, has no pattern. Kept per picture, because neighbours are asked before their own turn comes.
-struct Gathered {P p,flat;double up[2]{0,0},down[2]{0,0};double seen=0;P around,aroundLand,back[2];bool any=false;P toward;};
+struct Gathered {P p,flat;bool any=false;double up[2]{0,0},down[2]{0,0};double seen=0;P around,aroundLand,back[2],toward;};
 struct Dots;
 // The nearest form on the ray through a pixel's middle (once.py). t: its distance; no form met: up to where was looked.
 struct Eyed {double t=0;float v[16];bool met=false;};
@@ -1602,7 +2051,186 @@ struct Wide {
     template<class T> Page<T>& page(std::unique_ptr<std::atomic<Page<T>*>[]>& all,int x,int y){auto& slot=all[size_t(y/ch)*across+x/cw];Page<T>* p=slot.load(std::memory_order_acquire);if(!p){std::unique_ptr<Page<T>> fresh(new Page<T>);if(slot.compare_exchange_strong(p,fresh.get(),std::memory_order_acq_rel,std::memory_order_acquire))p=fresh.release();}return *p;}
     static int at(int x,int y){return (y%ch)*cw+x%cw;}
 };
+// Nearest possible moving geometry per angular cell from a single eye.
+// No hits, materials or lighting are sampled here. A cell can only reject
+// a query whose complete segment lies in front of every candidate box.
+struct MovingBounds {
+    bool inside=false;
+    static constexpr int half=128,width=2*half;
+    static constexpr double pixelLimit=.0016;
+    float depth[6][width][width];
+    P origin;
+    // A copy may have the original crowd serial but a different vehicle
+    // pose. Compare ownership as well as the object address. The weak
+    // reference prevents control-block reuse while this map survives.
+    using Snapshot=std::shared_ptr<const Crowd>;
+    std::weak_ptr<const Crowd> snapshot;
+    const Crowd* owner;
+    bool same(const Snapshot& q)const{
+        return q.get()==owner&&!snapshot.owner_before(q)&&!q.owner_before(snapshot);
+    }
+    bool valid=true;
+    static int bin(double d){return std::clamp(int((d+1.)*half),0,width-1);}
+    // A bit covers a column cell. The boxes in it are dilated so that
+    // any five-metre ray segment touching a form has its midpoint marked.
+    // Unknown space and longer queries retain the original traversal.
+    struct Columns {
+        static constexpr int side=512;
+        uint64_t bits[side][side]{};
+        static int index(double a){return int(a*.125+side*.5);}
+        static int level(double h){return int(h*.25+32.);}
+        void insert(P c,P r){
+            constexpr double spread=2.56;
+            const int x0=std::max(0,index(c.x-r.x-spread)),x1=std::min(side-1,index(c.x+r.x+spread));
+            const int z0=std::max(0,index(c.z-r.z-spread)),z1=std::min(side-1,index(c.z+r.z+spread));
+            const int y0=std::max(0,level(c.y-r.y-spread)),y1=std::min(63,level(c.y+r.y+spread));
+            if(y0>y1)return;
+            uint64_t mask=(~uint64_t(0)<<y0)&(~uint64_t(0)>>(63-y1));
+            for(int z=z0;z<=z1;z++)for(int x=x0;x<=x1;x++)bits[z][x]|=mask;
+        }
+        bool clear(P p,P d,double reach)const{
+            if(!(reach>0&&reach<=20&&p.dot(p)<1.e8&&d.dot(d)<1.02))return false;
+            const int n=reach<=5?1:reach<=10?2:4;
+            const P leg=d*(reach/n);
+            P mid=p+leg*.5;
+            for(int j=0;j<n;j++,mid=mid+leg){
+                const int x=index(mid.x),z=index(mid.z),y=level(mid.y);
+                // Truncation toward zero also rounds small negative values
+                // to zero. Leave that border row and column unaccelerated.
+                if(unsigned(x-1)>=side-1||unsigned(z-1)>=side-1||unsigned(y-1)>=63||((bits[z][x]>>y)&1))return false;
+            }
+            return true;
+        }
+    } columns;
+    bool empty(const Snapshot& crew,P o,P d,double far)const{
+        if(!valid||!same(crew)||!columns.clear(o-origin,d,far))return false;
+        craft::sunHigh=crew->sunUp;ships::night=crew->nightNow;
+        return true;
+    }
+    // A parallel ray has invariant u and v. Mark the largest projected
+    // depth of each moving box. Only a strictly later start can miss.
+    struct Parallel {
+        static constexpr int side=768;
+        float back[side][side];
+        P direction;
+        double s,t,sign;
+        int a,b,c;
+        void start(P d){
+            direction=d;
+            if(!(d.dot(d)<1.02)){sign=0;return;}
+            double v[3]={d.x,d.y,d.z};
+            a=0;
+            for(int i=1;i<3;i++)if(std::abs(v[i])>std::abs(v[a]))a=i;
+            b=(a+1)%3;c=(a+2)%3;
+            sign=std::abs(v[a])<.5?0:v[a]<0?-1:1;
+            if(!sign)return;
+            s=v[b]/v[a];t=v[c]/v[a];
+            for(auto& row:back)std::fill_n(row,side,-1.e30f);
+        }
+        static int index(double x){return int(x*.25+side*.5);}
+        void insert(P p,P r){
+            if(!sign)return;
+            double o[3]={p.x,p.y,p.z},e[3]={r.x,r.y,r.z};
+            const double x=o[b]-o[a]*s,y=o[c]-o[a]*t;
+            const double w=e[b]+e[a]*std::abs(s)+.05,h=e[c]+e[a]*std::abs(t)+.05;
+            const int x0=std::max(0,index(x-w)),x1=std::min(side-1,index(x+w));
+            const int y0=std::max(0,index(y-h)),y1=std::min(side-1,index(y+h));
+            const float z=float(o[a]*sign+e[a]+.05);
+            for(int j=y0;j<=y1;j++)for(int i=x0;i<=x1;i++)back[j][i]=std::max(back[j][i],z);
+        }
+        bool clear(P p,P d)const{
+            if(!sign||d.x!=direction.x||d.y!=direction.y||d.z!=direction.z||!(p.dot(p)<1.e8))return false;
+            const double o[3]={p.x,p.y,p.z};
+            const int x=index(o[b]-s*o[a]),y=index(o[c]-t*o[a]);
+            return unsigned(x-1)<side-1&&unsigned(y-1)<side-1&&o[a]*sign>back[y][x];
+        }
+    } parallel[2];
+    bool clearSun(const Snapshot& crew,P o,P d)const{
+        if(!valid||!same(crew)||!(parallel[0].clear(o-origin,d)||parallel[1].clear(o-origin,d)))return false;
+        craft::sunHigh=crew->sunUp;ships::night=crew->nightNow;
+        return true;
+    }
+    // The major coordinate is the infinity norm along this ray. Its
+    // minimum over the box is a lower bound for every cell covered.
+    // Project the whole interval onto all cube faces it can intersect.
+    // The numerator endpoint tells which denominator minimizes the ratio.
+    void project(P p,P extent){
+        double lo[3]={p.x-extent.x,p.y-extent.y,p.z-extent.z};
+        double hi[3]={p.x+extent.x,p.y+extent.y,p.z+extent.z};
+        for(int i=0;i<3;i++)if(!(lo[i]>=-65536.&&lo[i]<=hi[i]&&hi[i]<=65536.)){valid=false;return;}
+        columns.insert(p,extent);
+        for(auto& map:parallel)map.insert(p,extent);
+        const double near=std::max({lo[0],lo[1],lo[2],-hi[0],-hi[1],-hi[2],0.});
+        if(near==0){inside=true;return;}
+        for(int face=0;face<6;face++){
+            const int a=face/2,b=(a+1)%3,c=(a+2)%3;
+            const double far=(face&1)?-lo[a]:hi[a];
+            if(far<near)continue;
+            const auto first=[&](int i){return bin(std::max(-1.,lo[i]/(lo[i]<0?near:far)-1.e-6));};
+            const auto last=[&](int i){return bin(std::min(1.,hi[i]/(hi[i]>0?near:far)+1.e-6));};
+            const int x0=first(b),x1=last(b),y0=first(c),y1=last(c);
+            const float z=float(near*.99999);
+            for(int y=y0;y<=y1;y++)for(int x=x0;x<=x1;x++)
+                depth[face][y][x]=std::min(depth[face][y][x],z);
+        }
+    }
+    void add(const Posed& q,P o,P l,P h,double pad){
+        const P c=(l+h)*.5-o,w=(h-l)*.5+P{pad,pad,pad};
+        if(!(l.x<=h.x&&l.y<=h.y&&l.z<=h.z&&pad>=0&&l.dot(l)<1.4e10&&h.dot(h)<1.4e10)){valid=false;return;}
+        const double x=std::abs(q.c),z=std::abs(q.s);
+        project(q.back(c),{x*w.x+z*w.z,w.y,x*w.z+z*w.x});
+    }
+    template<class Fleet> void vehicles(const Posed& q,P o,const Fleet& f){
+        if(f.eight.empty()&&!f.all.empty()){valid=false;return;}
+        for(const auto& w:f.eight)for(int j=0;j<w.n;j++){
+            if(w.to[j]>=0)continue;
+            P l{w.lo[0][j],w.lo[1][j],w.lo[2][j]},h{w.hi[0][j],w.hi[1][j],w.hi[2][j]};
+            P m{w.mid[0][j],w.mid[1][j],w.mid[2][j]};
+            // Car lights expand more than ship lights. Use twice the
+            // maximum accepted pixel width (the largest expansion is
+            // 1.5*1.1*1.05 pixel). In the bounded domain below a local
+            // coordinate is at most 2^16 and a relevant ray length at
+            // most 2^18. Half a metre covers float conversions, slab
+            // subtraction, reciprocal, multiplication and comparison.
+            double pad=2*pixelLimit*((m-o).size()+w.half[j])+.5;
+            add(q,o,l,h,pad);
+        }
+    }
+    MovingBounds(const Snapshot& crew,P eye,P a,P b):origin(eye),snapshot(crew),owner(crew.get()){
+        parallel[0].start(a);parallel[1].start(b);
+        for(auto& face:depth)for(auto& row:face)std::fill_n(row,width,1.e30f);
+        // The inverse of into() is back() divided by c*c+s*s on
+        // horizontal axes. With the guards here and in project(), both
+        // the rotation error and the parallel-axis 1e-12 cutoff are far
+        // below the 2 mm padding on the double-precision form boxes.
+        for(const auto& q:crew->all){
+            P o=q.into(eye-q.at);
+            if(!(std::abs(q.s*q.s+q.c*q.c-1.)<1.e-10&&o.dot(o)<65536.*65536.)){valid=false;break;}
+            const Form* base=q.form.get();
+            if(const auto* lit=dynamic_cast<const ships::Lit*>(base))base=lit->in.get();
+            if(const auto* traffic=dynamic_cast<const ships::Traffic*>(base))vehicles(q,o,*traffic);
+            else if(const auto* cars=dynamic_cast<const ships::Cars*>(base))vehicles(q,o,*cars);
+            else add(q,o,q.form->lo,q.form->hi,.002);
+            if(!valid)break;
+        }
+    }
+    bool clear(const Snapshot& crew,P eye,P d,double far,double pixel)const{
+        if(!valid||inside||!same(crew)||eye.x!=origin.x||eye.y!=origin.y||eye.z!=origin.z||!(pixel>=0&&pixel<=pixelLimit))return false;
+        const double x=std::abs(d.x),y=std::abs(d.y),z=std::abs(d.z);
+        int face;double u,v,m;
+        if(x>=y&&x>=z){face=(d.x<0);u=d.y;v=d.z;m=x;}
+        else if(y>=z){face=2+(d.y<0);u=d.z;v=d.x;m=y;}
+        else {face=4+(d.z<0);u=d.x;v=d.y;m=z;}
+        if(!(m>=.5&&m<=1.1&&std::abs(u)<=m&&std::abs(v)<=m))return false;
+        const double r=1./m;
+        if(!(far*m<depth[face][bin(v*r)][bin(u*r)]))return false;
+        // Crowd::walk sets the per-thread lighting state before traversal.
+        craft::sunHigh=crew->sunUp;ships::night=crew->nightNow;
+        return true;
+    }
+};
 struct Kept {
+    std::unique_ptr<MovingBounds> moving;
     std::once_flag widened;std::unique_ptr<Wide> wide_;Wide& wide(){std::call_once(widened,[&]{wide_=std::make_unique<Wide>(w,h);});return *wide_;}
     std::once_flag dotted;std::shared_ptr<Dots> dots;                   // PERI_CIV_POINTS: the small lamps of this picture
     std::vector<double> key;int w=0,h=0;
@@ -1611,10 +2239,48 @@ struct Kept {
     static constexpr int cw=32,ch=16;
     struct Page {
         Gathered value[cw*ch];
+        static_assert(cw==32&&ch==16);
+        // Hints only. The per-site state remains the publication barrier.
+        // A racing scalar query can still claim any unfinished center.
+        std::atomic<unsigned> requested{0};
         std::atomic<unsigned char> state[cw*ch]; // 0 untouched, 1 tracing, 2 published
         Page(){for(auto& x:state)x.store(0,std::memory_order_relaxed);}
     };
     const int across; const size_t count;
+    // Allocate the per-view center data as a single fresh anonymous
+    // mapping when available. It contains no previous camera's samples.
+    // Keep lazy page initialization, including the original publication
+    // order, so unrequested parts require no constructors.
+    struct Pages {
+        static constexpr size_t huge=2u<<20;
+        unsigned char* memory=nullptr;
+        size_t bytes=0;
+        std::mutex first[64];
+        explicit Pages(size_t count){
+#ifdef MADV_HUGEPAGE
+            if(count<64||count>16384)return;
+            bytes=(sizeof(Page)*count+huge-1)&~(huge-1);
+            void* p=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+            if(p==MAP_FAILED)return;
+            madvise(p,bytes,MADV_HUGEPAGE);
+            memory=static_cast<unsigned char*>(p);
+#endif
+        }
+        ~Pages(){
+            static_assert(std::is_trivially_destructible_v<Page>);
+            if(memory)munmap(memory,bytes);
+        }
+        __attribute__((noinline)) Page* create(size_t i,std::atomic<Page*>& entry){
+            std::lock_guard<std::mutex> hold(first[i%64]);
+            Page* p=entry.load(std::memory_order_acquire);
+            if(!p){
+                p=new (memory+i*sizeof(Page)) Page;
+                entry.store(p,std::memory_order_release);
+            }
+            return p;
+        }
+    };
+    Pages pages;
     const std::unique_ptr<std::atomic<Page*>[]> slots;
     struct Eyes {Eyed value[cw*ch];std::atomic<unsigned char> state[cw*ch];Eyes(){for(auto& x:state)x.store(0,std::memory_order_relaxed);}};      // 0 untouched, 1 being written, 2 there
     std::unique_ptr<std::atomic<Eyes*>[]> eyed;                         // only with PERI_CIV_ONCE
@@ -1622,16 +2288,17 @@ struct Kept {
         if(!p){std::unique_ptr<Eyes> fresh(new Eyes);if(slot.compare_exchange_strong(p,fresh.get(),std::memory_order_acq_rel,std::memory_order_acquire))p=fresh.release();}return *p;}
     static bool once(){static const bool on=[]{const char* e=std::getenv("PERI_CIV_ONCE"),*w=std::getenv("PERI_CIV_EVENWIDTH");return e&&*e=='1'&&w&&*w=='1';}();return on;}
     Kept(std::vector<double> k,int width,int height):key(std::move(k)),w(width),h(height),
-        across((w+cw-1)/cw),count(size_t(across)*((h+ch-1)/ch)),slots(new std::atomic<Page*>[count]){
+        across((w+cw-1)/cw),count(size_t(across)*((h+ch-1)/ch)),pages(count),slots(new std::atomic<Page*>[count]){
         for(size_t i=0;i<count;++i)slots[i].store(nullptr,std::memory_order_relaxed);
         if(once()){eyed.reset(new std::atomic<Eyes*>[count]);for(size_t i=0;i<count;++i)eyed[i].store(nullptr,std::memory_order_relaxed);}
     }
     // A caller holds the view, and hence this Kept, from lookup through the last read.
-    ~Kept(){for(size_t i=0;i<count;++i){delete slots[i].load(std::memory_order_relaxed);if(eyed)delete eyed[i].load(std::memory_order_relaxed);}}
+    ~Kept(){for(size_t i=0;i<count;++i){if(!pages.memory)delete slots[i].load(std::memory_order_relaxed);if(eyed)delete eyed[i].load(std::memory_order_relaxed);}}
     Page& page(int x,int y){
         auto& slot=slots[size_t(y/ch)*across+x/cw];
         Page* p=slot.load(std::memory_order_acquire);
         if(!p){
+            if(pages.memory)return *pages.create(size_t(y/ch)*across+x/cw,slot);
             std::unique_ptr<Page> fresh(new Page);
             if(slot.compare_exchange_strong(p,fresh.get(),std::memory_order_acq_rel,std::memory_order_acquire))p=fresh.release();
         }
@@ -1648,6 +2315,7 @@ struct View {const Place& at;P eye,sun[2];double radius[2];int open,rays;double 
     int cellOf(P d)const{const double z=d.dot(ahead);if(z<=0)return 0;const int x=int(std::floor(d.dot(right)/z*scale+w*.5)),y=int(std::floor(d.dot(over)/z*scale+h*.5));return (x&3)|(y&3)<<2;}};      // place of a pixel in its 4 x 4 block
 static dusk::Now duskOf(const View& v){return dusk::own()?v.late:dusk::shared().get();}
 static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best){
+    if(v.kept&&from>=0&&v.kept->moving->empty(v.forms,o,d,far))return false;
     bool any=false;const Form* who=nullptr;const civ::slim::Eye now_(o.x==v.eye.x&&o.y==v.eye.y&&o.z==v.eye.z?pixel:0);
     v.forms->walk(o,d,from,far,[&](const Posed& q){
         const P a=q.into(o-q.at),b=q.into(d);FormHit h;
@@ -1659,6 +2327,7 @@ static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormH
 }
 // As meet() for the ray through the middle of pixel i j, searched once. Kept rounded, and the one who searched gets it rounded too: all see the same.
 static bool meetEyed(const View& v,int i,int j,P way,double far,double pixel,FormHit& h){
+    if(v.kept->moving->clear(v.forms,v.eye,way,far,pixel))return false;
     bool there=false;v.forms->walk(v.eye,way,.02,far,[&](const Posed& q){there=there||q.near(q.into(v.eye-q.at),q.into(way),.02,far);return there;});if(!there)return false;      // most of the picture: no box on the way, nothing to keep
     Kept& k=*v.kept;auto& page=k.eyes(i,j);const int at=(j%Kept::ch)*Kept::cw+i%Kept::cw;Eyed& e=page.value[at];auto& state=page.state[at];
     const auto give=[&](const Eyed& e){if(!e.met||!(e.t<far))return false;const float* a=e.v;h=FormHit{};h.t=e.t;h.flat={a[0],a[1],a[2]};h.normal={a[3],a[4],a[5]};h.colour={a[6],a[7],a[8]};h.glow={a[9],a[10],a[11]};h.rough=a[12];h.metal=a[13];h.soft=a[14];return true;};
@@ -1698,7 +2367,7 @@ static bool meansOn(){static const bool on=number("PERI_CIV_MEANS",0)!=0;return 
 static const Stored* stored(){return meansOn()&&storing().done.load(std::memory_order_acquire)?&storing():nullptr;}
 // A flat box of cloth: its weave, seams and hems, and the light it lets through. Shape (sag, folds, wind) comes with the kit's own cloth body.
 struct Drape {cloth::Result r;double thick;};
-static bool drape(const Found& h,double px,Drape& out){
+template<class Hit> static bool drape(const Hit& h,double px,Drape& out){
     if(h.mat!=Cloth&&h.mat!=Saffron&&h.mat!=Indigo&&h.mat!=Wool&&h.mat!=Olive||!h.what||h.what->kind!=Box)return false;
     const Solid& q=*h.what;const double a=q.h.x,b=q.h.y,c=q.h.z,thin=std::min({a,b,c});if(thin>.03||a+b+c-thin-std::max({a,b,c})<.06)return false;
     sag::Hang g;g.sag=g.folds=0;g.spans=1;g.seed=h.key%100003u;P x=q.u,y=q.v,z=q.w;
@@ -1709,7 +2378,7 @@ static bool drape(const Found& h,double px,Drape& out){
 }
 // Single pieces of wood and metal. body: the piece as the material wants it; a flat metal roof is turned so that w points down its fall.
 struct Piece {bool isWood=false,isMetal=false;metal::Use use;Solid body;};
-static unsigned homeOf(const Found& h){return h.house?h.house:h.owner|1u;}             // one number per house, never 0
+template<class Hit> static unsigned homeOf(const Hit& h){return h.house?h.house:h.owner|1u;}             // one number per house, never 0
 static Piece pieceOf(const Found& h){
     Piece r;if(!h.what)return r;const P e=h.what->h;const double big=std::max({e.x,e.y,e.z});
     if(h.mat==Timber||h.mat==Bark){r.isWood=big<2.5;if(r.isWood)r.body=*h.what;return r;}
@@ -1770,7 +2439,7 @@ static P thinLamps(const View& v,P on,P m,P colour){
     for(int n:v.forms->nearest(on,true)){const LampSpot l=dusk::lit(v.forms->light[size_t(n)],duskOf(v));const P e=P{l.at[0],l.at[1],l.at[2]}-on;const double rr=e.dot(e),r=std::sqrt(rr);if(r>l.reach||r<1e-6)continue;const double c=e.dot(m)/r;if(c<=0)continue;
         const auto soft_=[](double x){x=std::clamp(x,0.,1.);return x*x*(3-2*x);};const double beam=l.edge<=-1?1:soft_((-(e.x*l.aim[0]+e.y*l.aim[1]+e.z*l.aim[2])/r-l.edge)/std::max(1e-3f,l.full-l.edge));One q;q.light=P{l.power[0],l.power[1],l.power[2]}*(c*beam*soft_((l.reach-r)/(l.reach/3))/(rr+l.size*l.size+.04));q.much=q.light.x+q.light.y+q.light.z;q.way=e*(1/r);q.far=r-l.size-.1;
         if(q.much>best[0].much)best[1]=best[0],best[0]=q;else if(q.much>best[1].much)best[1]=q;}
-    for(const One& q:best)if(q.much>1e-4){Found h;h.t=q.far;if(q.far<=.05||!v.at.trace(on+m*.05,q.way,1e-3,h,true))all=all+q.light;}
+    for(const One& q:best)if(q.much>1e-4){Found h;h.t=q.far;if(q.far<=.05||!v.at.segment<true>(on+m*.05,q.way,h))all=all+q.light;}
     return {all.x*colour.x,all.y*colour.y,all.z*colour.z};}
 // Rank of every lamp: in the open those in shade rather first, those under the free sky rather last, evenly spread, half of it chance, so a lane never comes on as one. Rooms: 5 + chance. -1: burns by day too (shops, work places), left alone. Made once.
 static const std::vector<float>& lampRanks(){
@@ -1994,7 +2663,7 @@ std::fprintf(stderr,"GLASSLIGHT: %.0f m2 of glass (both sides), %.0f m2 give lig
 for(int k=0;k<4;++k)std::fprintf(stderr,"GLASSLIGHT way %d: %.0f rays, missed all %.3f, pane at another depth %.3f, other thing first %.3f, lumens a m2 over all rays %.2f\n",k,ray[k][0],ray[k][1]/ray[k][0],ray[k][2]/ray[k][0],ray[k][3]/ray[k][0],ray[k][4]*M_PI*.92/ray[k][0]);
 if(!straight.empty()){std::sort(straight.begin(),straight.end());double all=0;for(float x:straight)all+=x;const auto q=[&](double z){return double(straight[size_t(z*(straight.size()-1))]);};std::fprintf(stderr,"GLASSLIGHT straight looks that met a pane: %zu, lumens a m2 mean %.1f, at 10 25 50 75 90 95 99 %%: %.2f %.2f %.2f %.2f %.1f %.1f %.1f\n",straight.size(),all/straight.size(),q(.1),q(.25),q(.5),q(.75),q(.9),q(.95),q(.99));}}
 }
-// The far map (civ-farlazy.hpp): the city as it asks for it.
+// The far map (civ-far-shared.hpp): the city as it asks for it.
 static int farCell(){static const int q=std::clamp(number("PERI_CIV_FARMAP",0),0,32);return q;}
 static double farNear(int leg){static const double q[2]={farCell()?std::clamp(double(number("PERI_CIV_FARNEAR",40)),1.,40.):40.,farCell()?std::clamp(double(number("PERI_CIV_FARLATER",40)),1.,40.):40.};return q[leg];}
 // Far-grid patches use the same immutable ordinary geometry as the
@@ -2006,7 +2675,7 @@ static bool fieldSegment88(const Place& p,P o,P d,Found& h){
     ::radialQueue88::walk88::Ray r;
     r.on=o;r.to=d;
     ::radialQueue88::walk88::trace(p.kit.lib.f,p.root,&r,1,h.t);
-    if(r.wall)h=r.hit;
+    if(r.wall)h=r.hit.full();
     if(!p.hollows.empty()){
         Found g;g.t=h.t;
         if(p.hollows.rock(o,d,1e-3,g)){h=g;return true;}
@@ -2019,7 +2688,7 @@ static peri::civ::FarStore& farStore(){
         [](const double* o,const double* d,double far,float* c){Found w;w.t=far;const P on{o[0],o[1],o[2]},to{d[0],d[1],d[2]};if(!fieldSegment88(p,on,to,w))return;const P m=w.n.dot(to)>0?w.n*-1.:w.n;Surface q;Drape veil;
             if(plain())q=grey(m);else if(drape(w,.4,veil))q=veil.r.s;else{wall::Cause of;of.house=homeOf(w);p.aging(of,on+to*w.t,m);double wide=.4;if(const Stored* s=stored()){of.stored(&s->onWall,p.above(on+to*w.t));wide=std::max(wide,wall::Means::to);}q=wall::surface(w.mat,w.local,w.ln.unit(),wide,w.key,weather,of);}
             c[0]=float(q.colour.x);c[1]=float(q.colour.y);c[2]=float(q.colour.z);},
-        [](const double* o,const double* d){static const double all=(p.box.hi-p.box.lo).size();Found h;h.t=all;return p.trace({o[0],o[1],o[2]},{d[0],d[1],d[2]},1e-3,h,true);}},farCell(),number("PERI_CIV_FARREACH",600),std::max(80,number("PERI_CIV_FARFINE",320)),farNear(0),farNear(1));
+        [](const double* o,const double* d){static const double all=(p.box.hi-p.box.lo).size();Found h;h.t=all;return p.segment<true>({o[0],o[1],o[2]},{d[0],d[1],d[2]},h);}},farCell(),number("PERI_CIV_FARREACH",600),std::max(80,number("PERI_CIV_FARFINE",320)),farNear(0),farNear(1));
     static std::once_flag once;std::call_once(once,[]{if(number("PERI_CIV_CHECK",0)){s.say=number("PERI_CIV_CHECK",0)>1;std::atexit([]{farStore().told();});}});return s;
 }
 static peri::civ::FarLight farLight(const peri::civ::FarStore::Now& t,P p,P d,double far,int leg=0){const double a[3]={p.x,p.y,p.z},b[3]={d.x,d.y,d.z};return farStore().at(t,a,b,far,leg);}
@@ -2062,7 +2731,10 @@ std::shared_ptr<const View> prepare(const Camera& c,const float a[3],const float
     if(number("PERI_CIV_EVEN",1)&&number("PERI_CIV_TURN",1)&&number("PERI_CIV_OPEN",6)>0){      // one store per picture, shared by its strips
         const P m=sun(a),q=sun(b);std::vector<double> id{e.x,e.y,e.z,double(c.forward.x),double(c.forward.y),double(c.forward.z),double(c.right.x),double(c.right.y),double(c.right.z),double(c.tanHalf),double(c.w),double(c.h),c.preciseTime(),m.x,m.y,m.z,q.x,q.y,q.z};
         static std::mutex door;static std::vector<std::shared_ptr<Kept>> held;std::lock_guard<std::mutex> hold(door);if(!number("PERI_CIV_FRESH",0))for(const auto& q:held)if(q->key==id)sky=q;      // several cameras may be drawn at once: the last four pictures keep their store
-        if(!sky){sky=std::make_shared<Kept>(id,c.w,c.h);static const size_t most=size_t(std::clamp(number("PERI_CIV_HELD",4),1,4));while(held.size()>=most)held.erase(held.begin());held.push_back(sky);}}
+        if(!sky){
+            sky=std::make_shared<Kept>(id,c.w,c.h);
+            sky->moving=std::make_unique<MovingBounds>(forms,p.inside(e),m,q);
+            static const size_t most=size_t(std::clamp(number("PERI_CIV_HELD",4),1,4));while(held.size()>=most)held.erase(held.begin());held.push_back(sky);}}
     auto made=std::make_shared<View>(View{p,p.inside(e),{sun(a),sun(b)},{ra,rb},std::clamp(number("PERI_CIV_OPEN",6),0,64),std::clamp(number("PERI_CIV_SUN",4),1,64),(p.box.hi-p.box.lo).size(),probe,std::move(forms),hour,number("PERI_CIV_MORE",0),number("PERI_CIV_TURN",1)!=0,
         p.inside(P{c.forward.x,c.forward.y,c.forward.z}),p.inside(P{c.right.x,c.right.y,c.right.z}),p.inside(P{c.up.x,c.up.y,c.up.z}),c.h*.5/c.tanHalf,c.w,c.h,std::move(sky)});
     if(sunlist::Picture<Crowd>::wanted())made->list=sunlist::carved(std::make_shared<sunlist::Picture<Crowd>>(p.kit.lib.f,p.root,made->forms,made->sun,made->radius,made->eye,1/made->scale,made->reach),p.hollows);
@@ -2084,18 +2756,20 @@ static bool meetBare(const View& v,P o,P d,double from,double far,double pixel,F
 static double hullFirst(P o,P d,double from,double far){if(!aboard.boat)return far;auto& k=Sailing::memo();k.boat=aboard.boat->id;k.o=o-aboard.at;k.d=d;k.from=from;k.far=far;k.h=Found{};k.met=aboard.boat->meets(k.o,d,from,far,k.h,false);return k.met?std::min(far,k.h.t*(1+1e-12)+1e-9):far;}
 static bool blocked(const View& v,P o,P d,double far){
     if(aboard.boat){Found h;if(aboard.boat->meets(o-aboard.at,d,1e-3,far,h,true))return true;}
-    Found h;h.t=far;if(v.at.trace(o,d,1e-3,h,true))return true;
+    Found h;h.t=far;if(v.at.segment<true>(o,d,h))return true;
+    if(v.kept&&v.kept->moving->clearSun(v.forms,o,d))return false;
     return v.forms->walk(o,d,1e-3,far,[&](const Posed& q){if(aboard.boat&&q.form.get()==aboard.boat)return false;const P a=q.into(o-q.at),b=q.into(d);return q.near(a,b,1e-3,far)&&q.form->blocks(a,b,1e-3,far,0);});
 }
 // Free share of a sun's disc. Fixed points on the disc: nothing flickers, the half shadow has as many steps as rays.
 static double thinned(const View& v,P o,P d){                       // share of light that thin layers let through, along the sun's middle
+    if(v.kept&&v.kept->moving->clearSun(v.forms,o,d))return 1.;
     double f=1;v.forms->walk(o,d,1e-3,v.reach,[&](const Posed& q){const P a=q.into(o-q.at),b=q.into(d);if(q.near(a,b,1e-3,v.reach))f*=q.form->open(a,b,1e-3,v.reach);return f<=0;});return f;
 }
 static float discOf(const View& v,int k,P from,int rays);
 static float discHere(const View& v,int k,P from,int rays);
 static float disc(const View& v,int k,P from,int rays){return v.gone(k)?0.f:discHere(v,k,from,rays);}
 static float discLand(const View& v,int k,P from,int rays){static const bool too=number("PERI_CIV_SUNGIVES",0)>1;return too?disc(v,k,from,rays):discHere(v,k,from,rays);}
-static bool formsBlock(const View& v,P o,P d,double far){return !v.forms->empty()&&v.forms->walk(o,d,1e-3,far,[&](const Posed& q){const P a=q.into(o-q.at),b=q.into(d);return q.near(a,b,1e-3,far)&&q.form->blocks(a,b,1e-3,far,0);});}
+static bool formsBlock(const View& v,P o,P d,double far){if(v.kept&&v.kept->moving->clearSun(v.forms,o,d))return false;return !v.forms->empty()&&v.forms->walk(o,d,1e-3,far,[&](const Posed& q){const P a=q.into(o-q.at),b=q.into(d);return q.near(a,b,1e-3,far)&&q.form->blocks(a,b,1e-3,far,0);});}
 // PERI_CIV_THINFAR=2, a place whose pixel is wide metres across: the share of the sun that comes through what stands before it.
 template<class Near> static float thinDisc(const View& v,int k,P from,double wide,bool gone,const Near& near){
     if(!civ::thinSum()||!(wide>.5))return near();if(gone)return 0;const P s=v.sun[k];float far=formsBlock(v,from,s,v.reach)?0.f:float(v.at.kit.lib.f.clear(v.at.root,from,s,1e-3,v.reach,wide));if(far>0&&!v.forms->empty())far*=float(thinned(v,from,s));
@@ -2355,8 +3029,10 @@ static RadialLedger* pulseQueue(){
 }
 struct Lanes88 {
     using State=std::atomic<unsigned char>;
-    struct Need {Gathered* entry;State* state;P p,flat;int x,y;double t;};
-    Need need[64];
+    struct Need {Gathered* entry;State* state;P p,flat;int x,y;double t;bool reused;};
+    // pulseQueue is exclusive from begin through finish. Only the
+    // occupied prefix of these arrays is read, and is rewritten on each use.
+    inline static thread_local Need need[64];
     int count=0;
     const View& v;
     RadialLedger* pending;
@@ -2365,20 +3041,54 @@ struct Lanes88 {
        slim::eye<=0&&slitshut::wide<=0&&::radialQueue88::enabled()&&!::radialQueue88::mobileRoot()&&!v.at.kit.lib.f.part[v.at.root].wide.empty()){
         if(started)pending->begin(v);
     }
+    // Only the basis changes from one surface to the next. These factors
+    // are functions solely of the sample phase, index and bounce.
+    struct Basis {
+        struct Angle { double z,x,y; };
+        struct Step {Angle start[7],next[2];};
+        Step phase[17][6];
+        Basis(){
+            for(int i=0;i<17;i++){
+                double j1=i==16?.5:(i+.5)/16,j2=i==16?0:(i*7%16)/16.;
+                for(int q=0;q<6;q++){
+                    Step& s=phase[i][q];
+                    for(int n=q+1;n<=6;n++){
+                        const double e2=(q+j1)/n,l=std::sqrt(e2),a=2.399963*q+.4+6.2831853*j2;
+                        s.start[n]={std::sqrt(1-e2),l*std::cos(a),l*std::sin(a)};
+                    }
+                    for(int turn=0;turn<2;turn++){
+                        const double r1=std::fmod(.5+.7548776662*(q+1)+.31*turn+j1,1.),
+                            r2=6.2831853*std::fmod(.5+.5698402910*(q+1)+.47*turn+j2,1.),mag=std::sqrt(r1);
+                        s.next[turn]={std::sqrt(1-r1),mag*std::cos(r2),mag*std::sin(r2)};
+                    }
+                }
+            }
+        }
+        const Step* at(const View& v,int place)const{
+            static const int order[16]={0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};
+            return phase[v.turn?order[place]:16];
+        }
+    };
     // One angular direction at a time. A center's floating-point sums advance
     // in the original sample, bounce and light order, even after compaction.
     void advance(){
+        static const Basis basis;
         auto& batch=*pending;
         struct State {
             P side,over,from;
-            double j1,j2;
-        } state[64];
+            const Basis::Step* phase;
+        };
+        static thread_local State state[64];
         using Ray=::radialQueue88::walk88::Ray;
-        Ray row[64];
+        static thread_local Ray row[64];
         for(int i=0;i<count;++i){
             auto& e=need[i];auto& r=state[i];
-            auto& g=*e.entry;g=Gathered{};g.flat=e.flat;g.p=e.p;g.any=true;
-            turns(v,(e.x&3)|((e.y&3)<<2),r.j1,r.j2);
+            // A successful claim owns a freshly constructed page entry.
+            // Private 16-sample arrays are reused and must be cleared here.
+            auto& g=*e.entry;
+            if(e.reused)g=Gathered{};
+            g.flat=e.flat;g.p=e.p;g.any=true;
+            r.phase=basis.at(v,(e.x&3)|((e.y&3)<<2));
             r.side=(std::abs(e.flat.y)<.9?P{0,1,0}:P{1,0,0}).cross(e.flat).unit();
             r.over=e.flat.cross(r.side);
             r.from=e.p+e.flat*(.004+1e-9*(e.p-v.eye).size());
@@ -2388,8 +3098,8 @@ struct Lanes88 {
         for(int q=0;q<n;++q){
             for(int i=0;i<count;++i){
                 auto& r=state[i];auto& e=need[i];
-                const double e2=(q+r.j1)/n,l=std::sqrt(e2),c=std::sqrt(1-e2),a=2.399963*q+.4+6.2831853*r.j2;
-                auto& ray=row[i];ray.on=r.from;ray.to=e.flat*c+r.side*(l*std::cos(a))+r.over*(l*std::sin(a));
+                const auto& a=r.phase[q].start[n];
+                auto& ray=row[i];ray.on=r.from;ray.to=e.flat*a.z+r.side*a.x+r.over*a.y;
                 ray.source=i;ray.left={1.,1.,1.};
                 (ray.to.y<0?e.entry->down:e.entry->up)[1]+=1.;
             }
@@ -2408,7 +3118,7 @@ struct Lanes88 {
                     auto& w=row[slot].hit;bool wall=ray.wall;
                     if(!v.at.hollows.empty()){
                         Found h;h.t=w.t;
-                        if(v.at.hollows.rock(on,to,.001,h)){wall=true;w=h;}
+                        if(v.at.hollows.rock(on,to,.001,h)){wall=true;w.record(h);}
                     }
                     FormHit form;
                     const bool body=!v.forms->empty()&&meet(v,on,to,.001,wall?w.t:far,.4,form);
@@ -2448,18 +3158,19 @@ struct Lanes88 {
                             of.stored(&table->onWall,v.at.above(on+to*run));
                             size=std::max(wide,wall::Means::to);
                         }
-                        o=wall::surface(w.mat,w.local,w.ln.unit(),size,w.key,weather,of);
+                        // This bounce consumes only reflectance. The
+                        // geometric normal supplies every outgoing ray.
+                        o=wall::surface<true>(w.mat,w.local,w.ln.unit(),size,w.key,weather,of);
                     }
                     const P spot=on+to*run+m*.01,was=left;
                     left={left.x*o.colour.x,left.y*o.colour.y,left.z*o.colour.z};
                     batch.incident(spot,m,left,was,thin,thin?veil.thick:0.,thin?veil.r.through:P{});
                     if(turn==2)continue;
                     const P mu=(std::abs(m.y)<.9?P{0,1,0}:P{1,0,0}).cross(m).unit(),mv=m.cross(mu);
-                    const double r1=std::fmod(.5+.7548776662*(q+1)+.31*turn+r.j1,1.),
-                        r2=6.2831853*std::fmod(.5+.5698402910*(q+1)+.47*turn+r.j2,1.),mag=std::sqrt(r1);
+                    const auto& a=r.phase[q].next[turn];
                     auto& out=row[kept++];
                     out.source=i;out.on=spot;out.left=left;
-                    out.to=m*std::sqrt(1-r1)+mu*(mag*std::cos(r2))+mv*(mag*std::sin(r2));
+                    out.to=m*a.z+mu*a.x+mv*a.y;
                 }
                 active=kept;
             }
@@ -2478,6 +3189,18 @@ struct Lanes88 {
         advance();
         pending->publish();count=0;
     }
+    bool grouped()const{
+        return !aboard.boat&&v.at.hullAs.empty()&&slim::on()&&!slim::take&&
+               slim::eye<=0&&slitshut::wide<=0&&!v.probe;
+    }
+    void request(Kept& k,int x,int y){
+        auto& page=k.page(x,y);
+        const int group=(y%Kept::ch)/4*8+(x%Kept::cw)/4;
+        const unsigned bit=1u<<group;
+        if(page.requested.load(std::memory_order_relaxed)&bit)return;
+        if(!(page.requested.fetch_or(bit,std::memory_order_relaxed)&bit))square(k,x,y);
+    }
+    int lastX=-100,lastY=-100;
     void offer(P d){
         if(!started||aboard.boat)return;
         const double z=d.dot(v.ahead);
@@ -2485,12 +3208,87 @@ struct Lanes88 {
         Kept& k=*v.kept;
         const int x=int(std::floor(d.dot(v.right)/z*v.scale+v.w*.5)),y=int(std::floor(d.dot(v.over)/z*v.scale+v.h*.5));
         if(x<0||y<0||x>=k.w||y>=k.h)return;
-            for(int j=std::max(0,y-2);j<std::min(k.h,y+3)&&!aboard.boat;++j)
-            for(int i=std::max(0,x-2);i<std::min(k.w,x+3)&&!aboard.boat;++i){
-                claim(k,i,j);
+        // A claimed center never becomes vacant again. When two squares
+        // overlap in this row, only their difference can produce new work.
+        int first=std::max(0,x-2),end=std::min(k.w,x+3);
+        if(lastY==y){
+            if(x>=lastX)first=std::max(first,lastX+3);
+            else end=std::min(end,lastX-2);
+        }
+        if(first<end&&grouped()){
+            for(int j=std::max(0,y-2)&-4;j<std::min(k.h,y+3)&&!aboard.boat;j+=4)
+                for(int i=first&-4;i<end&&!aboard.boat;i+=4)request(k,i,j);
+        }else for(int j=std::max(0,y-2);j<std::min(k.h,y+3)&&!aboard.boat;++j)
+            for(int i=first;i<end&&!aboard.boat;++i)claim(k,i,j);
+        if(!aboard.boat){lastX=x;lastY=y;}
+    }
+    // Each lane uses its exact reconstructed center ray. Only tree
+    // projections are shared. An overlap, unusual footprint or tie can
+    // send an individual lane through the original scalar eye query.
+    __attribute__((noinline)) void square(Kept& k,int x,int y){
+        constexpr int width=4,height=16/width;
+        auto& page=k.page(x,y);
+        const int base=(y%Kept::ch)*Kept::cw+x%Kept::cw;
+        P way[16];Found first[16];double px[16]{};
+        unsigned taken=0,eligible=0;
+        const Forest& f=v.at.kit.lib.f;
+        const double far=longest();
+        for(int n=0;n<16;n++){
+            int i=x+n%width,j=y+n/width;
+            if(i>=k.w||j>=k.h)continue;
+            int at=base+(n/width)*Kept::cw+n%width;
+            auto& state=page.state[at];
+            unsigned char empty=state.load(std::memory_order_acquire);
+            if(empty||!state.compare_exchange_strong(empty,1,std::memory_order_acq_rel,std::memory_order_relaxed))continue;
+            way[n]=(v.ahead+v.right*((i+.5-v.w*.5)/v.scale)+v.over*((j+.5-v.h*.5)/v.scale)).unit();
+            px[n]=way[n].dot(v.ahead)/v.scale;
+            first[n].t=far;
+            taken|=1u<<n;
+            if(px[n]>0&&px[n]<1&&!f.distantEye(v.at.root,v.eye,px[n]))eligible|=1u<<n;
+        }
+        if(!taken)return;
+        if(__builtin_popcount(eligible)>=4){
+            ::eyeSpan90::Scan<true> pass{f,px,first,nullptr};
+            for(int n=0;n<16;n++)pass.maxZ[n]=float(far)*1.0000002f;
+            pass.visit(v.at.root,nullptr,nullptr,v.eye,way,1,0,eligible);
+            eligible&=~pass.retry;
+        }else eligible=0;
+        for(unsigned bits=taken;bits;bits&=bits-1){
+            int n=__builtin_ctz(bits),i=x+n%width,j=y+n/width;
+            int at=base+(n/width)*Kept::cw+n%width;
+            auto& state=page.state[at];auto& entry=page.value[at];
+            Found& h=first[n];bool found=h.hit;
+            if(!(eligible&(1u<<n))){
+                h=Found{};h.t=far;found=eyed(v,f,px[n],way[n],.02,h);
             }
+
+            P flat=h.n;double t=h.t;FormHit form;
+            if(!v.forms->empty()&&(Kept::once()?meetEyed(v,i,j,way[n],found?t:far,px[n],form):
+                meet(v,v.eye,way[n],.02,found?t:far,evenWidth()?px[n]:1./v.scale,form))){
+                found=true;flat=form.flat;t=form.t;
+                if(form.whole){flush();aboard.boat=static_cast<const Sailing*>(form.whole);aboard.at=form.wholeAt;}
+            }
+            if(!found){ state.store(2,std::memory_order_release);continue;}
+            if(flat.dot(way[n])>0)flat=flat*-1.;
+            const P p=v.eye+way[n]*t;
+
+            if(aboard.boat){
+                entry=gather(v,p,flat,(i&3)|(j&3)<<2);
+                state.store(2,std::memory_order_release);continue;
+            }
+            if(count==64)flush();
+            need[count++]={&entry,&state,p,flat,i,j,t};
+        }
     }
     void claim(Kept& k,int i,int j){
+        if(!aboard.boat&&slim::on()&&!slim::take&&slim::eye<=0&&slitshut::wide<=0&&!v.probe){
+            auto& tile=k.page(i,j);
+            if(tile.state[(j%Kept::ch)*Kept::cw+i%Kept::cw].load(std::memory_order_acquire))return;
+            constexpr int w=4,h=4;
+            int x=i&-w,y=j&-h;
+            for(int row=y;row<std::min(y+h,k.h)&&!aboard.boat;row+=16/w)square(k,x,row);
+            return;
+        }
                 auto& page=k.page(i,j);const int at=(j%Kept::ch)*Kept::cw+i%Kept::cw;
                 auto& entry=page.value[at];auto& state=page.state[at];
                 unsigned char empty=state.load(std::memory_order_acquire);
@@ -2510,34 +3308,243 @@ struct Lanes88 {
     void finish(){if(started){flush();pending->finish();}}
 };
 
-// Seventeen contiguous values from up[0] through back[1].z, then
-// the three toward channels after the validity flag. A vector spans
-// channels of one term, never consecutive terms of a floating sum.
+// Combine the 20 sky channels in parallel. Across terms, including
+// the four half-weight fringes, additions continue in row-major order.
 struct Fold88 {
-    static_assert(sizeof(P)==24&&offsetof(Gathered,any)==offsetof(Gathered,up)+17*8);
-    __m256d a,b,c,d,e;
+    static_assert(sizeof(P)==24&&offsetof(Gathered,toward)==offsetof(Gathered,up)+17*8);
+    __m512d a,b;
+    __m256d c;
     explicit Fold88(const Gathered& s){set(s);}
     inline void set(const Gathered& s){
         auto src=reinterpret_cast<const unsigned char*>(&s)+offsetof(Gathered,up);
-        std::memcpy(&a,src,32);std::memcpy(&b,src+32,32);std::memcpy(&c,src+64,32);std::memcpy(&d,src+96,32);
-        e=_mm256_setr_pd(s.back[1].z,s.toward.x,s.toward.y,s.toward.z);
+        std::memcpy(&a,src,64);std::memcpy(&b,src+64,64);std::memcpy(&c,src+128,32);
     }
     inline void save(Gathered& s){
         auto dst=reinterpret_cast<unsigned char*>(&s)+offsetof(Gathered,up);
-        std::memcpy(dst,&a,32);std::memcpy(dst+32,&b,32);std::memcpy(dst+64,&c,32);std::memcpy(dst+96,&d,32);
-        s.back[1].z=e[0];s.toward={e[1],e[2],e[3]};
+        std::memcpy(dst,&a,64);std::memcpy(dst+64,&b,64);std::memcpy(dst+128,&c,32);
+    }
+    inline void add(const Gathered& term,double w){
+        const auto scale=_mm512_set1_pd(w);
+        const Fold88 g(term);
+        a+=g.a*scale;b+=g.b*scale;c+=g.c*_mm256_set1_pd(w);
     }
     __attribute__((noinline)) static void reduce(Gathered& s,const Gathered* const* src,int n,double w){
-        const auto scale=_mm256_set1_pd(w);
         Fold88 acc(s);
-        for(int i=0;i<n;++i){
-            const Fold88 g(*src[i]);
-            acc.a=acc.a+g.a*scale;acc.b=acc.b+g.b*scale;acc.c=acc.c+g.c*scale;
-            acc.d=acc.d+g.d*scale;acc.e=acc.e+g.e*scale;
-        }
+        if(w==1.){
+            for(int i=0;i<n;++i){
+                Fold88 v(*src[i]);acc.a+=v.a;acc.b+=v.b;acc.c+=v.c;
+            }
+        }else for(int i=0;i<n;++i)acc.add(*src[i],w);
         acc.save(s);
     }
 };
+struct Request88 {P direction,at,normal;bool mirror;};
+
+// Adjacent primary hits normally overlap in most of their 25 or 169
+// neighbours. Read each candidate face once, share the acceptance inputs,
+// and request the union of missing centres before reducing any ring.
+#pragma clang attribute push(__attribute__((target("avx512f,avx512dq,avx512vl"))), apply_to=function)
+struct Neighbourhood {
+    static constexpr int side=32;
+    struct alignas(64) Row {
+        double x[side],y[side],z[side],a[side],b[side],c[side];
+        const Gathered* source[side];
+        unsigned requested,loaded,any;
+        bool read(Kept& k,int left,int top){
+            unsigned bits=requested&~loaded;
+            while(bits){
+                int first=__builtin_ctz(bits);
+                int col=left+first;
+                auto& page=k.page(col,top);
+                const int start=(top%Kept::ch)*Kept::cw+col%Kept::cw;
+                const int end=first+(Kept::cw-col%Kept::cw);
+                unsigned span=bits&(end>=32?~0u:(1u<<end)-1);
+                bits^=span;
+                for(;span;span&=span-1){
+                    int j=__builtin_ctz(span),i=start+j-first;
+                    if(page.state[i].load(std::memory_order_acquire)!=2)return false;
+                    auto& q=page.value[i];
+                    if(!q.any)continue;
+                    source[j]=&q;any|=1u<<j;
+                    x[j]=q.p.x;y[j]=q.p.y;z[j]=q.p.z;
+                    a[j]=q.flat.x;b[j]=q.flat.y;c[j]=q.flat.z;
+                }
+            }
+            loaded=requested;return true;
+        }
+        inline unsigned accepted(int first,unsigned wanted,P p,P n,double foot)const{
+            auto one=[](double t){return _mm512_set1_pd(t);};
+            unsigned mask=wanted&(any>>first),result=0;
+            const auto u=one(n.x),v=one(n.y),w=one(n.z);
+            for(int j=0;mask;j+=8,mask>>=8){
+                __mmask8 live=mask&255;
+                if(!live)continue;
+                auto get=[&](const double* q){return _mm512_maskz_loadu_pd(live,q+first+j);};
+                auto dot=(get(a)*u+get(b)*v)+get(c)*w;
+                live&=_mm512_cmp_pd_mask(dot,one(.92),_CMP_NLT_UQ);
+                if(!live)continue;
+                auto dx=get(x)-one(p.x),dy=get(y)-one(p.y),dz=get(z)-one(p.z);
+                auto gap=_mm512_abs_pd((dx*u+dy*v)+dz*w);
+                auto margin=one(.05*foot);
+                if(!_mm512_mask_cmp_pd_mask(live,gap,margin+one(.001),_CMP_GT_OQ)){
+                    result|=unsigned(live)<<j;continue;
+                }
+                auto distance=_mm512_sqrt_pd((dx*dx+dy*dy)+dz*dz);
+                auto limit=(one(.2)*distance+margin)+one(.001);
+                result|=unsigned(live&_mm512_cmp_pd_mask(gap,limit,_CMP_NGT_UQ))<<j;
+            }
+            return result;
+        }
+    };
+    struct Work { int x,y;double foot,all,own; };
+    Row rows[side];
+    Work item[most];
+    void near(int i,const Request88& q,Gathered& sum){
+        auto& m=item[i];
+        sum.p=q.at;sum.flat=q.normal;sum.any=true;
+        Fold88 acc(sum);
+        m.all=0;
+        for(int j=-2;j<=2;j++){
+            auto& row=rows[m.y+j];
+            unsigned mask=row.accepted(m.x-2,31u,q.at,q.normal,m.foot);
+            while(mask){
+                int k=__builtin_ctz(mask);mask&=mask-1;
+                double weight=(k==0||k==4?.5:1.)*(std::abs(j)==2?.5:1.);
+                m.all+=weight;
+                acc.add(*row.source[m.x-2+k],weight);
+            }
+        }
+        acc.save(sum);
+    }
+    void ring(int i,const Request88& q,Gathered& sum){
+        auto& m=item[i];
+        const double weight=std::min(1.,(.75-m.all/16.)/.375);
+        const Gathered* same[144];int n=0;
+        for(int j=-6;j<=6;j++){
+            auto& row=rows[m.y+j];
+            unsigned mask=row.accepted(m.x-6,std::abs(j)>2?8191u:0x1e0fu,q.at,q.normal,m.foot);
+            while(mask){
+                int k=__builtin_ctz(mask);mask&=mask-1;
+                m.all+=weight;
+                same[n++]=row.source[m.x-6+k];
+            }
+        }
+        if(n)Fold88::reduce(sum,same,n,weight);
+    }
+    static void normalize(Gathered& g,double all){
+        const double u=1/all;
+        g.seen*=u;g.around=g.around*u;g.aroundLand=g.aroundLand*u;g.toward=g.toward*u;
+        for(auto& q:g.back)q=q*u;
+    }
+    bool privateSamples(const View& v,unsigned mask,const Request88* requests,Gathered* sums){
+        static thread_local Gathered values[64];
+        static thread_local Lanes88::State states[64];
+        Lanes88 pack(v);
+        if(!pack.started)return false;
+        while(mask){
+            int indices[4],count=0;
+            do{
+                int i=__builtin_ctz(mask);mask&=mask-1;indices[count++]=i;
+                const auto& q=requests[i];
+                const double depth=(q.at-v.eye).size();
+                for(int j=0;j<16;j++){
+                    int k=pack.count++;
+                    pack.need[k]={values+k,states+k,q.at,q.normal,j&3,j>>2,depth,true};
+                }
+            }while(mask&&count<4);
+            pack.flush();
+            for(int n=0;n<count;n++){
+                int i=indices[n];auto& sum=sums[i];
+                double all=item[i].all;
+                double keep=std::clamp((all/16.-.125)/.125,0.,1.);
+                double old=all>0?keep/all:0,weight=(1-keep)/16;
+                Gathered mix;mix.p=sum.p;mix.flat=sum.flat;mix.any=true;
+                Fold88 acc(mix);
+                if(old>0)acc.add(sum,old);
+                for(int j=0;j<16;j++)acc.add(values[16*n+j],weight);
+                acc.save(mix);sum=mix;
+            }
+        }
+        pack.finish();return true;
+    }
+    __attribute__((noinline)) bool solve(const View& v,unsigned work,const Request88* requests,Gathered* sums){
+        if(__builtin_popcount(work)<4||!v.turn||evenFill()<=0||aboard.boat||!v.at.hullAs.empty())return false;
+        Kept& k=*v.kept;
+        int left=k.w,top=k.h,right=0,bottom=0;
+        for(unsigned bits=work;bits;bits&=bits-1){
+            auto i=__builtin_ctz(bits);
+            const auto& q=requests[i];auto& m=item[i];
+            const double z=q.direction.dot(v.ahead);
+            if(!(z>0))return false;
+            m.x=int(std::floor(q.direction.dot(v.right)/z*v.scale+v.w*.5));
+            m.y=int(std::floor(q.direction.dot(v.over)/z*v.scale+v.h*.5));
+            m.foot=(q.at-v.eye).size()/v.scale;
+            left=std::min(left,m.x-6);top=std::min(top,m.y-6);
+            right=std::max(right,m.x+7);bottom=std::max(bottom,m.y+7);
+        }
+        if(left<0||top<0||right>k.w||bottom>k.h||right-left>side||bottom-top>side)return false;
+        const int h=bottom-top;
+        for(int j=0;j<h;j++){rows[j].any=rows[j].loaded=rows[j].requested=0;}
+        for(unsigned bits=work;bits;bits&=bits-1){
+            auto& m=item[__builtin_ctz(bits)];
+            m.x-=left;m.y-=top;
+            for(int j=m.y-2;j<=m.y+2;j++)rows[j].requested|=31u<<(m.x-2);
+        }
+        for(int j=0;j<h;j++)if(!rows[j].read(k,left,top+j))return false;
+        unsigned edges=0;
+        for(unsigned bits=work;bits;bits&=bits-1){
+            int i=__builtin_ctz(bits);auto& m=item[i];
+            near(i,requests[i],sums[i]);
+            if(m.all>=12){normalize(sums[i],m.all);continue;}
+            edges|=1u<<i;
+            for(int j=m.y-6;j<=m.y+6;j++)rows[j].requested|=8191u<<(m.x-6);
+        }
+        if(!edges){
+            if(evenFill()>1)FillCount::it().all.fetch_add(__builtin_popcount(work),std::memory_order_relaxed);
+            return true;
+        }
+        Lanes88 missing(v);
+        if(!missing.started)return false;
+        if(missing.grouped()){
+            // A claim covers a full 4x4 square. Form the union while
+            // respecting absolute grid boundaries and window edges.
+            for(int j=0;j<h;){
+                int y=(top+j)&-4;
+                unsigned mask=0;
+                do{
+                    mask|=rows[j].requested&~rows[j].loaded;
+                    ++j;
+                }while(j<h&&top+j<y+4);
+                while(mask){
+                    int x=(left+__builtin_ctz(mask))&-4;
+                    missing.request(k,x,y);
+                    int next=x+4-left;
+                    mask=next>=32?0:mask&(~0u<<next);
+                }
+            }
+        }else for(int j=0;j<h;j++)
+            for(unsigned bits=rows[j].requested&~rows[j].loaded;bits;bits&=bits-1)
+                missing.claim(k,left+__builtin_ctz(bits),top+j);
+        missing.finish();
+        for(int j=0;j<h;j++)if(!rows[j].read(k,left,top+j))return false;
+        unsigned own=0;
+        for(unsigned bits=edges;bits;bits&=bits-1){
+            int i=__builtin_ctz(bits);auto& m=item[i];
+            ring(i,requests[i],sums[i]);
+            if(m.all<4)own|=1u<<i;
+            else normalize(sums[i],m.all);
+        }
+        if(own&&!privateSamples(v,own,requests,sums))return false;
+        if(evenFill()>1){
+            auto& report=FillCount::it();
+            report.all.fetch_add(__builtin_popcount(work),std::memory_order_relaxed);
+            report.few.fetch_add(__builtin_popcount(edges),std::memory_order_relaxed);
+            if(own)report.own.fetch_add(__builtin_popcount(own),std::memory_order_relaxed);
+        }
+        return true;
+    }
+};
+#pragma clang attribute pop
 static Gathered evened(const View& v,P d,P p,P flat,bool offered=false){
     const double z=d.dot(v.ahead);const int place=v.cellOf(d);if(!v.kept||z<=0)return gather(v,p,flat,place);
     Kept& k=*v.kept;const int x=int(std::floor(d.dot(v.right)/z*v.scale+v.w*.5)),y=int(std::floor(d.dot(v.over)/z*v.scale+v.h*.5));if(x<0||y<0||x>=k.w||y>=k.h)return gather(v,p,flat,place);if(skySets()==64)return evenedWide(v,x,y,p,flat);
@@ -2583,11 +3590,13 @@ static Gathered evened(const View& v,P d,P p,P flat,bool offered=false){
         return entry;
     };
     Gathered sum;sum.p=p;sum.flat=flat;sum.any=true;double all=0;const double foot=(p-v.eye).size()/v.scale;
+    Fold88 nearSum(sum);
     for(int j=-2;j<=2;++j)for(int i=-2;i<=2;++i){
         if(x+i<0||y+j<0||x+i>=k.w||y+j>=k.h)continue;const Gathered& g=made(x+i,y+j);if(!g.any||g.flat.dot(flat)<.92)continue;
         const P off=g.p-p;if(std::abs(off.dot(flat))>.2*off.size()+.05*foot+1e-3)continue;      // another surface, a step or an edge
-        const double w=(std::abs(i)==2?.5:1.)*(std::abs(j)==2?.5:1.);all+=w;for(int q=0;q<2;++q){sum.up[q]+=g.up[q]*w;sum.down[q]+=g.down[q]*w;}sum.seen+=g.seen*w;sum.around=sum.around+g.around*w;sum.aroundLand=sum.aroundLand+g.aroundLand*w;sum.toward=sum.toward+g.toward*w;for(int q=0;q<2;++q)sum.back[q]=sum.back[q]+g.back[q]*w;
+        const double w=(std::abs(i)==2?.5:1.)*(std::abs(j)==2?.5:1.);all+=w;nearSum.add(g,w);
     }
+    nearSum.save(sum);
     constexpr int reach=2;                        // the 5 x 5 neighbours above
     if(evenFill()>0&&v.turn){
         const double full=4.*reach*reach,near_=all/full;if(evenFill()>1)FillCount::it().all.fetch_add(1,std::memory_order_relaxed);
@@ -2645,7 +3654,7 @@ static Gathered evened(const View& v,P d,P p,P flat,bool offered=false){
                     Lanes88::State privateState[16]{};
                     const double depth=(p-v.eye).size();
                     for(int m=0;m<16;++m)
-                        repair88.need[repair88.count++]={replies+m,privateState+m,p,flat,m&3,m>>2,depth};
+                        repair88.need[repair88.count++]={replies+m,privateState+m,p,flat,m&3,m>>2,depth,true};
                     repair88.flush();
                     for(int m=0;m<16;++m)add(mix,replies[m],own);
                 }else for(int m=0;m<16;++m)add(mix,gather(v,p,flat,skySets()==64?((m&3)*2+(m>>2&1))|((m>>2)*2+(m&1))<<3:m),own);
@@ -2803,7 +3812,7 @@ struct VisualRun90 {
         }
         if(!valid)return;
         const P unit=slitshut::unit;const double wide=slitshut::wide;
-        ::eyeSpan90::Scan pass{f,b.width,b.first,b.pieces};
+        ::eyeSpan90::Scan<false> pass{f,b.width,b.first,b.pieces};
         for(int i=0;i<N;i++)pass.maxZ[i]=float(b.far[i])*1.0000002f;
         pass.visit(v.at.root,nullptr,nullptr,v.eye,b.beams,1,0,valid);
         valid&=~pass.retry;
@@ -2830,7 +3839,6 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
     unsigned thin8=0;P thinO[most],thinF[most],thinS[most],thinU[most],thinC[most];
     unsigned all=0;const Forest& f=v.at.kit.lib.f;Rays bare;if(v.test&2){bare=r_;for(int i=0;i<lanes;++i)if(bare.far[i]>.05f)bare.far[i]=1e6f;}const Rays& r=v.test&2?bare:r_;      // test 2: as if the engine's land were not there
     const peri::civ::SkyStore* store=v.kept?v.kept->store.get():nullptr;unsigned later=0;alignas(64) float at[3][most]{},up[3][most]{},away_[most]{};
-    struct Request88{P direction,at,normal;bool mirror;};
     Request88 requests88[most];
     unsigned pending88=0;
     Lanes88 packet88(v,!store&&lanes>0&&lanes<=16&&v.at.root>=0&&v.at.hullAs.empty());
@@ -2899,15 +3907,15 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
             const Stored* means=stored();const double fine=std::max(t*r.pixel[i],px/6);const bool close=!means||wall::Means::details(fine);
             static const bool lean=number("PERI_CIV_CAUSELEAN",0)!=0;const bool unread=lean&&((h.mat==Slab&&h.what&&v.at.ground(h.what))||[&]{const Piece q=pieceOf(h);return q.isWood||q.isMetal;}());
             if(!unread){
-            if(close){cause=wall::causes(v.eye+d*t,flat,{0,1,0},px,[&](P o,P way,double far){Found w;w.t=far;return (boat?ours(o,way,1e-3,w):v.at.trace(o,way,1e-3,w))?w.t:far;});
-                if(wall::Means::aged()&&cause.ground<2.9){Found w;w.t=3;const double low=v.at.trace(v.eye+d*t+flat*.42,{0,-1,0},1e-3,w)?w.t:1e9;if(low>cause.ground+.06)cause.ground=low;}}
+            if(close){cause=wall::causes(v.eye+d*t,flat,{0,1,0},px,[&](P o,P way,double far){Found w;w.t=far;return (boat?ours(o,way,1e-3,w):v.at.segment<false>(o,way,w))?w.t:far;});
+                if(wall::Means::aged()&&cause.ground<2.9){Found w;w.t=3;const double low=v.at.segment<false>(v.eye+d*t+flat*.42,{0,-1,0},w)?w.t:1e9;if(low>cause.ground+.06)cause.ground=low;}}
             double atFoot=1e9;if(!v.at.shores.empty()&&(wall::kind(h.mat)==wall::Render||h.mat==Sand||h.mat==Ashlar)&&std::abs(flat.y)<.3){
                 const P at=v.eye+d*t;
                 if(double foot=0,corner=1e9;v.at.byWater(at,flat,foot,corner)){
                     cause.quay=1;cause.corner=std::min(cause.corner,corner);cause.ground=std::min(cause.ground,std::max(0.,at.y-foot));atFoot=at.y-foot;      // land is not known to the rays: the line itself says where the foot is
                     // the side of a door or window: where the wall is missing a hand's breadth beside this point
                     if(close&&cause.ground<1.95&&px<.08)for(int e:{-1,1}){
-                        const P along=P{flat.z,0,-flat.x}*double(e);const auto wallAt=[&](double m){Found w;w.t=.17;return v.at.trace(at+along*m+flat*.05,flat*-1.,1e-3,w);};
+                        const P along=P{flat.z,0,-flat.x}*double(e);const auto wallAt=[&](double m){Found w;w.t=.17;return v.at.segment<false>(at+along*m+flat*.05,flat*-1.,w);};
                         double a=0,b=1e9;for(double m:{.06,.14,.24}){if(!wallAt(m)){b=m;break;}a=m;}
                         if(b<1e8){for(int k=0;k<4;++k){const double m=(a+b)/2;(wallAt(m)?a:b)=m;}cause.gap=std::min(cause.gap,(a+b)/2);}}
                 }
@@ -3052,8 +4060,10 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
                 requests88[i]={d,p,flat,s.rough<.3};
                 pending88|=1u<<i;
             }else if(v.open){
-                if(packet88.started)packet88.flush();
-                sky_=own&&bodySmooth()?evenedBody(v,d,p,flat):evened(v,d,p,flat);static const bool both_=[]{const char* q=std::getenv("PERI_CIV_THINSKY");return !(q&&*q=='0');}();if(both_&&skyShare_>0){const Gathered o_=evened(v,d,skyAt_,skySide_);const double a_=1-skyShare_,b_=skyShare_;for(int q=0;q<2;++q){sky_.up[q]=sky_.up[q]*a_+o_.up[q]*b_;sky_.down[q]=sky_.down[q]*a_+o_.down[q]*b_;sky_.back[q]=sky_.back[q]*a_+o_.back[q]*b_;}sky_.seen=sky_.seen*a_+o_.seen*b_;sky_.around=sky_.around*a_+o_.around*b_;sky_.aroundLand=sky_.aroundLand*a_+o_.aroundLand*b_;sky_.toward=sky_.toward*a_+o_.toward*b_;}}
+                if(packet88.started)packet88.finish();
+                sky_=own&&bodySmooth()?evenedBody(v,d,p,flat):evened(v,d,p,flat);static const bool both_=[]{const char* q=std::getenv("PERI_CIV_THINSKY");return !(q&&*q=='0');}();if(both_&&skyShare_>0){const Gathered o_=evened(v,d,skyAt_,skySide_);const double a_=1-skyShare_,b_=skyShare_;for(int q=0;q<2;++q){sky_.up[q]=sky_.up[q]*a_+o_.up[q]*b_;sky_.down[q]=sky_.down[q]*a_+o_.down[q]*b_;sky_.back[q]=sky_.back[q]*a_+o_.back[q]*b_;}sky_.seen=sky_.seen*a_+o_.seen*b_;sky_.around=sky_.around*a_+o_.around*b_;sky_.aroundLand=sky_.aroundLand*a_+o_.aroundLand*b_;sky_.toward=sky_.toward*a_+o_.toward*b_;}
+                if(packet88.started)packet88.pending->begin(v);
+            }
             if(openSky<1){sky_.seen*=openSky;for(int q=0;q<2;++q){sky_.up[q]*=q?1:openSky;sky_.down[q]*=q?1:openSky;sky_.back[q]=sky_.back[q]*openSky;}sky_.around=sky_.around*openSky;sky_.aroundLand=sky_.aroundLand*openSky;}
             out.mirror[i]=float(sky_.seen);
             // Smooth things show the real street, not only the sky. Duller ones keep the mean over the half space.
@@ -3093,10 +4103,13 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
     }
     if(packet88.started){
         packet88.finish();
+        Gathered answers[most];
+        static thread_local Neighbourhood group;
+        bool complete=group.solve(v,pending88,requests88,answers);
         for(unsigned bits=pending88;bits;bits&=bits-1){
             const int i=__builtin_ctz(bits);
             const auto& q=requests88[i];
-            const Gathered sky_=evened(v,q.direction,q.at,q.normal,true);
+            const Gathered sky_=complete?answers[i]:evened(v,q.direction,q.at,q.normal,true);
             if(!q.mirror)out.mirror[i]=float(sky_.seen);
             const auto put=[&](float (&to)[3][most],P q){to[0][i]=float(q.x);to[1][i]=float(q.y);to[2][i]=float(q.z);};
             out.sky[i]=float(sky_.seen);
@@ -3126,6 +4139,7 @@ int veils(const View& v,const Rays& r,int lanes,Veil out[veilsMost]){
     int used=0;if(v.forms->empty()&&!civ::slim::on())return 0;
     for(int i=0;i<lanes;++i){
         if(!(r.far[i]>.05f))continue;const P d=v.at.inside({r.d[0][i],r.d[1][i],r.d[2][i]});FormVeil all[veilsMost];int n=0;const double far=std::min(double(r.far[i]),longest());
+        if(!(v.kept&&v.kept->moving->clear(v.forms,v.eye,d,far,r.pixel[i])))
         v.forms->walk<true>(v.eye,d,.02,far,[&](const Posed& q){
             const P a=q.into(v.eye-q.at),b=q.into(d);FormVeil one[veilsMost];if(!q.near(a,b,.02,far))return false;
             const int m=q.form->veils(a,b,.02,far,r.pixel[i],one,veilsMost);

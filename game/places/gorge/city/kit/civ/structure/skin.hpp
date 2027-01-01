@@ -1,4 +1,7 @@
 #pragma once
+#ifdef __AVX512VL__
+#include <immintrin.h>
+#endif
 #include "../structure/nature-on.hpp"
 // What a built surface is made of: surface properties only. No light, no sky, no ambient term, no haze in this file.
 // The light comes from ONE call elsewhere (later peri::geo::groundLight), the same as for the rock beside it.
@@ -20,10 +23,83 @@ struct Weather {double age=.4,wet=.3,use=.3,dust=.3;P stone=reflect::stone;};   
 namespace skin {
 inline double rnd(int a,int b,unsigned c=0){unsigned h=unsigned(a)*0x9e3779b1u^unsigned(b)*0x85ebca6bu^c*0xc2b2ae35u;h^=h>>15;h*=0x2c1b3c6du;h^=h>>12;h*=0x297a2d39u;h^=h>>15;return h/4294967296.;}
 inline double soft(double x){x=std::clamp(x,0.,1.);return x*x*(3-2*x);}
+#ifdef __AVX512VL__
+// Evaluate the four original lattice samples at once. The interpolation
+// fractions use the converted integer cells, including their saturation
+// behavior for very large unsigned material identifiers.
+inline double noise(double x,double y,unsigned k){
+    const auto xy=_mm_setr_pd(x,y);
+    const auto ab=_mm_cvttpd_epi32(_mm_floor_pd(xy));
+    const auto base=_mm_mullo_epi32(ab,_mm_setr_epi32(0x9e3779b1u,0x85ebca6bu,0,0));
+    const auto a=_mm_add_epi32(_mm_shuffle_epi32(base,0),_mm_setr_epi32(0,0x9e3779b1u,0,0x9e3779b1u));
+    const auto b=_mm_add_epi32(_mm_shuffle_epi32(base,85),_mm_setr_epi32(0,0,0x85ebca6bu,0x85ebca6bu));
+    auto h=_mm_xor_si128(_mm_xor_si128(a,b),_mm_set1_epi32(k*0xc2b2ae35u));
+    h=_mm_mullo_epi32(_mm_xor_si128(h,_mm_srli_epi32(h,15)),_mm_set1_epi32(0x2c1b3c6d));
+    h=_mm_mullo_epi32(_mm_xor_si128(h,_mm_srli_epi32(h,12)),_mm_set1_epi32(0x297a2d39));
+    h=_mm_xor_si128(h,_mm_srli_epi32(h,15));
+    const auto r=_mm256_cvtepu32_pd(h)*_mm256_set1_pd(0x1p-32);
+    const auto delta=xy-_mm_cvtepi32_pd(ab);
+    const auto p=_mm_min_pd(_mm_max_pd(delta,_mm_setzero_pd()),_mm_set1_pd(1.));
+    const auto w=p*p*(_mm_set1_pd(3)-_mm_set1_pd(2)*p);
+    const double u=w[0],v=w[1];
+    const auto z=r*_mm256_setr_pd(1-u,u,1-u,u);
+    return (z[0]+z[1])*(1-v)+(z[2]+z[3])*v;
+}
+#else
 inline double noise(double x,double y,unsigned k){const int i=int(std::floor(x)),j=int(std::floor(y));const double u=soft(x-i),v=soft(y-j);return (rnd(i,j,k)*(1-u)+rnd(i+1,j,k)*u)*(1-v)+(rnd(i,j+1,k)*(1-u)+rnd(i+1,j+1,k)*u)*v;}
+#endif
 inline double keep(double size,double px){return soft(1.5-2*px/size);}            // 1: pattern of this size visible, 0: only its mean
 // Centred noise in octaves from `size` metres down; each octave leaves on its own when too fine.
+#ifdef __AVX512VL__
+// Evaluate four independent lattice cells together. The eight
+// interpolations and the octave sum follow their original order.
+inline __m256d octaveCells(__m256d x,__m256d y,__m128i key){
+    const auto i=_mm256_cvttpd_epi32(_mm256_floor_pd(x));
+    const auto j=_mm256_cvttpd_epi32(_mm256_floor_pd(y));
+    auto repeat=[](__m128i a){return _mm512_broadcast_i32x4(a);};
+    auto a0=_mm_mullo_epi32(i,_mm_set1_epi32(0x9e3779b1u));
+    auto b0=_mm_mullo_epi32(j,_mm_set1_epi32(0x85ebca6bu));
+    auto c0=_mm_mullo_epi32(key,_mm_set1_epi32(0xc2b2ae35u));
+    auto a=_mm512_mask_add_epi32(repeat(a0),0xf0f0,repeat(a0),_mm512_set1_epi32(0x9e3779b1u));
+    auto b=_mm512_mask_add_epi32(repeat(b0),0xff00,repeat(b0),_mm512_set1_epi32(0x85ebca6bu));
+    auto h=_mm512_xor_si512(_mm512_xor_si512(a,b),repeat(c0));
+    h=_mm512_mullo_epi32(_mm512_xor_si512(h,_mm512_srli_epi32(h,15)),_mm512_set1_epi32(0x2c1b3c6d));
+    h=_mm512_mullo_epi32(_mm512_xor_si512(h,_mm512_srli_epi32(h,12)),_mm512_set1_epi32(0x297a2d39));
+    h=_mm512_xor_si512(h,_mm512_srli_epi32(h,15));
+    auto fill=[](double t){return _mm256_set1_pd(t);};
+    auto ramp=[&](__m256d t){
+        t=_mm256_min_pd(_mm256_max_pd(t,fill(0)),fill(1));
+        return t*t*(fill(3)-fill(2)*t);
+    };
+    auto u=ramp(x-_mm256_cvtepi32_pd(i)),v=ramp(y-_mm256_cvtepi32_pd(j));
+    auto real=[&](__m128i k){return _mm256_cvtepu32_pd(k)*fill(0x1p-32);};
+    auto front=real(_mm512_castsi512_si128(h))*(fill(1)-u)+real(_mm512_extracti32x4_epi32(h,1))*u;
+    auto back=real(_mm512_extracti32x4_epi32(h,2))*(fill(1)-u)+real(_mm512_extracti32x4_epi32(h,3))*u;
+    return front*(fill(1)-v)+back*v;
+}
+inline double grain(double a,double b,double size,int n,double px,unsigned k){
+    double s=0,w=.5;
+    int i=0;
+    for(;i+2<n&&px<.15*size;i+=4){
+        double s2=size*.47,s3=s2*.47,s4=s3*.47;
+        auto scales=_mm256_setr_pd(size,s2,s3,s4);
+        auto u=octaveCells(_mm256_set1_pd(a)/scales,_mm256_set1_pd(b)/scales,_mm_setr_epi32(k+i,k+i+1,k+i+2,k+i+3));
+        for(int j=0;j<4&&i+j<n;j++){
+            const double f=keep(size,px);
+            if(f<=0)return s;
+            s+=w*f*(u[j]-.5);size*=.47;w*=.62;
+        }
+    }
+    for(;i<n;++i){
+        const double f=keep(size,px);
+        if(f<=0)break;
+        s+=w*f*(noise(a/size,b/size,k+i)-.5);size*=.47;w*=.62;
+    }
+    return s;
+}
+#else
 inline double grain(double a,double b,double size,int n,double px,unsigned k){double s=0,w=.5;for(int i=0;i<n;++i){const double f=keep(size,px);if(f<=0)break;s+=w*f*(noise(a/size,b/size,k+i)-.5);size*=.47;w*=.62;}return s;}
+#endif
 inline P mix(P a,P b,double t){return a+(b-a)*t;}
 // Pattern of joints: distance to the nearest joint, and which stone. bond: shift of every other row.
 struct Tile {double edge;int i,j;double u,v;};

@@ -158,7 +158,7 @@
 "city/render/civ-cutgrid.hpp": "scene/render/civ-cutgrid.hpp",
 "city/render/civ-dusk.hpp": "places/gorge/city/render/civ-dusk.hpp",
 "city/render/civ-fair.hpp": "places/skylight-city/tree/render/civ-fair.hpp",
-"city/render/civ-farlazy.hpp": "places/gorge/city/render/civ-farlazy.hpp",
+"city/render/civ-far-shared.hpp": "places/gorge/city/render/civ-far-shared.hpp",
 "city/render/civ-form.hpp": "places/gorge/city/render/civ-form.hpp",
 "city/render/civ-forms.hpp": "places/gorge/city/render/civ-forms.hpp",
 "city/render/civ-glass.hpp": "scene/render/civ-glass.hpp",
