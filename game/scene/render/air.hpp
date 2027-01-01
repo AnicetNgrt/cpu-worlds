@@ -409,7 +409,7 @@ static inline void cloudArea(Sheet& sheet,const Camera& c,const airbank::Spot& s
     for(int f=0;f<Sheet::fields;f++)out[f]=mix(low[f],high[f],w);
 }
 // All cloud between the eye and a depth, for 16 pixels. alone: how much of it comes from the pixel's own ray in any case.
-pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,const Camera& c,const airbank::Spot& spot,V d,F s,F alone)const{
+pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,const Camera& c,const airbank::Spot& spot,V d,F s,F alone,F begin)const{
     F row,share,q[5]={F(0),F(0),F(0),F(1),F(0)},rest,from=0,past=0;const F* behind_=nullptr;
     // Above the top of the cloud shell, move the knots of each shared ray
     // from logarithmic distance to height. Every ray is still traced once.
@@ -427,7 +427,10 @@ pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,co
         constexpr float top=pelagic::Medium::shell[pelagic::Medium::cells],bottom=pelagic::Medium::shell[0];
         const pelagic::Radial shell(R,altitude,-dot(p,d));const V foot=p+d*shell.pivot;const F impact=dot(foot,foot);
         const F high=shell.root(top,impact),deep=shell.root(bottom,impact);
-        const F a=hi(reach.read(row),altitude>top?shell.enter(top,high):F(0));
+        // Interpolate over the part outside a hull. A receiver one
+        // centimetre beyond its wall has only a centimetre of cloud
+        // in front of it, even when the previous row is far inside.
+        const F a=hi(begin,hi(reach.read(row),altitude>top?shell.enter(top,high):F(0)));
         const F b=lo(lo(reach.read(row+1.f),shell.exit(top,high)),sel((impact<sq(R+bottom))&(shell.pivot>0.f),shell.enter(bottom,deep),F(1.e3f)));
         share=sel(b>a+1.e-7f,sat((s-a)/hi(1.e-7f,b-a)),sel(s>a,F(1),F(0)));from=a;past=hi(s-a,0.f);behind_=&past;
     }
@@ -502,10 +505,12 @@ void Weather::fromBank(airbank::Bank& bank,const Camera& c,V d,F depth,F t,F in,
     pelagic::Flux cloud{V(0),F(1),F(0)};
     const pelagic::Medium air{R,tau,seconds,p,light,&eclipse,nimbus::Stack(seconds),pressure,altitude};
     if(any(finish>start)){
-        cloud=cloudAt(bank,air,c,spot,d,sel(finish>start,finish,F(0)),alone);
+        const bool clipped=any(cut>0.f);
+        const F begin=clipped&&nearsky::there()?mask(start,cut>0.f):F(0);
+        cloud=cloudAt(bank,air,c,spot,d,sel(finish>start,finish,F(0)),alone,begin);
         // The simulated volume already starts at the hall exit. A
         // quotient of two opaque prefixes cannot recover the outside.
-        if(any(cut>0.f)&&!nearsky::there()){
+        if(clipped&&!nearsky::there()){
             const auto before=cloudAt(bank,air,c,spot,d,sel(cut>0.f,start,F(0)),alone);
             const F rest=1.f/hi(1.e-4f,before.clear);
             auto off=[&](F a,F b){return sel(cut>0.f,hi(0.f,a-b)*rest,a);};
