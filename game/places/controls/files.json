@@ -6,8 +6,8 @@
 "places.cpp": "places/controls/places.cpp",
 "render/civ-city-v10.hpp": "scene/render/civ-city-v10.hpp",
 "render/civ-city-v9.hpp": "scene/render/civ-city-v9.hpp",
-"render/civ-city.hpp": "places/controls/render/civ-city.hpp",
-"render/civ-dusk.hpp": "places/controls/render/civ-dusk.hpp",
+"render/civ-city.hpp": "scene/render/civ-city.hpp",
+"render/civ-dusk.hpp": "scene/render/civ-dusk.hpp",
 "render/civ-places.hpp": "scene/render/civ-places.hpp",
 "render/civ-settings.hpp": "scene/render/civ-settings.hpp",
 "render/screen-size.hpp": "scene/render/screen-size.hpp"
