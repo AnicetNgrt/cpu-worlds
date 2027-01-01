@@ -665,7 +665,10 @@ static inline F projected(const Sky& s,I kind,F x,F y,F z,F rank,F fit,Mask who)
 // after scaling. A trace of cloud in one level must not erase the dry
 // margin in the other one before applying the weather correction.
 static inline F mixColumn(F a,F b,F fraction){
-    const F depth=mix(sq(hi(a,0.f)),sq(hi(b,0.f)),fraction);
+    // An interpolant written as a + (b-a)*t cancels the last
+    // sliver of extinction when only the fine level is wet and
+    // t approaches one. Form its two nonnegative moments directly.
+    const F depth=(1.f-fraction)*sq(hi(a,0.f))+fraction*sq(hi(b,0.f));
     const F margin=mix(lo(a,0.f),lo(b,0.f),fraction);
     return sqrtF(hi(depth,0.f))+margin;
 }
