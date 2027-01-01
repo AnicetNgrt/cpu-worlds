@@ -14,6 +14,7 @@
 #include "farmean.hpp"
 #include "moon-soil.hpp"
 #include "moon-field.hpp"
+#include <immintrin.h>
 #include <array>
 #include <functional>
 #include <set>
@@ -431,8 +432,112 @@ static int wallUse(double lux){return lux<40?Amber:lux<100?Warm:lux<200?Neutral:
             for(int i=c.a;i<c.a-c.b;++i){const RopeAxis& l=ropeAxis[size_t(i)];const P m=d.cross(l.v);const double k=(o-l.c).dot(m),mm=m.dot(m);if(mm>1e-6&&k*k>l.r*l.r*mm)continue;fn(q.solid[size_t(q.order[size_t(i)])]);}}
     }
     template<class Fn> void near(P o,P d,double from,double far,double pixel,Fn fn)const{thin(g,ropes,o,d,from,far,pixel,.6,fn);}
-    template<class Fn> static void thin(const Forest& g,int which,P o,P d,double from,double far,double pixel,double more_,Fn fn){const auto& q=g.part[size_t(which)];thinBy(q,o,d,from,far,pixel,more_,[&](int i){fn(q.solid[size_t(q.order[size_t(i)])]);});}
-    template<class At> static void thinBy(const civ::Part& q,P o,P d,double from,double far,double pixel,double more_,At at_){
+    template<class Fn> void thin(const Forest& g,int which,P o,P d,double from,double far,double pixel,double more_,Fn fn)const{const auto& q=g.part[size_t(which)];thinBy(q,o,d,from,far,pixel,more_,[&](int i){fn(q.solid[size_t(q.order[size_t(i)])]);});}
+    // The thin shapes in front of the camera use two binary trees. In a
+    // small angular cell most ancestor decisions are identical. Compile the
+    // fixed decisions away and retain the original arithmetic on every
+    // uncertain node. Branch order matters when translucent layers merge.
+    uint64_t generation=[]{static std::atomic<uint64_t> next{0};return ++next;}();
+    struct ThinPlan {
+        struct Item {
+            P low,high;
+            double radius;
+            int first,count,exit;
+        };
+        std::vector<Item> items;
+        const void* tree=nullptr;
+        uint64_t serial=0;
+        P eye;
+        int cell[3];
+        double from,endMin,endMax,scale,pxMin,pxMax,lower[3],upper[3];
+        static constexpr double density=64.;
+        static constexpr int limit=256;
+        bool usable=false;
+        bool possible(const Item& q,bool tight)const{
+            const double w=scale*(tight?pxMin:pxMax)*q.radius;
+            double a=from,b=tight?endMin:endMax;
+            const auto trim=[&](int i,double lo,double hi,double o){
+                double k=lower[i],l=upper[i],x=lo-w-o,y=hi+w-o;
+                if(k<0)std::swap(x,y);
+                double xa=x*k,xb=x*l,ya=y*k,yb=y*l;
+                a=std::max(a,tight?std::max(xa,xb):std::min(xa,xb));
+                b=std::min(b,tight?std::min(ya,yb):std::max(ya,yb));
+                return a<=b;
+            };
+            return trim(0,q.low.x,q.high.x,eye.x)&&trim(1,q.low.y,q.high.y,eye.y)&&trim(2,q.low.z,q.high.z,eye.z);
+        }
+        bool append(const civ::Part& q,int pos){
+            if(items.size()>=limit)return false;
+            const auto& c=q.node[size_t(pos)];
+            const P m{(c.lo[0]+c.hi[0])*.5,(c.lo[1]+c.hi[1])*.5,(c.lo[2]+c.hi[2])*.5};
+            const P e{c.hi[0]-m.x,c.hi[1]-m.y,c.hi[2]-m.z};
+            Item test{m-e,m+e,(m-eye).size()+e.size(),c.a,-c.b,0};
+            if(!possible(test,false))return true;
+            bool sure=possible(test,true);
+            if(c.b<0){
+                if(!sure)test.exit=int(items.size())+1;
+                items.push_back(test);return true;
+            }
+            size_t index=items.size();
+            if(!sure)items.push_back(test);
+            if(!append(q,c.b)||!append(q,c.a))return false;
+            if(!sure){
+                if(items.size()==index+1)items.pop_back();
+                else items[index].exit=int(items.size());
+            }
+            return true;
+        }
+        __attribute__((noinline)) void build(const civ::Part& q,uint64_t id,P origin,const int* key,double near_,double far_,double pixel,double factor){
+            serial=id;tree=q.node.data();eye=origin;from=near_;
+            endMin=far_*.5;endMax=far_*1.5;
+            pxMin=pixel*.875;pxMax=pixel*1.125;scale=factor;
+            for(int i=0;i<3;i++){
+                cell[i]=key[i];
+                double a=key[i]/density,b=(key[i]+1)/density;
+                if(a==0)a=1.e-14;
+                if(b==0)b=-1.e-14;
+                lower[i]=1/a;upper[i]=1/b;
+            }
+            items.clear();usable=append(q,0);
+        }
+        static const ThinPlan* find(const civ::Part& q,uint64_t id,P origin,P d,double near_,double far_,double pixel,double factor){
+            if(!(near_>.01&&far_>=near_&&far_<1.e40&&pixel>0&&pixel<=.01&&d.dot(d)<2&&origin.dot(origin)<1.e16))return nullptr;
+            const auto key=[](double e){return int(std::floor((std::abs(e)<1.e-14?1.e-14:e)*density));};
+            int cell[3]={key(d.x),key(d.y),key(d.z)};
+            uint32_t hash=uint32_t(cell[0])*3913u+uint32_t(cell[1])*271u+uint32_t(cell[2])*749u;
+            static thread_local ThinPlan map[2][64];
+            auto& m=map[factor>.9][hash&63];
+            if(!(m.tree==q.node.data()&&m.serial==id&&m.eye.x==origin.x&&m.eye.y==origin.y&&m.eye.z==origin.z&&m.from==near_&&m.scale==factor&&
+                 m.cell[0]==cell[0]&&m.cell[1]==cell[1]&&m.cell[2]==cell[2]&&pixel>=m.pxMin&&pixel<=m.pxMax&&far_>=m.endMin&&far_<=m.endMax))
+                m.build(q,id,origin,cell,near_,far_,pixel,factor);
+            return m.usable?&m:nullptr;
+        }
+        template<class At> inline void run(P d,double far,double pixel,At emit)const{
+            const auto inv=[](double e){return 1/(std::abs(e)<1.e-14?1.e-14:e);};
+            const double ix=inv(d.x),iy=inv(d.y),iz=inv(d.z);
+            for(size_t n=0;n<items.size();){
+                const auto& v=items[n++];
+                if(v.exit){
+                    double w=scale*pixel*v.radius;
+                    double ax=(v.low.x-w-eye.x)*ix,bx=(v.high.x+w-eye.x)*ix,
+                        ay=(v.low.y-w-eye.y)*iy,by=(v.high.y+w-eye.y)*iy,
+                        az=(v.low.z-w-eye.z)*iz,bz=(v.high.z+w-eye.z)*iz;
+                    if(std::max({std::min(ax,bx),std::min(ay,by),std::min(az,bz),from})>
+                       std::min({std::max(ax,bx),std::max(ay,by),std::max(az,bz),far})){n=v.exit;continue;}
+                }
+                for(int j=0;j<v.count;j++)emit(v.first+j);
+            }
+        }
+    };
+    template<class At> void thinBy(const civ::Part& q,P o,P d,double from,double far,double pixel,double more_,At at_)const{
+        if(q.node.empty())return;
+        if(const auto* local=ThinPlan::find(q,generation,o,d,from,far,pixel,more_)){
+            local->run(d,far,pixel,at_);
+            return;
+        }
+        originalThin(q,o,d,from,far,pixel,more_,at_);
+    }
+    template<class At> static void originalThin(const civ::Part& q,P o,P d,double from,double far,double pixel,double more_,At at_){
         if(q.node.empty())return;const auto inv=[](double e){return 1/(std::abs(e)<1e-14?1e-14:e);};const double ix=inv(d.x),iy=inv(d.y),iz=inv(d.z);int st[64],n=0;st[n++]=0;
         while(n){const auto& c=q.node[size_t(st[--n])];const P m{(c.lo[0]+c.hi[0])*.5,(c.lo[1]+c.hi[1])*.5,(c.lo[2]+c.hi[2])*.5},e{c.hi[0]-m.x,c.hi[1]-m.y,c.hi[2]-m.z};const double w=more_*pixel*((m-o).size()+e.size());
             const double ax=(m.x-e.x-w-o.x)*ix,bx=(m.x+e.x+w-o.x)*ix,ay=(m.y-e.y-w-o.y)*iy,by=(m.y+e.y+w-o.y)*iy,az=(m.z-e.z-w-o.z)*iz,bz=(m.z+e.z+w-o.z)*iz;
@@ -465,17 +570,54 @@ static int wallUse(double lux){return lux<40?Amber:lux<100?Warm:lux<200?Neutral:
     // The upright box of every island's ground in the city's axes, a metre wider on all sides, eight to a pack.
     struct LandBoxes {struct Pack {lampray::V8 x0,x1,y0,y1,z0,z1;};std::vector<Pack> pack;};mutable LandBoxes landBoxes;mutable std::once_flag landBoxesMade;
     static bool landBoxOn(){static const bool q=[]{const char* e=std::getenv("PERI_MOON_LANDBOX");return e&&*e=='1';}();return q;}
-    struct Lands {unsigned long long bit[4]={~0ull,~0ull,~0ull,~0ull};bool can(size_t i)const{return i>=256||(bit[i>>6]>>(i&63)&1);}};
+    // Same island boxes and closed slab intervals as lands(). Only the
+    // packing and enumeration change. Process set bits in increasing order
+    // so equal hits still belong to the same island.
+    struct Lands {
+        unsigned long long bit[4]={~0ull,~0ull,~0ull,~0ull};
+        bool can(size_t i)const{return i>=256||(bit[i>>6]>>(i&63)&1);}
+        size_t next(size_t i,size_t n)const{
+            while(i<n&&i<256){
+                const auto block=i>>6;
+                const auto m=bit[block]&(~0ull<<(i&63));
+                if(m)return (block<<6)+__builtin_ctzll(m);
+                i=(block+1)<<6;
+            }
+            return i;
+        }
+    };
+    __attribute__((target("avx512f"))) Lands queryLand(P o,P d,double from,double far)const{
+        Lands r{};
+        for(auto& q:r.bit)q=0;
+        const auto inv=[](double e){return 1/(std::abs(e)<1.e-14?1.e-14:e);};
+        const auto ix=_mm512_set1_pd(inv(d.x)),iy=_mm512_set1_pd(inv(d.y)),iz=_mm512_set1_pd(inv(d.z));
+        const auto x=_mm512_set1_pd(o.x),y=_mm512_set1_pd(o.y),z=_mm512_set1_pd(o.z);
+        for(size_t k=0;k<landBoxes.pack.size();k++){
+            const auto& b=landBoxes.pack[k];
+            const auto ax=(_mm512_loadu_pd(&b.x0)-x)*ix,bx=(_mm512_loadu_pd(&b.x1)-x)*ix;
+            const auto ay=(_mm512_loadu_pd(&b.y0)-y)*iy,by=(_mm512_loadu_pd(&b.y1)-y)*iy;
+            const auto az=(_mm512_loadu_pd(&b.z0)-z)*iz,bz=(_mm512_loadu_pd(&b.z1)-z)*iz;
+            const auto lo=_mm512_max_pd(_mm512_max_pd(_mm512_min_pd(ax,bx),_mm512_min_pd(ay,by)),_mm512_min_pd(az,bz));
+            const auto hi=_mm512_min_pd(_mm512_min_pd(_mm512_max_pd(ax,bx),_mm512_max_pd(ay,by)),_mm512_max_pd(az,bz));
+            unsigned m=_mm512_cmp_pd_mask(lo,hi,_CMP_LE_OQ);
+            m=_mm512_mask_cmp_pd_mask(m,hi,_mm512_set1_pd(from),_CMP_GE_OQ);
+            m=_mm512_mask_cmp_pd_mask(m,lo,_mm512_set1_pd(far),_CMP_LE_OQ);
+            m=_mm512_mask_cmp_pd_mask(m,_mm512_loadu_pd(&b.x0),_mm512_loadu_pd(&b.x1),_CMP_LE_OQ);
+            r.bit[k>>3]|=static_cast<unsigned long long>(m)<<((k&7)*8);
+        }
+        return r;
+    }
     Lands lands(P o,P d,double from,double far)const{Lands r;if(!landBoxOn())return r;
         std::call_once(landBoxesMade,[&]{const size_t N=std::min<size_t>(256,isle.size());landBoxes.pack.resize((N+7)/8);for(auto& b:landBoxes.pack)for(int j=0;j<8;++j)b.x0[j]=b.y0[j]=b.z0[j]=1e30,b.x1[j]=b.y1[j]=b.z1[j]=-1e30;
             for(size_t i=0;i<N;++i){const Isle& q=isle[i];if(!q.field||!q.field->n)continue;auto& b=landBoxes.pack[i/8];const int j=int(i&7);const moonfield::Field& g=*q.field;const double k=std::cos(q.turn),s=std::sin(q.turn),e1=g.e0+g.step*(g.n-1);
                 for(int c=0;c<4;++c){const double u=c&1?e1:g.e0,v=c&2?e1:g.e0,X=q.c.x+u*k+v*s,Z=q.c.z-u*s+v*k;b.x0[j]=std::min(b.x0[j],X-1);b.x1[j]=std::max(b.x1[j],X+1);b.z0[j]=std::min(b.z0[j],Z-1);b.z1[j]=std::max(b.z1[j],Z+1);}
                 b.y0[j]=q.c.y+g.low-1;b.y1[j]=q.c.y+g.top+1;}});
+        if(__builtin_cpu_supports("avx512f"))return queryLand(o,d,from,far);
         const auto inv=[](double e){return 1/(std::abs(e)<1e-14?1e-14:e);};const double ix=inv(d.x),iy=inv(d.y),iz=inv(d.z);typedef lampray::V8 V;const auto lo=[](const V& a,const V& b){return (b<a)?b:a;};const auto hi=[](const V& a,const V& b){return (a<b)?b:a;};
         r.bit[0]=r.bit[1]=r.bit[2]=r.bit[3]=0;for(size_t k=0;k<landBoxes.pack.size();++k){const auto& b=landBoxes.pack[k];const V ax=(b.x0-o.x)*ix,bx=(b.x1-o.x)*ix,ay=(b.y0-o.y)*iy,by=(b.y1-o.y)*iy,az=(b.z0-o.z)*iz,bz=(b.z1-o.z)*iz;
             const V in=hi(hi(lo(ax,bx),lo(ay,by)),lo(az,bz)),out=lo(lo(hi(ax,bx),hi(ay,by)),hi(az,bz));const auto ok=(in<=out)&(out>=from)&(in<=far)&(b.x0<=b.x1);unsigned long long m=0;for(int j=0;j<8;++j)m|=(unsigned long long)(ok[j]&1)<<j;r.bit[k>>3]|=m<<((k&7)*8);}
         return r;}
-    bool land_(P o,P d,double from,double& far,int& floor)const{bool any=false;const Lands may=lands(o,d,from,far);for(size_t i=0;i<isle.size();++i){if(!may.can(i))continue;const Isle& q=isle[i];if(!q.field)continue;const double R=1.62*q.r+800;const P e=o-q.c;const double b=e.dot(d),c=e.dot(e)-R*R;if(c>0&&(b>0||b*b<c))continue;      // a ball round the island first
+    bool land_(P o,P d,double from,double& far,int& floor)const{bool any=false;const Lands may=lands(o,d,from,far);for(size_t i=may.next(0,isle.size());i<isle.size();i=may.next(i+1,isle.size())){const Isle& q=isle[i];if(!q.field)continue;const double R=1.62*q.r+800;const P e=o-q.c;const double b=e.dot(d),c=e.dot(e)-R*R;if(c>0&&(b>0||b*b<c))continue;      // a ball round the island first
             const double k=std::cos(q.turn),s=std::sin(q.turn);double t;if(q.field->hit({e.x*k-e.z*s,e.y,e.x*s+e.z*k},{d.x*k-d.z*s,d.y,d.x*s+d.z*k},from,far,t)){far=t;floor=int(i);any=true;}}return any;}
     // For shadows only: is any island in the way? The one that was in the way last (per thread) is asked first, and the first hit is the answer; land_() looks for the nearest and must ask them all. PERI_MOON_LANDANY=0: as before.
     // A square of whole ground (no gap, no edge) round the last hits. A ray that is below its lowest and above its highest point while over the square must go through it: no search needed, same answer. PERI_MOON_LANDCORE=0: off.
@@ -487,10 +629,33 @@ static int wallUse(double lux){return lux<40?Amber:lux<100?Warm:lux<200?Neutral:
             if(whole){Core& c=m.q[m.next++%Cores::Slots];c.city=this;c.c=q.c;c.k=k;c.s=s;c.x0=g.e0+(i-w)*g.step+.01;c.x1=g.e0+(i+w)*g.step-.01;c.z0=g.e0+(j-w)*g.step+.01;c.z1=g.e0+(j+w)*g.step-.01;c.lo=lo-.01;c.hi=hi+.01;m.rest=32;return;}}
         m.rest=256;}      // near an edge: do not look again at once
     struct Ball {P c;double rr,k,s;int land;};mutable std::vector<Ball> ball;mutable std::once_flag ballsMade;
-    bool landShuts(P o,P d,double from,double far)const{static const bool keep=[]{const char* q=std::getenv("PERI_MOON_LANDCORE");return !q||*q!='0';}();if(keep&&far>1000)for(const Core& q:cores().q)if(q.city==this&&through(q,o,d,from,far))return true;
+    // A bit can only be removed when every direction in the queried
+    // bundle misses the island. Apply the original slab to each survivor.
+    Lands narrowed(P o,P d,double from,double far,unsigned long long bits)const{
+        Lands r{};for(auto& q:r.bit)q=0;
+        const auto inv=[](double e){return 1/(std::abs(e)<1.e-14?1.e-14:e);};
+        const double ix=inv(d.x),iy=inv(d.y),iz=inv(d.z);
+        for(bits&=~0ull>>1;bits;bits&=bits-1){
+            const int i=__builtin_ctzll(bits),j=i&7;const auto& b=landBoxes.pack[i>>3];
+            const double ax=(b.x0[j]-o.x)*ix,bx=(b.x1[j]-o.x)*ix,ay=(b.y0[j]-o.y)*iy,by=(b.y1[j]-o.y)*iy,az=(b.z0[j]-o.z)*iz,bz=(b.z1[j]-o.z)*iz;
+            const double lo=std::max({std::min(ax,bx),std::min(ay,by),std::min(az,bz)});
+            const double hi=std::min({std::max(ax,bx),std::max(ay,by),std::max(az,bz)});
+            if(lo<=hi&&hi>=from&&lo<=far)r.bit[0]|=1ull<<i;
+        }
+        return r;
+    }
+    bool landShuts(P o,P d,double from,double far,unsigned long long hint=~0ull)const{
+        if(!(hint&(~0ull>>1)))return false;
+        static const bool keep=[]{const char* q=std::getenv("PERI_MOON_LANDCORE");return !q||*q!='0';}();if(keep&&far>1000)for(const Core& q:cores().q)if(q.city==this&&through(q,o,d,from,far))return true;
         static const bool quick=[]{const char* q=std::getenv("PERI_MOON_LANDANY");return !q||*q!='0';}();if(!quick){double t=far;int floor=-1;return land_(o,d,from,t,floor);}
         std::call_once(ballsMade,[&]{for(const Isle& q:isle){const double R=1.62*q.r+800;ball.push_back({q.c,R*R,std::cos(q.turn),std::sin(q.turn),q.field?1:0});}});      // what the first look at an island needs, close together in memory
-        static thread_local size_t last=0;const size_t N=isle.size();if(last>=N)last=0;const Lands may=lands(o,d,from,far);for(size_t j=0;j<=N;++j){const size_t i=j?j-1:last;if(i>=N||(j&&i==last)||!may.can(i))continue;const Ball& g_=ball[i];if(!g_.land)continue;const P e=o-g_.c;const double b=e.dot(d),c=e.dot(e)-g_.rr;if(c>0&&(b>0||b*b<c))continue;
+        static thread_local size_t last=0;const size_t N=isle.size();if(last>=N)last=0;const Lands may=hint==~0ull?lands(o,d,from,far):narrowed(o,d,from,far,hint);
+        size_t at=may.next(0,N);
+        for(bool first=true;first||at<N;first=false){
+            size_t i=last;
+            if(first){if(i>=N||!may.can(i))continue;}
+            else {i=at;at=may.next(at+1,N);if(i==last)continue;}
+            const Ball& g_=ball[i];if(!g_.land)continue;const P e=o-g_.c;const double b=e.dot(d),c=e.dot(e)-g_.rr;if(c>0&&(b>0||b*b<c))continue;
             const Isle& q=isle[i];const double k=g_.k,s=g_.s;double t;if(q.field->hit({e.x*k-e.z*s,e.y,e.x*s+e.z*k},{d.x*k-d.z*s,d.y,d.x*s+d.z*k},from,far,t)){last=i;if(keep&&far>1000){const P p=e+d*t;core(q,k,s,p.x*k-p.z*s,p.x*s+p.z*k);}return true;}}return false;}
     // The tree and the ground: the nearer one. A ground hit carries no body and no path.
     bool look(P o,P d,double from,double pixel,Hit& h,int& floor,bool glass_=true)const{bool hit=walk(root,o,d,from,pixel,h,false,1,1,glass_);floor=-1;if(!moonfield::on())return hit;double t=h.t;if(land_(o,d,from,t,floor)){const Isle& q=isle[size_t(floor)];const double k=std::cos(q.turn),s=std::sin(q.turn);h.t=t;const P e=o+d*t-q.c;h.at={e.x*k-e.z*s,e.y,e.x*s+e.z*k};P flat,fine;double u,v;q.field->skin(h.at.x,h.at.z,flat,fine,u,v);h.ln=flat;h.n={flat.x*k+flat.z*s,flat.y,flat.z*k-flat.x*s};h.what=nullptr;h.mat=LandGrey;h.key=7;h.part=-1;h.far=false;h.path.n=0;hit=true;}return hit;}
@@ -594,16 +759,146 @@ static int wallUse(double lux){return lux<40?Amber:lux<100?Warm:lux<200?Neutral:
                 std::fprintf(stderr,"ASKBOTH after %lld rays: old %d new %d; what one found: kind %d stuff %d half %.4f %.4f %.4f at %.9f, normal %.6f %.6f %.6f; nearest old %d %.9f new %d %.9f; from %.9f %.9f %.9f along %.12f %.12f %.12f, start %.4g far %.9f\n",asked.load(),old,shut,w?int(w->kind):-1,q.mat,w?w->h.x:0,w?w->h.y:0,w?w->h.z:0,q.t,q.n.x,q.n.y,q.n.z,A,a.t,B,b.t,o.x,o.y,o.z,d.x,d.y,d.z,from,far);}}
         return shut;}
     // Eight rays to the sun at once (PERI_CIV_SUN8): the bodies in one walk (lampray::Many, as for lamps), the ground ray by ray for those still free. The same questions as in blocks(), so the same answers.
+    // The projected neighborhood is formed at the receiving end. A plan
+    // describes the original seven directions from *any* origin in one
+    // dyadic cell. No point samples or previous visibility values are reused.
+    mutable std::once_flag sunlightMade;
+    mutable bool ordered=false;
+    bool pointLight()const override{
+        if(!narrow||!landBoxOn()||isle.size()>63)return false;
+        std::call_once(sunlightMade,[&]{
+            if(moonfield::on())lands({0,0,0},{0,1,0},0,1);
+            // Once all ancestor boxes contain their children, a hit on
+            // a leaf implies hits on all its ancestors with the same ray.
+            const auto& nodes=shade.part[size_t(root)].node;
+            for(const auto& n:nodes)if(n.b>=0)for(int child:{n.b,n.a}){
+                const auto& c=nodes[size_t(child)];
+                for(int i=0;i<3;i++)if(!(n.lo[i]<=c.lo[i]&&c.hi[i]<=n.hi[i]))return;
+            }
+            ordered=true;
+        });
+        return ordered;
+    }
+    struct SunCell {
+        static constexpr double width=128.;
+        static constexpr int limit=12;
+        unsigned long long serial=0,live=0;
+        int x,y,z,count,leaf[limit];
+        struct Packet {
+            lampray::V8 ix,iy,iz,far;
+            P lo,hi;
+            // Taking lo minus the largest origin, and hi minus the
+            // smallest origin, encloses the scalar slab for either sign.
+            __attribute__((target("avx512f,avx512dq,avx512vl"),always_inline))
+            bool overlaps(P a,P b)const{
+                using namespace lampray;
+                using namespace lampray::five;
+                const V8 ax=(a.x-hi.x)*ix,bx=(b.x-lo.x)*ix,
+                         ay=(a.y-hi.y)*iy,by=(b.y-lo.y)*iy,
+                         az=(a.z-hi.z)*iz,bz=(b.z-lo.z)*iz;
+                const V8 in=Many::hi8(Many::hi8(Many::lo8(ax,bx),Many::lo8(ay,by)),Many::hi8(Many::lo8(az,bz),all8(0.))),
+                         out=Many::lo8(Many::lo8(Many::hi8(ax,bx),Many::hi8(ay,by)),Many::lo8(Many::hi8(az,bz),far));
+                return 127&~bits8(in>out);
+            }
+        };
+        __attribute__((target("avx512f,avx512dq,avx512vl"),noinline))
+        void prepare(const City& c,const P* d,double far){
+            using namespace lampray;
+            using namespace lampray::five;
+            V8 a,b,g;
+            for(int j=0;j<8;++j){a[j]=d[j].x;b[j]=d[j].y;g[j]=d[j].z;}
+            const P low{x*width,y*width,z*width};
+            const Packet rays{Many::inv8(a),Many::inv8(b),Many::inv8(g),all8(far),low,low+P{width,width,width}};
+            count=0;live=0;
+            const auto& nodes=c.shade.part[size_t(c.root)].node;
+            int stack[64],n=0;
+            if(!nodes.empty())stack[n++]=0;
+            while(n){
+                const int id=stack[--n];const auto& m=nodes[size_t(id)];
+                if(!rays.overlaps({m.lo[0],m.lo[1],m.lo[2]},{m.hi[0],m.hi[1],m.hi[2]}))continue;
+                if(m.b>=0){stack[n++]=m.b;stack[n++]=m.a;continue;}
+                live|=1ull<<63;
+                if(count>=limit){count=-1;break;}
+                leaf[count++]=id;
+            }
+            if(moonfield::on())for(size_t i=0;i<c.isle.size();++i){
+                const auto& m=c.landBoxes.pack[i>>3];const int k=int(i&7);
+                if(m.x0[k]<=m.x1[k]&&rays.overlaps({m.x0[k],m.y0[k],m.z0[k]},{m.x1[k],m.y1[k],m.z1[k]}))live|=1ull<<i;
+            }
+        }
+        static const SunCell& get(const City& c,P p,const P* d,double far,unsigned long long serial){
+            const auto cell=[](double e){return int(std::floor(e/width));};
+            int i=cell(p.x),j=cell(p.y),k=cell(p.z);
+            const unsigned h=unsigned(i)*3137u+unsigned(j)*2953u+unsigned(k)*1151u+unsigned(serial)*67u;
+            static thread_local SunCell cache[512]{};
+            SunCell& q=cache[h&511];
+            if(q.serial!=serial||q.x!=i||q.y!=j||q.z!=k){
+                q.serial=serial;q.x=i;q.y=j;q.z=k;
+                q.prepare(c,d,far);
+            }
+            return q;
+        }
+    };
     bool sunWide()const override{return narrow;}
+    // The projected cell usually covers a small ordered subset of
+    // top-level leaves. Those leaves use the original slab and primitive
+    // tests. The build checked parent containment before omitting ancestors.
+    __attribute__((target("avx512f,avx512dq,avx512vl")))
+    unsigned inColumn(const lampray::Rays8& o,const lampray::Rays8& d,const lampray::V8& far,
+                      unsigned want,lampray::Body& note,bool& deeper,Band band)const{
+        using namespace lampray;
+        using namespace lampray::five;
+        unsigned hit=note.what?hits8(note,o,d,far,want):0;
+        deeper=false;if(hit==want)return hit;
+        Many m(shade);m.far=far;m.shut=hit;
+        const auto& q=shade.part[size_t(root)];const auto& own=shade.bodies(root);
+        const V8 ix=Many::inv8(d.x),iy=Many::inv8(d.y),iz=Many::inv8(d.z);
+        for(int p=0;p<band.count&&(want&~m.shut);++p){
+            const auto& c=q.node[size_t(band.leaf[p])];
+            const V8 ax=(double(c.lo[0])-o.x)*ix,bx=(double(c.hi[0])-o.x)*ix,
+                     ay=(double(c.lo[1])-o.y)*iy,by=(double(c.hi[1])-o.y)*iy,
+                     az=(double(c.lo[2])-o.z)*iz,bz=(double(c.hi[2])-o.z)*iz;
+            const V8 in=Many::hi8(Many::hi8(Many::lo8(ax,bx),Many::lo8(ay,by)),Many::hi8(Many::lo8(az,bz),all8(0.))),
+                     out=Many::lo8(Many::lo8(Many::hi8(ax,bx),Many::hi8(ay,by)),Many::lo8(Many::hi8(az,bz),far));
+            const unsigned here=want&~m.shut&~bits8(in>out);
+            if(!here)continue;
+            for(int i=c.a;i<c.a-c.b;++i){
+                const int k=q.order[size_t(i)];const unsigned ask=here&~m.shut;if(!ask)break;
+                if(k>=0){
+                    const Solid& s=own.solid[size_t(k)];
+                    const unsigned got=hits8(s,o,d,far,ask);
+                    if(got){m.shut|=got;m.last.what=&s;m.last.deep=0;}
+                }else{
+                    const Copy& e=own.copy[size_t(-1-k)];
+                    Rays8 a=o,w;step8(e,a,d,w);m.by[0]=&e;
+                    m.walk(e.part,a,w,ask,1);
+                }
+            }
+        }
+        if(m.last.what)note=m.last;
+        deeper=m.deeper;return m.shut;
+    }
     unsigned sun8(const P* o,const P* d,double far,unsigned want)const override{
+        return solar(o,d,far,want,~0ull,{});
+    }
+    unsigned pointSun(P p,const P* d,double far,unsigned want,unsigned long long hint,Band band)const override{
+        P o[8];for(auto& a:o)a=p;
+        if(!(p.dot(p)<1.e16))return sun8(o,d,far,want);
+        const auto& cell=SunCell::get(*this,p,d,far,hint);
+        if(!cell.live)return 0;
+        if(cell.count>0)band={cell.leaf,cell.count};
+        return solar(o,d,far,want,cell.live,band);
+    }
+    unsigned solar(const P* o,const P* d,double far,unsigned want,unsigned long long hint,Band band)const{
         const auto single=[&]{unsigned s=0;for(int j=0;j<8;++j)if(want>>j&1&&blocks(o[j],d[j],lampray::FROM,far,0))s|=1u<<j;return s;};if(!(want&(want-1)))return single();
         SunLast& q=sunLast();if(q.city!=this){q=SunLast{};q.city=this;}unsigned shut=0;bool dry=false;const bool land=moonfield::on();
-        if(q.land&&land){for(int j=0;j<8;++j)if(want>>j&1&&landShuts(o[j],d[j],lampray::FROM,far))shut|=1u<<j;if(shut==want)return shut;dry=true;if(!shut)q.land=false;}
+        if(q.land&&land){for(int j=0;j<8;++j)if(want>>j&1&&landShuts(o[j],d[j],lampray::FROM,far,hint))shut|=1u<<j;if(shut==want)return shut;dry=true;if(!shut)q.land=false;}
         lampray::Rays8 a,b;lampray::V8 l;for(int i=0;i<8;++i){a.x[i]=o[i].x;a.y[i]=o[i].y;a.z[i]=o[i].z;b.x[i]=d[i].x;b.y[i]=d[i].y;b.z[i]=d[i].z;l[i]=far;}
-        const unsigned ask=want&~shut;lampray::Body note=q.b[0];bool deeper=false;const unsigned s=lampray::Wide::get().many(shade,root,a,b,l,ask,note,deeper)&ask;shut|=s;
+        const unsigned ask=want&~shut;lampray::Body note=q.b[0];bool deeper=false;const unsigned s=!(hint>>63)?0u:band.leaf?inColumn(a,b,l,ask,note,deeper,band)&ask:
+            lampray::Wide::get().many(shade,root,a,b,l,ask,note,deeper)&ask;shut|=s;
         if(s&&(note.what!=q.b[0].what||note.deep!=q.b[0].deep||(note.deep>0&&note.by[note.deep-1]!=q.b[0].by[note.deep-1]))){std::rotate(q.b,q.b+SunLast::Slots-1,q.b+SunLast::Slots);q.b[0]=note;}
         if(deeper)for(int j=0;j<8;++j)if((want&~shut)>>j&1){Hit h;h.t=far;if(walk(shade,root,o[j],d[j],lampray::FROM,0,h,true,1,1,false))shut|=1u<<j;}
-        if(land&&!dry)for(int j=0;j<8;++j)if((want&~shut)>>j&1&&landShuts(o[j],d[j],lampray::FROM,far)){shut|=1u<<j;q.land=true;}
+        if(land&&!dry)for(int j=0;j<8;++j)if((want&~shut)>>j&1&&landShuts(o[j],d[j],lampray::FROM,far,hint)){shut|=1u<<j;q.land=true;}
         return shut;}
     // The sun's disc from far below: seven rays in one walk. Unlike the cone to a lamp this one is kilometres long, so its width at a box is the width it has THERE, not the widest.
     struct Sun7 {const Forest& f;int rays;double far,spread;unsigned shut=0;bool over=false,deeper=false;int count=0;lampray::Body found[96];const Copy* by[lampray::DEEP];unsigned all()const{return (1u<<rays)-1;}
@@ -659,6 +954,10 @@ struct Near final:Form {
     bool blocks(P e,P d,double from,double far,double pixel)const override{return all->blocks(e+o,d,from,far,pixel);}
     bool fan(P e,const P* way,const double* far,int rays,double r,int lamp,unsigned& shut)const override{return all->fan(e+o,way,far,rays,r,lamp,shut);}
     bool more(P e,P d,double far)const override{return all->more(e+o,d,far);}
+    bool pointLight()const override{return all->pointLight();}
+    unsigned pointSun(P p,const P* d,double far,unsigned want,unsigned long long hint,Band band)const override{
+        return all->pointSun(p+o,d,far,want,hint,band);
+    }
     bool sunWide()const override{return all->sunWide();}
     unsigned sun8(const P* e,const P* d,double far,unsigned want)const override{P a[8];for(int i=0;i<8;++i)a[i]=e[i]+o;return all->sun8(a,d,far,want);}
     bool sunFan(P e,const P* way,int rays,double spread,double far,unsigned& shut)const override{return all->sunFan(e+o,way,rays,spread,far,shut);}

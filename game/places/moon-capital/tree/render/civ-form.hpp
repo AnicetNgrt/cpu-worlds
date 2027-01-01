@@ -49,6 +49,13 @@ struct Form {
     virtual bool sunFan(P o,const P* way,int rays,double spread,double far,unsigned& shut)const{(void)o;(void)way;(void)rays;(void)spread;(void)far;(void)shut;return false;}
     virtual bool sunMore(P o,P d,double far)const{return blocks(o,d,1e-3,far,0);}
     // Up to 8 rays to the sun at once, each from its own point (all arrays hold 8, also the lanes that are not wanted): the wanted rays that are blocked, each as blocks(o,d,1e-3,far,0) says. Asked only where sunWide() is true. (agent moon; PERI_CIV_SUN8)
+    // A form with a specialized packet for one point under the sun.
+    // Opt in only when the thin-layer transmission open() is always one.
+    struct Band {const int* leaf;int count;};
+    virtual unsigned pointSun(P o,const P* d,double far,unsigned want,unsigned long long,Band)const{
+        P a[8];for(auto& x:a)x=o;return sun8(a,d,far,want);
+    }
+    virtual bool pointLight()const{return false;}
     virtual bool sunWide()const{return false;}
     virtual unsigned sun8(const P* o,const P* d,double far,unsigned want)const{unsigned s=0;for(int i=0;i<8;++i)if(want>>i&1&&blocks(o[i],d[i],1e-3,far,0))s|=1u<<i;return s;}
     virtual double open(P o,P d,double from,double far)const{(void)o;(void)d;(void)from;(void)far;return 1;}

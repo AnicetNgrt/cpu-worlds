@@ -525,12 +525,50 @@ struct Kept {
         return *p;
     }
 };
+    struct SunFootprint {
+        P turned[8];
+        lampray::Rays8 ways;
+        unsigned long long serial;
+    };
+    __attribute__((target("avx512f,avx512dq,avx512vl")))
+    static unsigned pointShadow(const Crowd& crowd,const SunFootprint& map,P from,double far){
+        const auto& e=crowd.all.front();
+        const P o=e.into(from-e.at);
+        const auto& node=crowd.node.front();
+        const auto interior=[](P q,P lo,P hi){
+            return q.x>lo.x+.1&&q.x<hi.x-.1&&q.y>lo.y+.1&&q.y<hi.y-.1&&q.z>lo.z+.1&&q.z<hi.z-.1;
+        };
+        unsigned ask=127;
+        if(!interior(from,node.lo,node.hi)||!interior(o,e.form->lo,e.form->hi)){
+            int which[1];unsigned char bits[1];
+            const int n=lampray::five::crowd8(crowd,from,map.ways,lampray::five::all8(far),127,which,bits,1);
+            if(!n)return 0;
+            ask=bits[0];
+        }
+        return e.form->pointSun(o,map.turned,far,ask,map.serial,{})&ask;
+    }
+    static std::shared_ptr<const SunFootprint> sunlight(const std::shared_ptr<const Crowd>& forms,const SolarDisc<P>& lamp,double far,int){
+        if(!lamp.closed||forms->all.size()!=1||forms->node.empty()||forms->node.front().a!=0||
+           forms->node.front().b!=-1||!(far>.1&&far<1.e7)||!forms->all.front().form->pointLight()||
+           !__builtin_cpu_supports("avx512f")||!__builtin_cpu_supports("avx512dq")||!__builtin_cpu_supports("avx512vl"))return {};
+        static std::atomic<unsigned long long> serial{};
+        auto q=std::make_shared<SunFootprint>();
+        q->serial=serial.fetch_add(1,std::memory_order_relaxed)+1;
+        for(int i=0;i<8;i++){
+            const P d=lamp.ways[i];
+            q->turned[i]=forms->all.front().into(d);
+            if(!(q->turned[i].dot(q->turned[i])<2&&d.dot(d)<2))return {};
+            q->ways.x[i]=d.x;q->ways.y[i]=d.y;q->ways.z[i]=d.z;
+        }
+        return q;
+    }
 struct View {const Place& at;P eye,sun[2];double radius[2];int open,rays;double reach;std::FILE* probe;std::shared_ptr<const Crowd> forms;double hour;int more;bool turn;P ahead,right,over;double scale;int w,h;std::shared_ptr<Kept> kept;int test=0;std::shared_ptr<const sunlist::Picture<Crowd>> list;std::shared_ptr<const std::vector<LampSpot>> lit;      // lit: the place's lamps and those of the forms near this eye
 #ifdef CIV_GLOW
     std::shared_ptr<const glow::Airy> shine;                            // what shines in the air, sorted by direction from this eye
 #endif
     std::shared_ptr<void> user;      // PERI_CIV_LETGO: this strip counts among the users of `kept` until its view goes
     SolarDisc<P> disc[2];
+    std::shared_ptr<const SunFootprint> footprints[2];
     int cellOf(P d)const{const double z=d.dot(ahead);if(z<=0)return 0;const int x=int(std::floor(d.dot(right)/z*scale+w*.5)),y=int(std::floor(d.dot(over)/z*scale+h*.5));return (x&3)|(y&3)<<2;}};      // place of a pixel in its 4 x 4 block
 // place: only where it is and how it faces are wanted, not its light.
 static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best,bool place=false){
@@ -725,6 +763,8 @@ std::shared_ptr<const View> prepare(const Camera& c,const float a[3],const float
     auto made=std::make_shared<View>(View{p,p.inside(e),{sun(a),sun(b)},{ra,rb},std::clamp(number("PERI_CIV_OPEN",6),0,64),std::clamp(number("PERI_CIV_SUN",4),1,64),across_,probe,std::move(forms),hour,number("PERI_CIV_MORE",0),number("PERI_CIV_TURN",1)!=0,
         p.inside(P{c.forward.x,c.forward.y,c.forward.z}),p.inside(P{c.right.x,c.right.y,c.right.z}),p.inside(P{c.up.x,c.up.y,c.up.z}),c.h*.5/c.tanHalf,c.w,c.h,std::move(sky)});made->user=std::move(user);
     for(int k=0;k<2;++k)made->disc[k].start(made->sun[k],made->radius[k],p.box.lo,p.box.hi,!p.hollows.empty(),*made->forms);
+    if(made->rays==1)for(int k=0;k<2;++k)if(made->sun[k].y>-.05)
+        made->footprints[k]=sunlight(made->forms,made->disc[k],made->reach,k);
     if(sunlist::Picture<Crowd>::wanted())made->list=sunlist::carved(std::make_shared<sunlist::Picture<Crowd>>(p.kit.lib.f,p.root,made->forms,made->sun,made->radius,made->eye,1/made->scale,made->reach),p.hollows);
 #ifdef CIV_GLOW
     made->shine=std::move(seenAir);
@@ -1118,7 +1158,11 @@ static float broad(const View& v,int k,P from,int rays){
     if(bare&&(v.forms->empty()||lamp.misses(from,lamp.moving)))return 1.f;
     const P* w=lamp.ways;
     float share;
-    if(sun8On()){P o[8];for(P& q:o)q=from;const int seen=7-__builtin_popcount(blocked8(v,o,w,127,bare));share=seen?1.f:0.f;
+    if(sun8On()){P o[8];for(P& q:o)q=from;
+        const bool fast=bare&&v.footprints[k];
+        const auto mask=fast?pointShadow(*v.forms,*v.footprints[k],from,v.reach):blocked8(v,o,w,127,bare);
+        const int seen=7-__builtin_popcount(mask);share=seen?1.f:0.f;
+        if(fast&&(seen==0||seen==7))return share;
         if(seen&&seen<7){int more=0;for(int a=0;a<30;a+=8){const int m=std::min(8,30-a);more+=m-__builtin_popcount(blocked8(v,o,w+8+a,(1u<<m)-1,bare));}share=more/30.f;}}
     else if(!fans){
         int seen=0;for(int i=0;i<7;++i)seen+=!blocked(v,from,w[i],v.reach);share=seen?1.f:0.f;
