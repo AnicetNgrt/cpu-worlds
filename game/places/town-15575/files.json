@@ -165,6 +165,7 @@
 "kit-mlq1/civ/worlds/engine/square.hpp": "places/town-15575/kit-mlq1/civ/worlds/engine/square.hpp",
 "kit-mlq1/civ/worlds/engine/stall.hpp": "places/town-15466/kit/civ/worlds/engine/stall.hpp",
 "kit-mlq1/civ/worlds/engine/track.hpp": "places/lights/kit-jd/civ/worlds/engine/track.hpp",
+"kit-mlq1/civ/worlds/engine/civ-sunpath.hpp": "scene/render/civ-sunpath.hpp",
 "kit-mlq1/civ/worlds/engine/wall.hpp": "places/town-15575/kit-mlq1/civ/worlds/engine/wall.hpp",
 "kit-mlq1/civ/worlds/engine/wares.hpp": "places/lights/kit-jd/civ/worlds/engine/wares.hpp",
 "kit-mlq1/civ/worlds/engine/way.hpp": "places/lights/kit-jd/civ/worlds/engine/way.hpp",

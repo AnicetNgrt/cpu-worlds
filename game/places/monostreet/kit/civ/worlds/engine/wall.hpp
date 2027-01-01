@@ -1,4 +1,5 @@
 #pragma once
+#include "civ-sunpath.hpp"
 #include <array>
 #include <cstdlib>
 #include <memory>
@@ -463,8 +464,6 @@ inline double hands(double along,double half){return std::clamp(1.35-std::abs(st
 // Share of the day a wall lies in shade, from its outward direction and the sun's daily circle: axis: the planet's axis, up: away from the ground,
 // lift: sine of the sun's height above the equator today (0 as a mean over the year). Terrain and neighbours not counted.
 inline double shaded(P flat,P up,P axis,double lift=0){
-    const P e=(std::abs(axis.dot(flat))<.99?axis.cross(flat):axis.cross(up)).unit(),f=axis.cross(e);const double c=std::sqrt(std::max(0.,1-lift*lift));double day=0,sun=0;
-    for(int i=0;i<48;++i){const double t=i*2*M_PI/48;const P q=axis*lift+(e*std::cos(t)+f*std::sin(t))*c;const double h=q.dot(up);if(h<=0)continue;day+=h;sun+=std::max(0.,q.dot(flat))*std::min(1.,h*4);}
-    return day>0?std::clamp(1-1.5*sun/day,0.,1.):1;
+    return civ::sunpath::shade(flat,up,axis,lift);
 }
 }

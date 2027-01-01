@@ -143,6 +143,7 @@
 "kit/civ/worlds/engine/square.hpp": "places/cloud-ring/kit/civ/worlds/engine/square.hpp",
 "kit/civ/worlds/engine/stall.hpp": "places/cloud-ring/kit/civ/worlds/engine/stall.hpp",
 "kit/civ/worlds/engine/track.hpp": "places/cloud-ring/kit/civ/worlds/engine/track.hpp",
+"kit/civ/worlds/engine/civ-sunpath.hpp": "scene/render/civ-sunpath.hpp",
 "kit/civ/worlds/engine/wall.hpp": "places/raft-city/kit/civ/worlds/engine/wall.hpp",
 "kit/civ/worlds/engine/wares.hpp": "places/lights/kit-jd/civ/worlds/engine/wares.hpp",
 "kit/civ/worlds/engine/way.hpp": "places/cloud-ring/kit/civ/worlds/engine/way.hpp",

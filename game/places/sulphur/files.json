@@ -96,6 +96,7 @@
 "kit/civ/worlds/engine/reflect.hpp": "places/ice-city/kit/civ/worlds/engine/reflect.hpp",
 "kit/civ/worlds/engine/sag.hpp": "places/ships/kit/civ/worlds/engine/sag.hpp",
 "kit/civ/worlds/engine/screen.hpp": "places/ships/kit/civ/worlds/engine/screen.hpp",
+"kit/civ/worlds/engine/civ-sunpath.hpp": "scene/render/civ-sunpath.hpp",
 "kit/civ/worlds/engine/wall.hpp": "places/ice-city/kit/civ/worlds/engine/wall.hpp",
 "kit/civ/worlds/engine/way.hpp": "places/ships/kit/civ/worlds/engine/way.hpp",
 "kit/civ/worlds/engine/wood.hpp": "places/ships/kit/civ/worlds/engine/wood.hpp",

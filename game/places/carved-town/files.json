@@ -157,6 +157,7 @@
 "kit-pel/civ/worlds/engine/square.hpp": "places/lights/kit-jd/civ/worlds/engine/square.hpp",
 "kit-pel/civ/worlds/engine/stall.hpp": "places/town-15466/kit/civ/worlds/engine/stall.hpp",
 "kit-pel/civ/worlds/engine/track.hpp": "places/lights/kit-jd/civ/worlds/engine/track.hpp",
+"kit-pel/civ/worlds/engine/civ-sunpath.hpp": "scene/render/civ-sunpath.hpp",
 "kit-pel/civ/worlds/engine/wall.hpp": "places/carved-town/kit-pel/civ/worlds/engine/wall.hpp",
 "kit-pel/civ/worlds/engine/wares.hpp": "places/lights/kit-jd/civ/worlds/engine/wares.hpp",
 "kit-pel/civ/worlds/engine/way.hpp": "places/lights/kit-jd/civ/worlds/engine/way.hpp",

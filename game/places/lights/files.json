@@ -172,6 +172,7 @@
 "kit-jd/civ/worlds/engine/square.hpp": "places/lights/kit-jd/civ/worlds/engine/square.hpp",
 "kit-jd/civ/worlds/engine/stall.hpp": "places/lights/kit-jd/civ/worlds/engine/stall.hpp",
 "kit-jd/civ/worlds/engine/track.hpp": "places/lights/kit-jd/civ/worlds/engine/track.hpp",
+"kit-jd/civ/worlds/engine/civ-sunpath.hpp": "scene/render/civ-sunpath.hpp",
 "kit-jd/civ/worlds/engine/wall.hpp": "places/lights/kit-jd/civ/worlds/engine/wall.hpp",
 "kit-jd/civ/worlds/engine/wares.hpp": "places/lights/kit-jd/civ/worlds/engine/wares.hpp",
 "kit-jd/civ/worlds/engine/way.hpp": "places/lights/kit-jd/civ/worlds/engine/way.hpp",
