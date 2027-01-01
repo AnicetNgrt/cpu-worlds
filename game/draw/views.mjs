@@ -10,14 +10,32 @@
 import {writeFileSync,readFileSync} from 'node:fs'
 const [out,now,list]=[process.argv[2],Number(process.argv[3]),process.argv[4]]
 const S=process.env.GAME_SERVER
-const {position,directions,domain}=await import(S+'/ephemeris.mjs'),{putDaylight}=await import(S+'/daylight.mjs')
+const {position,directions,domain,forward,inverse,compact}=await import(S+'/ephemeris.mjs'),{putDaylight}=await import(S+'/daylight.mjs')
 const lines=readFileSync(list,'utf8').split('\n').map(l=>l.trim().split(/\s+/)).filter(l=>l[0]&&l[0][0]!=='#')
 // A camera from the game needs neither the places nor the ground, which take 2 GB.
 const all=lines.some(l=>l[1]!=='camera'),sites=all&&await import(S+'/sites.mjs'),{surfaceHeight}=all?await import(S+'/surface.mjs'):{}
 const bodies=[[-17,-10,36,10],[24,6,69,16],[-5,3,24,1.42],[55,-22,-48,14],[-68,24,-24,11]].map((b,id)=>({id,pos:b.slice(0,3),radius:b[3]}))
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],mul=(a,s)=>a.map(v=>v*s),add=(a,b)=>a.map((v,i)=>v+b[i]),sub=(a,b)=>a.map((v,i)=>v-b[i])
 const unit=a=>mul(a,1/Math.sqrt(dot(a,a))),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],rad=Math.PI/180
-const camera=c=>{const b=Buffer.alloc(736);b.writeUInt32LE(c.w,0);b.writeUInt32LE(c.h,4);let p=8
+// The offline manifest filter needs the same camera in each world's own
+// axes. A missing chart admits the whole world. Angles alone are insufficient
+// across rotating planetary sectors.
+const charts=[]
+function chart(c,b){
+  const local=bodies[c.body],from=local?domain(c.body):-16-c.body,to=domain(b.id)
+  if(!bodies[from])return null
+  let eye=local?add(local.pos,c.eye):c.pos,aim=c.forward
+  if(compact&&process.env.PERI_TRAVEL==='1'&&from!==to){
+    const t=c.t+(c.dayStamp?.offset??0),o=position(from,t),q=position(to,t)
+    const offset=forward(o.local,sub(eye,bodies[from].pos))
+    eye=add(bodies[to].pos,inverse(q.local,add(mul(sub(o.center,q.center),1e-6),offset)))
+    aim=inverse(q.local,forward(o.local,aim))
+  }
+  return [mul(sub(eye,b.pos),1e6),aim]
+}
+const camera=c=>{
+  if(process.argv[5])charts.push(bodies.map(b=>chart(c,b)))
+  const b=Buffer.alloc(736);b.writeUInt32LE(c.w,0);b.writeUInt32LE(c.h,4);let p=8
   for(const x of [c.t,c.tanHalf??.55,...c.pos,...c.forward,...c.right,...c.up])p=b.writeFloatLE(x,p)
   const left=c.t-Math.fround(c.t),q=668;if(left){b.writeFloatLE(Math.fround(left),q+12);b.writeUInt32LE(0x31534d54,q+36)}
   if(c.dayStamp)putDaylight(b,q,0,c.dayStamp,false)
@@ -65,4 +83,5 @@ for(const [name,where0,where,height,down,turn,sun,w=1920,h=1080,zoom] of lines){
   chunks.push(label(),camera({w:+w,h:+h,t,pos,forward,right,up:cross(forward,right),tanHalf:.55/(zoom??1),...frame}))
   console.log(name,'time',Math.round(t),'sun',(Math.asin(Math.min(1,rise(t)))/rad).toFixed(0),'ground',body.id===1?'-':Math.round(surfaceHeight(body.id,...unit(eye))*1e6),'m')
 }
+if(process.argv[5])writeFileSync(process.argv[5],JSON.stringify(charts))
 writeFileSync(out,Buffer.concat(chunks));process.exit(0)

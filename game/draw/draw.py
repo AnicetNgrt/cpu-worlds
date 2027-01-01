@@ -12,27 +12,45 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.expanduser(os.environ.get('CPUW_DATA', '~/cpuw-data'))
 
 
-# Centre and radius of the planets in metres. Places are measured from their planet, cameras from the middle of the world.
-PLANETS = [([v * 1e6 for v in c], r * 1e6) for c, r in (((-17, -10, 36), 10), ((24, 6, 69), 16), ((-5, 3, 24), 1.42), ((55, -22, -48), 14), ((-68, 24, -24), 11))]
-SIZE, TALL, FAR = 50e3, 5e3, 1000e3  # no place is wider or taller; from far away it is a few pixels, which its light from afar draws
-
-
-def seen(camera, place, planet):
-    """Can this camera see the place? Not from far away, not behind the horizon, not outside the picture."""
-    w, h, _, tan, *v = struct.unpack_from('<2I2f6f', camera)
-    eye, forward, (centre, radius) = [x * 1e6 for x in v[:3]], v[3:], planet
-    away = math.dist(eye, place)
-    if away < SIZE:
+def seen(camera, chart, place, half):
+    """Filter only a known bounding sphere in its own chart, at any distance."""
+    if not chart or not math.isfinite(half) or half <= 0 or len(place) != 3:
         return True
-    horizon = sum(math.sqrt(2 * radius * max(0, math.dist(p, centre) - radius + up)) for p, up in ((eye, 0), (place, TALL)))
-    side = math.acos(max(-1, min(1, sum(f * (p - e) for f, p, e in zip(forward, place, eye)) / away)))
-    return away < min(FAR, horizon + SIZE) and side < math.atan(tan * math.hypot(1, w / h)) + math.asin(SIZE / away)
+    eye, forward = chart
+    if not all(isinstance(x, (int, float)) and math.isfinite(x) for x in (*eye, *forward, *place)):
+        return True
+    w, h, _, tan = struct.unpack_from('<2I2f', camera)
+    if not (w and h and 0 < tan < math.inf):
+        return True
+    length, radius, away = math.hypot(*eye), math.hypot(*place), math.dist(eye, place)
+    if away <= half or abs(math.hypot(*forward) - 1) > 1e-4:
+        return True
+
+    def angle(a, b):
+        norm = math.hypot(*a) * math.hypot(*b)
+        return math.acos(max(-1, min(1, sum(x*y for x, y in zip(a, b)) / norm)))
+
+    # Same conservative cone and planetary limb as shows() in places.cpp.
+    # The angular margin includes the packed single precision camera.
+    corner = math.atan(tan * math.hypot(1, w / h))
+    way = [p - e for p, e in zip(place, eye)]
+    if angle(forward, way) > corner*1.02 + 2*tan/h + math.asin(half/away) + 1e-5:
+        return False
+    ground = .99 * (radius - half)
+    if ground <= 0 or length <= ground:
+        return True
+    limb = math.acos(ground/length) + math.acos(ground/(radius+half))
+    return angle(eye, place) <= limb + math.asin(half/radius) + 1e-5
 
 
 def visible(cameras, index, folder):
-    """Writes a list with only the places that one of the cameras can see, and returns its path: preparing all of them takes minutes."""
+    """Keep all places whose bounds may touch a camera, and any with unknown bounds."""
     with open(cameras, 'rb') as f:
         eyes = [r[64:] for r in iter(lambda: f.read(64 + 736), b'')]
+    with open(f'{folder}/charts.json', encoding='utf-8') as f:
+        charts = json.load(f)
+    if len(eyes) != len(charts):
+        raise ValueError('Camera and chart counts differ')
     base, rows, lights = os.path.dirname(index), [], []
     with open(index, encoding='utf-8') as f:
         for kind, name, path, *more in map(str.split, f):
@@ -41,12 +59,19 @@ def visible(cameras, index, folder):
             if kind != 'place':
                 lights.append(row)
                 continue
-            with open(path + '/settings.txt', encoding='utf-8') as s:
-                planet = PLANETS[int(dict(line.strip().split('=', 1) for line in s if '=' in line).get('PERI_CIV_BODY', 0))]
-            with open(path + '/place.txt', encoding='utf-8') as s:
-                origin = next(line for line in s if line.startswith('origin ')).split()[1:4]
-            place = [c + float(v) for c, v in zip(planet[0], origin)]
-            if any(seen(e, place, planet) for e in eyes):
+            try:
+                with open(path + '/settings.txt', encoding='utf-8') as s:
+                    settings = dict(line.strip().split('=', 1) for line in s if '=' in line)
+                body = int(settings.get('PERI_CIV_BODY', 0))
+                half = float(settings['PERI_PLACE_HALF'])
+                with open(path + '/place.txt', encoding='utf-8') as s:
+                    origin = next(line for line in s if line.startswith('origin ')).split()[1:4]
+                place = list(map(float, origin))
+            except (OSError, KeyError, ValueError, StopIteration):
+                rows.append(row)
+                continue
+            if any(not 0 <= body < len(chart) or seen(e, chart[body], place, half)
+                   for e, chart in zip(eyes, charts)):
                 rows.append(row)
     with open(f'{folder}/places.txt', 'w', encoding='utf-8') as f:
         f.write('\n'.join(rows + lights) + '\n')
@@ -88,7 +113,7 @@ class Renderer:
             os.symlink(os.path.abspath(built), f'{work}/server/land.node')
         for n in set(os.listdir(f'{DATA}/server')) - set(os.listdir(f'{work}/server')):
             os.symlink(f'{DATA}/server/{n}', f'{work}/server/{n}')
-        subprocess.run(['node', f'{HERE}/views.mjs', f'{work}/cameras', now, os.path.abspath(views)], check=True, cwd=DATA, stdout=sys.stderr,
+        subprocess.run(['node', f'{HERE}/views.mjs', f'{work}/cameras', now, os.path.abspath(views), f'{work}/charts.json'], check=True, cwd=DATA, stdout=sys.stderr,
                        env={**base, **self.settings('gateway'), 'PERI_SITES': ','.join(cities), 'GAME_SERVER': f'{work}/server'})
         env = {**base, **self.settings('worker'), 'PERI_PLACE_FOLDER': work, 'PERI_SKY_CACHE': self.cache}
         env['PERI_CIV_PLACES'] = visible(f'{work}/cameras', env['PERI_CIV_PLACES'], work)
