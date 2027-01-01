@@ -54,6 +54,7 @@ struct Garden {
     // Long-term water availability varies by root, even within a single
     // exposed slope. Only the living tissue responds to local drought.
     float dormancy=0,stress=0;
+    float crownSeason=0.f;     // this camera's air, shared by every crown representation
     uint8_t leafFamily=0;
     static float waterStress(const Frame& site,float marsh){
         float storage=.229f+.273f*site.layers[8].origin-.196f*site.layers[9].origin+
@@ -726,7 +727,7 @@ struct Garden {
         view=parent.view;body=0;band=own;clipTo(view);
         focal=parent.focal;focus=parent.focus;lens=parent.lens;
         radialUp=parent.radialUp;sun=parent.sun;daylight=parent.daylight;
-        dormancy=parent.dormancy;currentWind=parent.currentWind;air=parent.air;
+        dormancy=parent.dormancy;crownSeason=parent.crownSeason;currentWind=parent.currentWind;air=parent.air;
         projecting=false;brush.active=brush.hidden=false;brush.strength=0.f;
         leafBin.resize(grid(band,16,8,leafColumns,leafOrigin));
         for(auto& bin:leafBin)bin.clear();
@@ -2544,8 +2545,11 @@ struct Garden {
     // brings it near. Exactly 1 at the usual lens and when the part is off.
     static float footLens(const Camera& c){return std::min(1.f,c.tanHalf/.55f);}
     #include "birch-fallen.hpp"
+    // Snow changes the paint of the leaves. Branch positions, the tips
+    // of the twigs and their cached shadow geometry follow the same
+    // long-term drought as the root, including the bare-tree override.
     IN_TREES void growTree(Vec base,Vec up,float height,float girth,float type,float amount,float fade,float dist,
-                  Dice dice,int species,const Collar* roots=nullptr,float crownSpan=0.f,float leaning=1.f,
+                  Dice dice,int species,float drought,const Collar* roots=nullptr,float crownSpan=0.f,float leaning=1.f,
                   const double* fixedRoot=nullptr)
 #ifdef PART_TREES
     {
@@ -2692,7 +2696,7 @@ struct Garden {
         auto calmNeck=[&](float t){return t<.603f?neck(t):blend(p2,calm,(t-.603f)/.319f);};
         Vec tips[88],tangent[88],still[88],give0[88],give1[88];
         float throat[88];
-        float span=spread*(1.f+stress*(pine?-.157f:.183f));
+        float span=spread*(1.f+drought*(pine?-.157f:.183f));
         for(int i=0;i<tree.count;i++){
             const auto& link=tree.links[i];
             const auto& joint=tree.joints[i];
@@ -2749,7 +2753,7 @@ struct Garden {
                 // Stop the taper at the aggregate terminal area.
                 // Thick limbs become needles and broad leaves through
                 // the same material junction, under the same bend.
-                float r=spread*link.size*(1.f-.161f*stress)*(1.f-.14f*fine);
+                float r=spread*link.size*(1.f-.161f*drought)*(1.f-.14f*fine);
                 tipR=std::min(tipR,r*(.021f*1.073f)*conductors(species,dice.h));
             }
             throat[i]=tipR;
@@ -2799,8 +2803,8 @@ struct Garden {
             if(emit&&!curved)segment(start,tip,baseR,tipR);
             if(!link.size)continue;
             if(collector.tracing){collector.give0=give0[i];collector.give1=give1[i];}
-            float r=spread*link.size*(1.f-.161f*stress),rise=r*link.aspect*(1.f-.231f*stress);
-            const float bare=std::clamp(stress-1.f,0.f,1.f);      // without leaves only the twigs are left
+            float r=spread*link.size*(1.f-.161f*drought),rise=r*link.aspect*(1.f-.231f*drought);
+            const float bare=std::clamp(drought-1.f,0.f,1.f);      // without leaves only the twigs are left
             r*=(1.f-.14f*fine)*(1.f-.62f*bare);
             Vec horizontal=step(scale(xdir,link.p.x),zdir,link.p.z);
             // Parallel transport the shoot's resting frame by the same
@@ -2826,13 +2830,13 @@ struct Garden {
         }
         if(collector.tracing){collector.slim=1.f;collector.give0=crest0;collector.give1=crest1;}
         if(collector.open)collector.shift=diff(leader,step(calm,up,Arboretum::apex(species)*height));
-        crown(leader,up,spread*Arboretum::tuft(species),spread*Arboretum::plumb(species),fade*(1.f-std::clamp(stress-1.f,0.f,1.f)*twigs),hue,species,dice.h^0x23711u,bend,
+        crown(leader,up,spread*Arboretum::tuft(species),spread*Arboretum::plumb(species),fade*(1.f-std::clamp(drought-1.f,0.f,1.f)*twigs),hue,species,dice.h^0x23711u,bend,
               &sky,tree.count,end);
         if(collector.tracing)return;
         if(collector.open&&collector.seen){
             double at[3]={view.nearEye[0]*1.e6+base.x,view.nearEye[1]*1.e6+base.y,view.nearEye[2]*1.e6+base.z};
             if(fixedRoot)for(int i=0;i<3;i++)at[i]=fixedRoot[i];
-            crownShade(at,up,height,girth,type,amount,born,species,spread,leaning);
+            crownShade(at,up,height,girth,type,amount,born,species,spread,leaning,drought);
         }
         collector.open=false;
     }
@@ -2903,7 +2907,7 @@ struct Garden {
         view=parent.view;body=0;band=own;clipTo(view);
         focal=.5f*view.h/view.tanHalf;focus=Focus{};lens=parent.lens;
         radialUp=parent.radialUp;sun=parent.sun;daylight=parent.daylight;
-        stress=parent.stress;dormancy=parent.dormancy;currentWind=parent.currentWind;air=parent.air;
+        stress=parent.stress;dormancy=parent.dormancy;crownSeason=parent.crownSeason;currentWind=parent.currentWind;air=parent.air;
     }
     void beginBranches(const Garden& parent){
         collector.reset(parent.view);
@@ -2918,7 +2922,7 @@ struct Garden {
         leftLimit=parent.leftLimit;rightLimit=parent.rightLimit;
         leftCap=parent.leftCap;rightCap=parent.rightCap;
         radialUp=parent.radialUp;sun=parent.sun;daylight=parent.daylight;
-        dormancy=parent.dormancy;currentWind=parent.currentWind;air=parent.air;
+        dormancy=parent.dormancy;crownSeason=parent.crownSeason;currentWind=parent.currentWind;air=parent.air;
         tiles.resize(grid(band,32,rowSize,columns,tileOrigin));
         for(auto& bin:tiles)bin.clear();
         list.clear();boles.clear();logs.clear();sprays.clear();
@@ -2957,7 +2961,7 @@ struct Garden {
             const Still pose(*this);
             collector.sources.reserve(160);
             constexpr float far=1.e7f;      // detail of the picture stays out of it
-            growTree(Vec{},up,height,girth,type,amount,1.f,far,born,species,nullptr,spread,leaning);
+            growTree(Vec{},up,height,girth,type,amount,1.f,far,born,species,stress,nullptr,spread,leaning);
             made=std::make_shared<const TreeKeep::Buds>(collector.sources.begin(),collector.sources.end());
         }
         return TreeKeep::keep(root,born.h,std::move(made));
@@ -2968,7 +2972,7 @@ struct Garden {
     // Gives the shoots of this tree their two maps. Those that do not exist
     // yet are only described here, see CrownKeep::wait.
     std::shared_ptr<CrownShade> crownShade(const double* origin,Vec up,float height,float girth,float type,float amount,
-                                           Dice born,int species,float spread,float leaning){
+                                           Dice born,int species,float spread,float leaning,float drought){
         auto job=std::make_shared<CrownShade>();
         const uint32_t key=born.h;
         const bool moving=ephemeris::enabled();
@@ -2986,7 +2990,7 @@ struct Garden {
         if(!mine[0]&&!mine[1])return {};
         for(int i=0;i<3;i++)job->root[i]=origin[i];
         job->up=up;job->height=height;job->girth=girth;job->type=type;job->amount=amount;
-        job->spread=spread;job->leaning=leaning;job->stress=stress;job->seed=key;
+        job->spread=spread;job->leaning=leaning;job->stress=drought;job->seed=key;
         job->species=species;job->family=leafFamily;
         job->moving=moving;job->turn=turn;job->tick=tick;
         for(int i=0;i<2;i++)if(mine[i])job->kept[i]=kept[i];
@@ -3102,7 +3106,7 @@ struct Garden {
                     if(r2<.0025f||r2>=extent*extent||!TreeRange::owns(seed.at,axis))continue;
                     const auto& q=source->trees[k];
                     if(!crosses(diff(step(v,q.up,q.height*.624f),middle),receiving+q.height*.8f+q.spread+.5f))continue;
-                    stress=q.aridity;
+                    stress=q.aridity;      // a shadow donor only supplies static branch geometry
                     leafFamily=q.family;
                     const auto parts=stillTree(seed.at,q.up,q.height,q.girth,q.pine?.11f:q.fan?.96f:.437f,
                                                q.amount,Dice{q.branchKey},q.form,q.spread,q.bow());
@@ -3193,11 +3197,11 @@ struct Garden {
             const auto& root=buf.positions[pick.at];
             const auto& q=buf.trees[pick.at];
             const Vec base=pick.base;const float dist=pick.dist;
-            stress=q.aridity;
+            stress=buf.stress(q,crownSeason);
             leafFamily=q.family;
             float show=TreeRange::detail(c,dist,q.height);
             growTree(base,q.up,q.height,q.girth,q.pine?.11f:q.fan?.96f:.437f,
-                     q.amount,show,dist,Dice{q.branchKey},q.form,dist*footLens(c)<38.f?&buf.collar(pick.at):nullptr,
+                     q.amount,show,dist,Dice{q.branchKey},q.form,q.aridity,dist*footLens(c)<38.f?&buf.collar(pick.at):nullptr,
                      q.spread,q.bow(),root.at);
             leafFamily=0;
             if(q.bowed<=0.f)fallen(base,q.terrainNormal,q.height,q.girth,dist,q.branchKey,q.form,birch::on()&&birch::is(q.family));
@@ -5395,7 +5399,7 @@ struct Garden {
                 float r=q.spread*shape.r*(q.pine?.884f:1.f);
                 float h=q.height*shape.h*(q.pine?.947f:1.f);
                 const auto& leaf=bladeSense::types[k];
-                Vec pigment=bladeSense::paint(k,q.hue,q.aridity,q.family);
+                Vec pigment=bladeSense::paint(k,q.hue,tile->stress(q,crownSeason),q.family);
                 // One response to the sky and one to each stellar
                 // direction, before the water receives their flux.
                 Vec view=step(center,f.up,2.f*std::clamp(f.altitude-7790.f-float(head),0.f,137.f));
@@ -5506,6 +5510,7 @@ struct Garden {
         clipTo(c);
         sprigs.clear();fans.clear();sheds.clear();
         view=c;view.pos={};body=frame.id;
+        if(body==0)crownSeason=landplants::yearly(ephemeris::solarFrame(c).date(ephemeris::enabled()?c.preciseTime():0.));
         if(body==0)lens=GroveLens(frame);
         stress=dormancy=body==0?climate::annual().drought(frame.up):0.f;
         if(body==0&&ecology::ready()){

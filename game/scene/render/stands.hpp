@@ -143,11 +143,16 @@ struct TreeRange{
         Vec terrainNormal;
         const civ::Bed* bed=nullptr;
         float bowed=0.f;float bow()const{return bowed>0.f?bowed:lean/255.f;}      // bowed: a stem that leans more than its place in a wood asks for (palms)
+        uint32_t climate=0;      // one-based, in the padding following bowed
     };
     struct Tile {
         int axis,side,i,j;
         double anchor[3];
         std::vector<Bough> trees;
+        std::vector<landplants::CrownClimate> climates;
+        float stress(const Bough& q,float air)const{
+            return q.climate?climates[q.climate-1].stress(q.aridity,air):q.aridity;
+        }
         // The conventional float anchor is sufficient for a remote
         // footprint. Preserve the same root in doubles for the near
         // camera and the articulated skeleton used by all pilots.
@@ -267,7 +272,7 @@ struct TreeRange{
             for(double& v:anchor)v*=1.+8360./R;
             auto town=metropolis::conurbation::forestDistrict(anchor);
             Vec low{1.e9f,1.e9f,1.e9f},high{-1.e9f,-1.e9f,-1.e9f};
-            trees.clear();positions.clear();std::fill_n(row,TreeRange::side+1,uint16_t(0));
+            trees.clear();climates.clear();positions.clear();std::fill_n(row,TreeRange::side+1,uint16_t(0));
             // The unsigned draw can equal exactly zero. A zero habitat
             // probability must still mean no stem in both solvers.
             const bool planted=!civ::growth().beds.empty()&&civ::growth().near(anchor,1.8*TreeRange::width);
@@ -333,10 +338,11 @@ struct TreeRange{
                     // one frame. Preserve its own drought on every path.
                     float drought=civDrought(site.up,state);
                     float aridity=drought*waterStress(site,site.riverCover*smooth1((14.f-site.riverMargin)*.0833f));
-                    if(known>0.f){      // broad leaves are off in the cold weeks, but for the evergreen ones; needles hold snow while it freezes
-                        const auto today=landplants::day(V(site.up));const float bare=known*(1.f-today.leaves.v[0]),held=known*today.held.v[0];
+                    landplants::CrownClimate climate{known};
+                    if(known>0.f){
+                        const auto today=landplants::day(V(site.up),0.f,&climate);const float bare=known*(1.f-today.leaves.v[0]);
                         const double broad=parent.deciduous+parent.savanna,green=parent.humid;
-                        if(!pine&&!palm&&bare>0.f&&draw(0x51c0de07u)*(broad+green)<broad)aridity=1.f+bare;else if(held>aridity)aridity=-held;
+                        if(!pine&&!palm&&bare>0.f&&draw(0x51c0de07u)*(broad+green)<broad)aridity=1.f+bare;
                     }
                     // One in some twenty old trees is dead and stands bare until a storm takes it.
                     if(!palm&&!canyonTree&&draw(0x6d1f2c93u)<.055f*age*age)aridity=2.f;
@@ -357,6 +363,11 @@ struct TreeRange{
                     trees.push_back({base,site.up,axis,height,spread,float(state.amount),hue,seed,girth,aridity,pine,fan,family,lean,bend,habit,
                                      form,branchKey,normal});
                     trees.back().bowed=bowed;
+                    // Dead and dry trees never receive a climate slot.
+                    if(known>0.f&&known*climate.white>aridity){
+                        climates.push_back(climate);
+                        trees.back().climate=uint32_t(climates.size());
+                    }
                     low={std::min(low.x,base.x),std::min(low.y,base.y),std::min(low.z,base.z)};
                     high={std::max(high.x,base.x),std::max(high.y,base.y),std::max(high.z,base.z)};
                 }
@@ -1281,13 +1292,13 @@ struct TreeRange{
                 resolved->focus=focalFrame;
                 hasResolved=true;
             }
-            resolved->stress=q.aridity;
+            resolved->stress=patch->stress(q,garden.crownSeason);
             resolved->leafFamily=q.family;
             Vec trunk=localBase;
             if(c.tanHalf/c.h<0x1p-16f)
                 trunk=resolved->focus.target(c,eye,patch->positions[&q-patch->trees.data()].at);
             resolved->growTree(trunk,q.up,q.height,q.girth,q.pine?.11f:q.fan?.96f:.437f,
-                               q.amount,show,dist,Dice{q.branchKey},q.form,Garden::footLens(c)<1.f&&dist*Garden::footLens(c)<38.f?&patch->collar(int(&q-patch->trees.data())):nullptr,q.spread,q.bow(),
+                               q.amount,show,dist,Dice{q.branchKey},q.form,q.aridity,Garden::footLens(c)<1.f&&dist*Garden::footLens(c)<38.f?&patch->collar(int(&q-patch->trees.data())):nullptr,q.spread,q.bow(),
                                patch->positions[&q-patch->trees.data()].at);
             resolved->leafFamily=0;
         }
@@ -1585,7 +1596,7 @@ struct TreeRange{
         Vec dark=Sprays::dark[species&3],bright=Sprays::bright[species&3];
         auto paint=[&](float x){
             Vec ink=Arboretum::tint(blend(dark,bright,x),color);
-            return garden.colorLeaves(ink,q.aridity);
+            return garden.colorLeaves(ink,patch->stress(q,garden.crownSeason));
         };
         float flush=.337f*.661f*(q.hue-.5f);
         Vec tint=paint(bladeSense::tissue[species]+flush);

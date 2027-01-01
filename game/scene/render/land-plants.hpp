@@ -57,11 +57,23 @@ struct Day {
     F inside=0.f,green=1.f,leaves=1.f,white=0.f,held=0.f;
     template<class Column> void dress(Column& c)const{c.bare=inside*(1.f-leaves);c.white=inside*white;c.held=inside*held;}
 };
-inline Day day(V n,F footprint=0.f){
+// These four terms belong to the root. Only the current temperature
+// changes while the same stand stays in memory. Keep the two products
+// in the same order as day() followed by the root's map coverage.
+struct CrownClimate {
+    float known=0.f,white=0.f,mean=0.f,swing=0.f;
+    float stress(float drought,float air)const{
+        const float u=std::clamp(((mean+swing*air)-274.f)*(-.125f),0.f,1.f);
+        const float held=known*(white*(u*u*(3.f-2.f*u)));
+        return held>drought?-held:drought;
+    }
+};
+inline Day day(V n,F footprint=0.f,CrownClimate* root=nullptr){
     using namespace landsheet;Day o;if(!on())return o;const Here here=at(n,footprint);o.inside=here.inside;if(!any(o.inside>0.f))return o;
     const float air=yearly(date.load(std::memory_order_relaxed));const F mean=here(warmth),swing=here(warmth_swing)*half(n);
     o.green=hi(here(plant_health)*(.15f+.85f*smooth(277.f,289.f,mean-swing)),.5f*smooth(.6f,.9f,here(wetness))*smooth(270.f,276.f,mean-swing));o.white=sat(here(snow)*(1.f/.12f));
     o.leaves=F(1.f);      // the crowns of the game cannot drop a leaf yet, they only paint it brown, and a wood in winter then looks dead: broad trees stay evergreen until they can
+    if(root){root->white=o.white.v[0];root->mean=mean.v[0];root->swing=swing.v[0];}
     o.held=o.white*smooth(274.f,266.f,mean+swing*air);return o;      // it falls off when the air thaws
 }
 // Grass that sleeps this day looks as grass that thirsts, and past 1 nothing in the ground wakes it: community::sleeping().

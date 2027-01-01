@@ -43,12 +43,14 @@ struct StandOptics {
         }
         float sky(float y)const{return std::clamp(foot+slope*(y-low),0.f,1.f);}
     };
-    struct Pigment {Vec power,normal;uint32_t form;const CrownForms::SunStudy* study;Vec bend,up;float height,level,leaves;Around around;};
+    struct Pigment {Vec power,normal;uint32_t form,climate;const CrownForms::SunStudy* study;Vec bend,up;float height,level,leaves;Around around;};
     struct Context {
         double eye[3];
         int axis,sign;
         const Camera& camera;
-        Context(const Camera& c):camera(c){
+        float air;
+        Context(const Garden& garden):camera(garden.view),air(garden.crownSeason){
+            const auto& c=camera;
             for(int i=0;i<3;i++)eye[i]=c.nearEye[i]*1.e6;
             axis=std::abs(eye[0])>std::abs(eye[1])?(std::abs(eye[0])>std::abs(eye[2])?0:2):
                   (std::abs(eye[1])>std::abs(eye[2])?1:2);
@@ -110,6 +112,18 @@ struct StandOptics {
         int i,j,axis,sign;
         double anchor[3];
         std::vector<Pigment> pigment;
+        // A page may outlive both its original tile and its original season.
+        // Store the undressed colour only for trees that can hold snow.
+        struct Frost {landplants::CrownClimate climate;Vec green;float drought;};
+        std::vector<Frost> frost;
+        Vec power(const Pigment& ink,float air)const{
+            if(!ink.climate)return ink.power;
+            const auto& f=frost[ink.climate-1];
+            const float dry=f.climate.stress(f.drought,air);
+            if(dry>=0.f)return ink.power;
+            const auto t=crownPopulation::senesce(f.green,dry);
+            return {t.x*t.x,t.y*t.y,t.z*t.z};
+        }
         Vec radial,east,north;
         // A direction as a turn over the six sides, and its climb for each metre along the ground.
         struct Bearing {float x,z,turn,rise;};
@@ -203,7 +217,12 @@ struct StandOptics {
                     Vec t=bladeSense::paint(q.form,q.hue,q.aridity,q.family);
                     Vec power{t.x*t.x,t.y*t.y,t.z*t.z};
                     lobes.push_back({p,q.axis,r*r,h*h,1.f/(reach*reach)});
-                    pigment.push_back({power,q.terrainNormal,uint32_t(q.form),&shape.sky,q.bend,q.up,q.height,level,1.f-.7f*std::clamp(q.aridity-1.f,0.f,1.f),Around()});
+                    uint32_t slot=0;
+                    if(q.climate){
+                        frost.push_back({tile->climates[q.climate-1],bladeSense::paint(q.form,q.hue,0.f,q.family),q.aridity});
+                        slot=uint32_t(frost.size());
+                    }
+                    pigment.push_back({power,q.terrainNormal,uint32_t(q.form),slot,&shape.sky,q.bend,q.up,q.height,level,1.f-.7f*std::clamp(q.aridity-1.f,0.f,1.f),Around()});
                     const float middle=dot3(p,this->radial);
                     feet.push_back({dot3(p,east),dot3(p,north),middle-level,middle+.80f*h,r});boxes.push_back({x0,x1,y0,y1,band,touches});
                 }
@@ -535,7 +554,7 @@ struct StandOptics {
                     if(primary)exposure+=open*lit(sun)*reaches(toSun);
                     if(second)warm+=open*lit(amber)*reaches(toAmber);
                     pole+=w*leaf.pole;
-                    power=step(power,ink.power,w);
+                    power=step(power,e.power(ink,c.air),w);
                     forward+=w*std::max(0.f,ahead[lane]);
                     mass+=w;
                     clear*=1.f-cover;
@@ -669,7 +688,7 @@ struct StandOptics {
                     linear+=w*leaf.linear;
                     polar+=w*leaf.square;
                     pole+=weight*leaf.pole;
-                    power=step(power,ink.power,weight);
+                    power=step(power,e.power(ink,c.air),weight);
                 }
             }
         }
@@ -750,7 +769,7 @@ struct StandOptics {
             const F start=lo(at+behind,limit),length=start-(at-before);
             const auto meets=live&(over<tall)&(gate>0.f)&(length>20.f);
             if(any(meets)){
-                if(!c)c=std::make_unique<Context>(garden.view);
+                if(!c)c=std::make_unique<Context>(garden);
                 Bundle column;
                 const F here=mask(F(1.f),meets);
                 for(int i=0;i<int(sizeof(F)/4);i++)if(here.v[i]>0.f){
@@ -781,7 +800,7 @@ struct StandOptics {
         auto visible=active&(gate>0.f)&(fraction>0.f);
         auto needed=visible|(active&(caustic>0.f));
         if(!any(needed))return;
-        Context c(garden.view);
+        Context c(garden);
         auto& state=foliage::flux;
         const auto& light=state.skyAtCrown();
         Vec sun=garden.sun,up=garden.radialUp;
