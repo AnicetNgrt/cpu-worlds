@@ -21,6 +21,7 @@
 #include "airflow.hpp"
 #include "rookery.hpp"
 #include "garden-band.hpp"
+#include "ground-rows.hpp"
 #include "river-echo.hpp"
 #include <vector>
 #include <memory>
@@ -4772,12 +4773,8 @@ struct Garden {
                         litterRoots.push_back({dir[0]*level,dir[1]*level,dir[2]*level});
                     }
                     Germ plant{site,record.dice.h,base,dice,dist,pad,range,layer,foot,fence};plant.share=share;
-                    // The strips of the far search are passing, theirs is not kept.
-                    Stock* kept=nullptr;
-                    if(!shown){
-                        if(!row.stocks)row.stocks.reset(new Stock[row.plants.size()]);
-                        kept=row.stocks.get()+(&record-row.plants.data());
-                    }
+                    if(!row.stocks)row.stocks.reset(new Stock[row.plants.size()]);
+                    Stock* kept=row.stocks.get()+(&record-row.plants.data());
                     if(body==0&&layer>=3){
                         for(int k=0;k<3;++k)plant.dir[k]=dir[k];
                         plant.radius=R+elevation;
@@ -4786,7 +4783,7 @@ struct Garden {
                     if(retain){
                         if(plants.size()<12288){
                             plant.stock=kept;
-                            if(kept&&held!=row.stocks.get()){held=row.stocks.get();stocked.push_back(row.stocks);}
+                            if(held!=row.stocks.get()){held=row.stocks.get();stocked.push_back(row.stocks);}
                             plants.push_back(plant);
                         }else retain=false;
                     }
@@ -4816,13 +4813,18 @@ struct Garden {
             // The order of sowing shows in single pixels. So the place in the whole list decides who sows a strip, not how many of them
             // this rectangle keeps, and every piece of the picture sows in the same order.
             if(coverFar(layer,layer+1))for(const auto& q:yard->strips[layer])if((slice<0||int((&q-yard->strips[layer].data())%sowSlices)==slice)&&coverHere(q,layer)){
-                auto& row=distantRow;const int u=(q.axis+1)%3,v=(q.axis+2)%3;
-                row.start=q.x0;row.row=q.j;row.plants.clear();row.beds.clear();row.fences.clear();row.stocks.reset();
-                SeedShell::visit<false>(q.axis,u,v,q.back?-1.:1.,R,cell,q.x0+shard,q.x0+31,shards,q.j,layer,body,
-                    [&](const int* index,const double* dir,Dice dice,float){
-                        if(q.mask>>(index[u]-q.x0)&1u)row.plants.push_back({{dir[0],dir[1],dir[2]},index[u],index[q.axis],dice,false,0,0,{}});
-                    });
-                sowRow(row,q.axis,u,v,q.j,q.x0,q.x0+31,q.mask);
+                const int u=(q.axis+1)%3,v=(q.axis+2)%3;
+                if(shards==4&&!(q.mask&(0x11111111u<<shard)))continue;
+                // Keep the entire world row. Only the camera's current mask
+                // decides which sites to survey and which plants to emit.
+                GroundRows<Ribbon>::visit({q.key,layer,shard,shards},[&](Ribbon& row){
+                    row.start=q.x0;row.row=q.j;
+                    row.plants.reserve(8);
+                    SeedShell::visit<false>(q.axis,u,v,q.back?-1.:1.,R,cell,q.x0+shard,q.x0+31,shards,q.j,layer,body,
+                        [&](const int* index,const double* dir,Dice dice,float){
+                            row.plants.push_back({{dir[0],dir[1],dir[2]},index[u],index[q.axis],dice,false,0,0,{}});
+                        });
+                },[&](Ribbon& row){sowRow(row,q.axis,u,v,q.j,q.x0,q.x0+31,q.mask);});
             }
         }
         measureSoil(frame);
@@ -5228,7 +5230,7 @@ struct Garden {
             int count=int(range/cell)+2;
             int i0=int(std::floor(eye[a]*R/(d*cell))),j0=int(std::floor(eye[b]*R/(d*cell)));
             const int start=i0-count+((shard-i0+count)&(shards-1));
-            auto lay=[&](const int* index,const double* dir,Dice dice,float onset,const bool far){
+            auto lay=[&](const int* index,const double* dir,Dice dice,float onset,const bool far,TalusSite* saved=nullptr){
                     if(body>=2&&terrace::weight(body,dir[0],dir[1],dir[2],2.*cell+1.)>.96)return;
                     auto relative=[&](double alt){
                         return Vec{float(dir[0]*(R+alt)-eye[0]),float(dir[1]*(R+alt)-eye[1]),float(dir[2]*(R+alt)-eye[2])};
@@ -5237,7 +5239,7 @@ struct Garden {
                     float z=dot3(plane,c.forward),x=dot3(plane,c.right),reach=float(cell*1.47+.94);
                     if(!far)if(z<-reach||std::abs(x)>z*c.tanHalf*float(c.w)/c.h+reach*1.84f)return;
                     const uint32_t hash=dice.h;
-                    auto& site=stones[hash&unsigned(stones.size()-1)];
+                    auto& site=saved?*saved:stones[hash&unsigned(stones.size()-1)];
                     float age=dice();
                     if(!site.key.matches(index,body*3+layer)){
                         if(body==0){
@@ -5344,8 +5346,25 @@ struct Garden {
             }
             if(coverFar(6+layer,7+layer))for(const auto& q:yard->strips[6+layer])if(coverHere(q,6+layer,3.2f+5.f*float(cell))){
                 const int u=(q.axis+1)%3,v=(q.axis+2)%3;
-                SeedShell::visit<true>(q.axis,u,v,q.back?-1.:1.,R,cell,q.x0+shard,q.x0+31,shards,q.j,layer,body,
-                [&](const int* i_,const double* d_,Dice s_,float o_){if(q.mask>>(i_[u]-q.x0)&1u)lay(i_,d_,s_,o_,true);});
+                if(shards==4&&!(q.mask&(0x11111111u<<shard)))continue;
+                // The other worlds have moving terrain. Keep their direct
+                // survey and share only the fixed rock beds of this world.
+                if(body!=0){
+                    SeedShell::visit<true>(q.axis,u,v,q.back?-1.:1.,R,cell,q.x0+shard,q.x0+31,shards,q.j,layer,body,
+                        [&](const int* i,const double* d,Dice s,float o){if(q.mask>>(i[u]-q.x0)&1u)lay(i,d,s,o,true);});
+                    continue;
+                }
+                struct Stone {int index[3];double dir[3];Dice dice;float onset;TalusSite site;};
+                using Row=std::vector<Stone>;
+                GroundRows<Row>::visit({q.key,layer,shard,shards},[&](Row& row){
+                    row.reserve(6);
+                    SeedShell::visit<true>(q.axis,u,v,q.back?-1.:1.,R,cell,q.x0+shard,q.x0+31,shards,q.j,layer,body,
+                        [&](const int* i,const double* d,Dice s,float o){
+                            row.push_back({{i[0],i[1],i[2]},{d[0],d[1],d[2]},s,o,{}});
+                        });
+                },[&](Row& row){
+                    for(auto& p:row)if(q.mask>>(p.index[u]-q.x0)&1u)lay(p.index,p.dir,p.dice,p.onset,true,&p.site);
+                });
             }
         }
     }

@@ -148,4 +148,3 @@
                q.bottom+far>=band.first&&q.top-far<=band.last&&q.right+far>=band.left&&q.left-far<=band.right;
     }
     bool coverFar(int from,int to)const{if(yard)for(int k=from;k<to;k++)if(!yard->strips[k].empty())return true;return false;}
-    Ribbon distantRow;
