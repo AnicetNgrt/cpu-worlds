@@ -1,5 +1,5 @@
 FAST = -ffast-math
-DRAWN = -std=c++20 -O2 -march=x86-64-v4 -fopenmp -w -DPERI_WEATHER -DPERI_NATIVE -I../game/scene -I../game/scene/render -I../game/scene/kit/civ/history/shared6 -I../game/scene/kit -I../game/scene/kit/extra  # with the game's own way of drawing
+DRAWN = -std=c++20 -O2 -ffp-contract=off -march=x86-64-v4 -fopenmp -w -DPERI_WEATHER -DPERI_NATIVE -I../game/scene -I../game/scene/render -I../game/scene/kit/civ/history/shared6 -I../game/scene/kit -I../game/scene/kit/extra  # with the game's own way of drawing
 .PHONY: aurelia rings gas_clouds heaps cloud_sheet globe_air globe_air_view skies sky_tile sky_view near_sky two_skies cloud_prefix cloud_projection cloud_support clouds air ring_blocks ring_view gas_deep eddies
 aurelia: $(OUT)/aurelia
 rings: $(OUT)/rings
