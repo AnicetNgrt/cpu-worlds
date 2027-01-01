@@ -684,7 +684,11 @@ static inline bool survey(){
 static inline int physicalWidth(){
     return survey()?wideN:(orbitalAperture()?1216:1152);
 }
-static inline int plateSize(){return survey()?wideSize:1216+2*chartPad;}
+// Reserve a shoulder on the orbital plate for the moving window.
+// Moving the centre by 64 samples preserves the 16-knot phase.
+static constexpr int orbitalSize=1440;
+static_assert(orbitalSize<=wideSize&&(orbitalSize-1216-2*chartPad)%32==0);
+static inline int plateSize(){return survey()?wideSize:orbitalSize;}
 // Footprint of translation through a 1/60 s box shutter. Once its RMS
 // spans several pressure planes, allocating more knots to observer
 // reconstruction no longer increases the resolved spatial bandwidth.
@@ -718,8 +722,21 @@ static inline float density(const Camera& c,bool wide=false){
         scale=.705f+fraction*(.705f*float(wideN-1216)/1216.f);
     }
     const float usual=std::min(limit,c.h*(scale/std::max(.1f,c.tanHalf)));
+    // A close observer sees a short pressure column. Bring the
+    // angular resolution back to full support over the first 469 km.
+    // The pixel footprint sets an independent floor for a narrow lens.
+    if(!wide&&c.w==1920&&c.h==1080&&atmosphere::fields[1].hasGyres()){
+        const float taper=std::min(1.f,c.tanHalf*(1.f/0.55f));
+        const float half=std::max(.0005f,c.tanHalf);
+        const float focus=0.368f-(0.368f-0.138f)*taper;
+        const auto* e=c.nearEye;
+        const float z=float(std::sqrt(e[0]*e[0]+e[1]*e[1]+e[2]*e[2])-R);
+        const float path=std::clamp(z*(1.f/.469f),0.f,1.f);
+        const float visible=usual*(.5f+.5f*path*path*path*path*path*(6.f-5.f*path));
+        return std::max(visible,c.h*(focus/half));
+    }
     if(!focused(c))return usual;
-    const float focusScale=wide?0.5730000f:0.2740000f;
+    constexpr float focusScale=.573f;
     // The lens already stores a bounded window. Keep its sample spacing
     // proportional to the angle per pixel down to the narrowest game lens.
     return std::max(usual,c.h*(focusScale/std::max(.0005f,c.tanHalf)));
@@ -739,12 +756,23 @@ static inline AngularWindow lens(const Camera& c,int face,bool wide){
         const float u=std::clamp(v*inv,-1.09f,1.09f);
         return (n*.625f)*u/(1.f+.25f*u*u);
     };
-    float x=at(p[(axis+1)%3]),y=at(p[(axis+2)%3]);
+    // Introduce the moving aperture gradually. The window alone is
+    // snapped to 16-knot groups. Its blend is evaluated about the
+    // continuous centre, so a change of storage cannot change the path.
+    const float a=std::clamp((n/float(wide?physicalWidth():chartN)-1.f)*(1.f/0.095f),0.f,1.f);
+    const float shift=a*a*(3.f-2.f*a);
+    float x=shift*at(p[(axis+1)%3]),y=shift*at(p[(axis+2)%3]);
     return {16.f*std::nearbyint(x/16.f),16.f*std::nearbyint(y/16.f),x,y};
 }
 static bool resolveInner(){
     static constexpr bool active=true;
     return active&&atmosphere::fields[1].hasGyres();
+}
+// The close atmosphere has a separate angular aperture. Leave the
+// distant plate and the low-density prefix lattice in their own units.
+static constexpr int nearSize=1216;
+static inline int extent(bool wide){
+    return wide?plateSize():(resolveInner()?nearSize:chartSize);
 }
 static inline float shoulderOfChart(){
     // The projected major axis of a chart at its closest corner is
@@ -768,7 +796,7 @@ static inline F missedWindow(const Camera& c,V d,bool wide){
             return (.625f*n)*q/(1+.25f*q*q);
         };
         F dist=hi(absF(projected(u)-at.cx),absF(projected(v)-at.cy));
-        float r=.5f*(wide?plateSize():chartSize)-24;
+        float r=.5f*extent(wide)-24;
         cut=hi(cut,cover*smooth(r-48,r,dist));
     };
     edge(0,d.x,d.y,d.z);edge(2,d.y,d.z,d.x);edge(4,d.z,d.x,d.y);
@@ -784,7 +812,7 @@ static constexpr int lines=chartLines/beamY;
 static_assert((lanes==8||lanes==16)&&chartSize%beamX==0&&chartSize%beamY==0);
 static_assert(chartLines>=32&&!(chartLines&(chartLines-1)));
 static inline V worldBeam(const Camera& c,int face,int kx,int ky,int stride,bool shifted,bool wide=false){
-    const float h=.5f*(wide?plateSize():chartSize),scale=2/density(c,wide);
+    const float h=.5f*extent(wide),scale=2/density(c,wide);
     const auto offset=lens(c,face,wide);
     F x,y;
     for(int lane=0;lane<lanes;lane++){
@@ -1406,7 +1434,18 @@ struct SharedBeams {
     // Antipodal charts fold onto the same slots. The view assigns each
     // slot to exactly one hemisphere for this frame. A query on the
     // opposite side always evaluates privately and cannot alias it.
-    static constexpr int count=wideOffset+3*wideCols*wideRows;
+    static constexpr int end=wideOffset+3*wideCols*wideRows;
+    // Single-pass integration never needs the intermediate pressure
+    // grids. Reuse those transient slots. Keep both the unfiltered
+    // edge rays and the persistent orbital history disjoint.
+    static constexpr int apertures=3*(nearSize/beamX)*(nearSize/beamY);
+    static constexpr int count=end+std::max(0,apertures+edgeSlots-wideOffset);
+    static_assert(nearSize<=wideSize&&(nearSize-chartSize)%32==0);
+    static constexpr int nearAddress(int packed){
+        if(packed>=filters)packed+=edgeSlots;
+        if(packed>=wideOffset)packed+=end-wideOffset;
+        return packed;
+    }
     // At most two cameras. As support or the amount of data carried per
     // node increases, use independent local evaluation beyond the cap.
     static constexpr size_t budget=552u<<20;
@@ -1429,7 +1468,7 @@ struct SharedBeams {
                 std::memset(generation,0,sizeof(generation));
                 tag=1;
             }
-            hold.bind(c,count-earlyOffset+filters);
+            hold.bind(c,end-earlyOffset+filters);
             owner=c;
         }
         enum class Ticket:unsigned {ready,solver,later,local};
@@ -1793,7 +1832,7 @@ inline void accumulate(Beam& cache,const Camera& cam,int kx,int ky,V d,F p,
     }
     auto history=[&](int plane){
         Fixed::Slot s;
-        if(cache.shared&&unsigned(address)<SharedBeams::count-SharedBeams::earlyOffset+SharedBeams::filters)
+        if(cache.shared&&unsigned(address)<SharedBeams::end-SharedBeams::earlyOffset+SharedBeams::filters)
             s=cache.shared->hold.get(address,bin,plane,clock!=4);
         // Keep antipodal pressure frames distinct in folded plates.
         if(address>=SharedBeams::wideOffset-SharedBeams::earlyOffset+SharedBeams::filters&&
@@ -1965,20 +2004,22 @@ inline __attribute__((noinline)) bool node(Beam& cache,const Camera& cam,int kx,
     auto& t=cache.layer[slot][kx];
     const int tag=ky+1+(cache.face+(wide?6:0))*wideSize;
     if(cache.row[slot][kx]!=tag){
-        const int rows=wide?plateSize()/beamY:SharedBeams::rows;
-        const int cols=wide?plateSize()/beamX:SharedBeams::cols;
+        const int rows=extent(wide)/beamY;
+        const int cols=extent(wide)/beamX;
         int address=(ky+cache.face*rows)*cols+kx;
         bool shared=cache.shared&&unsigned(kx)<cols&&unsigned(ky)<rows;
-        if(wide&&shared){
+        if(shared&&(wide||resolveInner())){
             const int axis=cache.face>>1;
             const bool back=(cache.face&1)!=0;
             const int tx=back?cols-1-kx:kx;
             const int ty=back?rows-1-ky:ky;
-            address=SharedBeams::wideOffset+(ty+axis*rows)*cols+tx;
+            address=(ty+axis*rows)*cols+tx;
+            if(wide)address+=SharedBeams::wideOffset;
+            else address=SharedBeams::nearAddress(address);
             const float f[]={cam.forward.x,cam.forward.y,cam.forward.z};
-            float a=f[axis]*density(cam,true);
-            float b=f[(axis+1)%3]*(2*tx*beamX+beamX-plateSize());
-            float c=f[(axis+2)%3]*(2*ty*beamY+beamY-plateSize());
+            float a=f[axis]*density(cam,wide);
+            float b=f[(axis+1)%3]*(2*tx*beamX+beamX-extent(wide));
+            float c=f[(axis+2)%3]*(2*ty*beamY+beamY-extent(wide));
             shared=back==(a+b+c<0);
         }
         using Ticket=SharedBeams::Bank::Ticket;
@@ -1995,8 +2036,36 @@ inline __attribute__((noinline)) bool node(Beam& cache,const Camera& cam,int kx,
             hold+=SharedBeams::filters-SharedBeams::earlyOffset;
             band.origin=0;
             band.grade=support(cam);
-        }else t=prefix<1>(cache,cam,kx,ky);
-        accumulate(cache,cam,kx,ky,d,p,band,2,shared?hold:-1,t);
+        }
+        if(!wide&&resolveInner()){
+            // One ray through the entire atmosphere. At normal zoom,
+            // stationary pressure samples can still share time knots.
+            // Overlap the two integrals across the lens transition.
+            const float wideCone=std::clamp((cam.tanHalf-0.516f)*(1.f/(0.548f-0.516f)),0.f,1.f);
+            const float phase=wideCone*wideCone*(3.f-2.f*wideCone);
+            const bool anchor=phase>0.f&&!cache.film.sky.enabled&&
+                              (cache.film.sensor.active||Fixed::accept(cam));
+            if(!anchor || phase<1.f){
+                V sample(0); F limit=100000;
+                const F cone=(2.f*cam.tanHalf/cam.h)*hi(.00001f,dot(d,V(cam.forward)));
+                march(d,cone,sample,limit,&t,nullptr,nullptr,cache.face>>1);
+            }
+            if(anchor){
+                Transfer fixed{V(0),F(1),F(100000)};
+                // The time lattice uses the original centred address.
+                // Outside it, evaluate the same integral privately.
+                const int ix=kx-(nearSize-chartSize)/(2*beamX);
+                const int iy=ky-(nearSize-chartSize)/(2*beamY);
+                const bool valid=unsigned(ix)<SharedBeams::cols&&unsigned(iy)<SharedBeams::rows;
+                const int key=(iy+cache.face*SharedBeams::rows)*SharedBeams::cols+ix;
+                const Span whole{1,0,1.e6f};
+                accumulate(cache,cam,ix,iy,d,1.732f*cam.tanHalf/cam.h,whole,2,shared&&valid?key:-1,fixed);
+                t=phase>=1.f?fixed:choose(t,fixed,F(phase));
+            }
+        }else{
+            if(!wide)t=prefix<1>(cache,cam,kx,ky);
+            accumulate(cache,cam,kx,ky,d,p,band,2,shared?hold:-1,t);
+        }
         if(status==Ticket::solver)cache.shared->finish(address,t);
     }
     return true;
@@ -2033,12 +2102,12 @@ __attribute__((noinline)) Transfer resolveChart(Beam& a,const Camera& c,int face
     F scale=density(c,wide)*.625f;
     auto chart=[&](F x){
         F q=lo(1.09f,hi(-1.09f,x*inv));
-        return .5f*(wide?plateSize():chartSize)+scale*q/(1+.25f*q*q);
+        return .5f*extent(wide)+scale*q/(1+.25f*q*q);
     };
     F gx=chart(u),gy=chart(v);
     if(focused(c)){
         auto region=lens(c,face,wide);
-        float limit=(wide?plateSize():chartSize)-12;
+        float limit=extent(wide)-12;
         gx=hi(12,lo(limit,gx-region.x));gy=hi(12,lo(limit,gy-region.y));
     }
     // Express the instantaneous ray in the chart of the pressure
@@ -2105,12 +2174,12 @@ __attribute__((noinline)) Transfer resolveChart(Beam& a,const Camera& c,int face
         float xSlope=gx.v[lanes-1]-gx.v[0],ySlope=gy.v[lanes-1]-gy.v[0];
         if(std::abs(xSlope)>=std::abs(ySlope)){
             const int extension=xSlope<0?x0-1:x1+1;
-            if(unsigned(extension)<(wide?plateSize()/beamX:SharedBeams::cols)){
+            if(unsigned(extension)<(extent(wide)/beamX)){
                 for(int j=y0;j<=y1;j++)node(a,c,extension,j,true,wide);
             }
         }else{
             const int extension=ySlope<0?y0-1:y1+1;
-            if(unsigned(extension)<(wide?plateSize()/beamY:SharedBeams::rows)){
+            if(unsigned(extension)<(extent(wide)/beamY)){
                 for(int k=x0;k<=x1;k++)node(a,c,k,extension,true,wide);
             }
         }
