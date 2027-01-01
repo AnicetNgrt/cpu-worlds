@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
   const Kind& kind = kind_of(profile); const Sky sky = sky_of(kind); const std::string folder = argv[3];
   if (how == "eddy") {
     if (profile != "land" && profile != "marine")
-      return fprintf(stderr, "eddy requires a land or marine mixed layer\n"), 2;
+      return fprintf(stderr, "eddy requires a boundary layer\n"), 2;
     const int minute = atoi(argv[4]);
     auto b = read_state(sky, folder, minute);
     blow(b, kind);
@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
   for (int y = 0; y < many; y++) for (int x = 0; x < many; x++) lumps.push_back({(x + .5 + .35 * disturbance(3, 0, x, y)) * wide / many, (y + .5 + .35 * disturbance(4, 0, x, y)) * wide / many});
   b.each([&](int64_t i, int64_t j, int64_t k, int64_t a) {
     const double e = earthly(std::log(b.p0[k] / 1e5)), h = b.height(k); double q = kind.damp.at(e); if (kind.share) q = std::min(q * b.saturated(k, b.T0[k]), kind.most_damp);
-    b.now[U][a] = float(b.wind[k]); b.now[V][a] = float(kind.sideways * std::min(h / 2000, 1.0) * (kind.share ? 1 : .5)); b.now[VAPOUR][a] = float(q); if (h - kind.bottom < 1700) b.now[HEAT][a] = float(.1 * disturbance(7, int(k), i, j));
+    b.now[U][a] = float(b.wind[k]); b.now[V][a] = float(kind.sideways * std::min(h / 2000, 1.0) * (kind.share ? 1 : .5)); b.now[VAPOUR][a] = float(q); if (profile != "streak" && h - kind.bottom < 1700) b.now[HEAT][a] = float(.1 * disturbance(7, int(k), i, j));
     for (auto& l : lumps) { double dx = std::fabs((double(i) + .5) * b.dx - l.x), dy = std::fabs((double(j) + .5) * b.dx - l.y); dx = std::min(dx, wide - dx); dy = std::min(dy, wide - dy); const double r = std::sqrt((dx * dx + dy * dy) / 25e6 + std::pow((h - kind.lumps_z) / 1200, 2)); if (r < 1) b.now[HEAT][a] += float(kind.lumps * std::pow(std::cos(r * M_PI / 2), 2)); }
   });
   run(b, kind, folder, 0, atof(argv[7]), true);

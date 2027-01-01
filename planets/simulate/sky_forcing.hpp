@@ -4,7 +4,7 @@
 #include "skies.hpp"
 namespace cw {
 struct SkyForcing {
-  bool land, ice;
+  bool land, ice, shade=false;
   vector<float> surface;
   // A periodic perturbation with power over a range of physical scales.
   // Keep the same phases, parcels and ground if the grid is refined.
@@ -34,6 +34,26 @@ struct SkyForcing {
   // Ice in a cold, weakly stable layer. Vary humidity
   // independently above and below the generating cells. A displaced
   // parcel carries its original potential temperature into the layer.
+  // Vapour fed by horizontal convergence in the upper troposphere.
+  // A shear across the source layer separates ice generated at different
+  // heights. Falling crystals continue to drift through the layers below.
+  static void fallStreaks(CloudBlock& b) {
+    const auto source=patch(b,931,78300.), edge=patch(b,937,28600.);
+    const auto upper=patch(b,941,23600.), lower=patch(b,947,19100.);
+    const auto rising=patch(b,953,12500.), cross=patch(b,967,58100.);
+    b.each([&](int64_t i,int64_t j,int64_t k,int64_t a){
+      const size_t p=size_t(j*b.n+i);
+      const double z=b.height(k), h=(z-8640.)/610.;
+      const double layer=std::exp(-.57*h*h), tilt=std::tanh(1.33*h);
+      const double humidity=.109*source[p]+.038*edge[p]+
+        .043*(upper[p]+lower[p]+tilt*(upper[p]-lower[p]));
+      b.now[VAPOUR][a]*=float(std::max(.18,1.+humidity));
+      b.now[HEAT][a]-=float(.19*rising[p]*layer);
+      b.now[W][a]+=float(.16*rising[p]*layer);
+      b.now[V][a]+=float((1.71+3.4*cross[p])*tilt+2.7*source[p]+1.2*edge[p]*layer);
+      b.now[U][a]+=float((4.21+1.7*edge[p])*tilt+3.3*cross[p]);
+    });
+  }
   static void crystals(CloudBlock& b) {
     const auto source = patch(b, 271), lower = patch(b, 283), upper = patch(b, 293);
     const auto wave = patch(b, 307), impulse = patch(b, 311);
@@ -86,7 +106,145 @@ struct SkyForcing {
       b.now[HEAT][a]+=float(.24*(q[u]*s[k]-p[u]*c[k]));
     });
   }
-  SkyForcing(CloudBlock& b, const std::string& kind, bool start) : land(kind=="land"), ice(kind=="cirrus") {
+  // A displaced inversion carries both the temperature and moisture profiles.
+  void suspended(CloudBlock& b, bool start) {
+    surface=patch(b,859,12500.);
+    if(!start)return;
+    const auto waves=patch(b,883,15100.),small=patch(b,887,4370.);
+    const auto vapour=patch(b,907,8770.),lateral=patch(b,911,12700.);
+    const auto along=patch(b,919,16100.);
+    const auto k=kind_of("shelf");
+    const double lid=1370.;
+    b.each([&](int64_t i,int64_t j,int64_t l,int64_t a){
+      const size_t p=size_t(j*b.n+i);
+      const double z=earthly(std::log(b.p0[l]/1.e5));
+      const double h=std::clamp(z/lid,0.,1.5);
+      const double plume=std::min(h,1.)*std::clamp((1.5-h)*2.,0.,1.);
+      const double dz=plume*(111.*waves[p]+64.*small[p]);
+      const double q=(z-dz)/lid;
+      const double centre=std::max(0.,1.-6.4*(q-.84)*(q-.84));
+      const double dq=.00162*centre*(.82*vapour[p]+.36*surface[p]+.18*small[p]);
+      b.now[VAPOUR][a]=float(k.damp.at(z-dz)+dq);
+      b.now[HEAT][a]+=float(k.potential(z-dz)-k.potential(z)+b.heavy*b.th0[l]*dq);
+      b.now[U][a]+=float(2.7*along[p]*std::min(1.,h));
+      b.now[V][a]+=float(2.8*lateral[p]*std::min(1.,h));
+      b.now[W][a]+=float(.38*small[p]*plume);
+    });
+  }
+
+  // A finite mixed layer with moist and dry sectors and a sheared top.
+  // Advect air on the mesh. Only surface exchange, not cloud shape or
+  // column cover, is prescribed after initialization.
+  void afternoon(CloudBlock& b, const std::string& kind, bool start) {
+    land=true; shade=true;
+    surface=patch(b,661,14300.);
+    if(!start)return;
+    const auto& k=kind_of(kind);
+    const auto moist=patch(b,613,24600.), cell=patch(b,659,7600.);
+    const auto lid=patch(b,641,15800.), flow=patch(b,673,19200.);
+    b.each([&](int64_t i,int64_t j,int64_t l,int64_t a){
+      const size_t p=size_t(j*b.n+i);
+      const double z=earthly(std::log(b.p0[l]/1.e5)), h=z/2050.;
+      const double ramp=std::min(h,1.)*std::clamp((1.6-h)/.6,0.,1.);
+      const double lift=ramp*(124.*lid[p]+60.*moist[p]+52.*cell[p]);
+      const double under=std::clamp((2350.-(z-lift))/910.,0.,1.);
+      const double dq=(.00205*moist[p]+.00071*cell[p])*under;
+      b.now[VAPOUR][a]=float(k.damp.at(z-lift)+dq);
+      b.now[HEAT][a]+=float(k.potential(z-lift)-k.potential(z)+b.heavy*b.th0[l]*dq+.44*under*surface[p]);
+      b.now[V][a]+=float(under*.9*cell[p]+ramp*(2.5*flow[p]+1.5));
+      b.now[U][a]+=float(under*(1.15*lid[p]-.5*surface[p]));
+    });
+  }
+  // Radiatively driven low cloud. Rain is allowed to fall through
+  // the inversion. Across a moist front, the warm sector supplies
+  // stronger entrainment, and wind shear turns the rising parcels.
+  void marineFront(CloudBlock& b,bool start){
+    const int seed=1153;
+    surface=patch(b,seed,62800.);
+    if(!start)return;
+    const auto front=patch(b,seed+7,79900.),wind=patch(b,seed+9,38300.);
+    const auto sea=patch(b,seed+17,54600.),stream=patch(b,seed+43,33100.);
+    const auto moisture=patch(b,seed+15,12780.),curls=patch(b,seed+11,6840.);
+    const auto heat=patch(b,seed+23,9300.);
+    const auto k=kind_of("curl");
+    const double lid=1820.;
+    b.each([&](int64_t i,int64_t j,int64_t l,int64_t a){
+      const size_t p=size_t(j*b.n+i);
+      const double z=earthly(std::log(b.p0[l]/1.e5)),h=z/lid;
+      const double w=std::tanh(.84*front[p]+.4*surface[p]);
+      const double depth=1.38*(.83+.37*w);
+      const double humidity=.47*sea[p]+.35*surface[p]+.46*moisture[p]+.28*heat[p];
+      const double plume=std::clamp(std::min(h,1.)*(1.6-h)*2.,0.,1.);
+      const double displacement=plume*depth*(128.*w+68.*stream[p]+28.*curls[p]+17.*heat[p]);
+      const double offset=z-displacement;
+      const double dq=.00144*humidity*std::clamp((1.38-offset/lid)*2.,0.,1.)*(1.-.33*std::abs(w));
+      b.now[VAPOUR][a]=float(std::max(.00004,k.damp.at(offset)+dq));
+      b.now[HEAT][a]=float(k.potential(offset)-k.potential(z)+b.heavy*b.th0[l]*dq+.41*heat[p]*std::max(0.,1.-h));
+      b.now[U][a]+=float(2.84*wind[p]+3.1*w*plume+1.85*stream[p]*std::min(h,1.));
+      b.now[V][a]+=float(2.9*surface[p]+1.8*wind[p]*plume+1.41*curls[p]*std::min(h,1.));
+      b.now[W][a]+=float(.78*(curls[p]+.68*heat[p])*plume);
+    });
+  }
+  // A converging boundary in the inflow. In the moving frame the
+  // vertical velocity is obtained from pressure projection. The cold
+  // downdrafts and outflow boundaries then evolve with precipitation.
+  void front(CloudBlock& b,bool start){
+    surface=patch(b,853,23100.);
+    if(!start)return;
+    const auto gust=patch(b,883,31000.),dry=patch(b,877,21400.);
+    const auto wave=patch(b,941,14200.),stream=patch(b,953,40800.);
+    b.each([&](int64_t i,int64_t j,int64_t k,int64_t a){
+      const size_t p=size_t(j*b.n+i);
+      const double z=b.height(k);
+      const double depth=std::max(0.,1.-z/3650.);
+      const double turn=std::min(1.,z/3600.);
+      const double line=2.*M_PI*(double(j)+.5)/double(b.n)+.49*gust[p];
+      const double convergence=std::cos(line);
+      const double rise=std::max(0.,1.-std::pow((z-1340.)/1370.,2));
+      const double humidity=std::max(-.0012, (.0013*dry[p]+.0007*convergence)*depth);
+      b.now[VAPOUR][a]+=float(humidity);
+      b.now[HEAT][a]+=float((2.15*wave[p]+1.82*convergence+.75*gust[p])*rise
+          +b.heavy*b.th0[k]*humidity);
+      b.now[V][a]+=float(-6.1*depth*std::sin(line)+2.4*gust[p]*turn);
+      b.now[U][a]+=float(3.2*stream[p]*(1.-.53*turn));
+    });
+  }
+  // Organise cumulus congestus along convergent branches of
+  // the low-level flow. The upper, dry air tilts the rising
+  // columns. Rain cools their outflows in the moist solver.
+  void tradeCumulus(CloudBlock& b,bool start){
+    surface=patch(b,1381,21400.);
+    if(!start)return;
+    const auto moisture=patch(b,1397,32100.),cap=patch(b,1399,12800.);
+    const auto lift=patch(b,1433,7800.),small=patch(b,1439,3240.);
+    const auto breeze=patch(b,1481,42100.),cross=patch(b,1487,26100.);
+    const auto kind=kind_of("congestus");
+    b.each([&](int64_t i,int64_t j,int64_t k,int64_t a){
+      const size_t p=size_t(j*b.n+i);
+      const double z=b.height(k), u=std::min(1.,z/4400.);
+      const double layer=std::clamp(1.34-z/3510.,0.,1.);
+      const double rise=std::max(0.,1.-std::pow((z-1250.)/1240.,2));
+      const double offset=earthly(std::log(b.p0[k]/1.e5));
+      const double displaced=offset-(layer*(210.*moisture[p]+120.*cap[p])+45.*small[p])*rise;
+      const double cloud=std::tanh(.74*moisture[p]+.56*cap[p]+.32*lift[p]);
+      const double humidity=std::max(-.00195,kind.damp.at(displaced)-kind.damp.at(offset)+
+        layer*(.00143*cloud+.00051*small[p]+.00076*surface[p]));
+      b.now[VAPOUR][a]+=float(humidity);
+      b.now[HEAT][a]+=float((.97*lift[p]+.76*cap[p]+.41*small[p]+.31*cloud)*rise
+        +kind.potential(displaced)-kind.potential(offset)+b.heavy*b.th0[k]*humidity);
+      b.now[V][a]+=float(1.58*cross[p]+(4.5+1.57*breeze[p])*u-2.1*surface[p]*layer);
+      b.now[U][a]+=float(3.21*breeze[p]+1.34*cap[p]*layer-.91*cross[p]*u);
+      b.now[W][a]+=float((.83*lift[p]+.58*small[p])*rise);
+    });
+  }
+
+  SkyForcing(CloudBlock& b, const std::string& kind, bool start) : land(kind=="land"), ice(kind=="cirrus"||kind=="streak") {
+    if(kind=="congestus"){tradeCumulus(b,start);return;}
+    if(kind=="streak"){if(start)fallStreaks(b); return;}
+    if (kind=="gaps") { afternoon(b,kind,start); return; }
+    if (kind=="squall"){front(b,start);return;}
+    if(kind=="shelf"){suspended(b,start);return;}
+    if(kind=="curl"){marineFront(b,start);return;}
     if (ice && start) crystals(b);
     if (ice && !start && b.dx<100.) wavePacket(b);
     if (!land && kind!="marine") return;
@@ -125,6 +283,16 @@ struct SkyForcing {
       const double u = std::hypot(b.now[U][a] + b.sky.along, double(b.now[V][a]), .5);
       const double d = dt * u * b.sky.rub / b.dz * (land ? 3.2 : .58) * s;
       b.now[HEAT][a] += float(d);
+      if(shade) {
+        // Noon shading by the column's liquid water cuts both sensible
+        // and latent surface flux, leaving less heat to seed new thermals.
+        double water=0.;
+        for(int64_t l=0;l<b.m;++l)
+          water+=std::max(0.f,b.now[CLOUD][a+l*b.sheet]) * b.dz*b.rho[l];
+        const double loss=dt*u*b.sky.rub/b.dz*(1.-std::exp(-42.*water));
+        b.now[HEAT][a]-=float(loss*1.65);
+        b.now[VAPOUR][a]-=float(loss*.0028);
+      }
       b.now[VAPOUR][a] += float(ratio*d);
     }
   }

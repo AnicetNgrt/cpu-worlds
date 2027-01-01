@@ -118,6 +118,27 @@ make ridge_cloud sky_mixing cloud_prefix
 python3 live/pelagos_convection.py skies-of-pelagos.near convection.near
 ```
 
+The next forecast starts from `convection.near`. Six additional moist-air
+simulations supply broken inland cloud, a capped marine layer, open cells along
+a front, sheared thunderstorms, falling ice and deep cumulus. Each starts on a
+128 by 128 horizontal grid. Storms grow to 256 by 256 and the others to 512 by
+512. The 25 light fields and the rain and extinction volumes are prepared here.
+
+The global forecast advances saturated area on the six connected faces for
+264 steps of 256 seconds. Wind and rain-driven outflows redistribute that area.
+The solver checks conservation using cell areas on the sphere. The packer
+then measures how much light the actual columns transmit. The renderer uses
+those same columns when it builds the lower resolution projections.
+
+```sh
+make ridge_cloud sky_mixing organisation cloud_prefix
+python3 live/pelagos_marine.py convection.near marine.near
+```
+
+With `--tiles DIR`, the script checks and reuses `gaps.sky`, `shelf.sky`,
+`curl.sky`, `squall.sky`, `streak.sky` and `congestus.sky`. It always
+recomputes the global circulation and verifies the packed result.
+
 For experiments with new simulations, run the underlying programs directly.
 
 ```sh

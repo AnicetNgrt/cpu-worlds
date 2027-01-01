@@ -43,6 +43,11 @@ sky_mixing: $(OUT)/sky_mixing
 $(OUT)/sky_mixing: simulate/sky_mixing.cpp simulate/near_volume.hpp state/sphere.hpp simulate/near_sky.hpp simulate/sky_tile.hpp; mkdir -p $(OUT) && $(CXX) -std=c++17 -O3 -ffp-contract=off -fopenmp -Wall -Wextra $< -o $@
 # The meshed atmospheric state is reproducible with contraction disabled.
 # Keep the original atlas tools' math flags for the historic input volumes.
+.PHONY: organisation
+organisation: $(OUT)/organisation
+$(OUT)/organisation: live/organisation.cpp simulate/near_sky.hpp state/sphere.hpp
+	mkdir -p $(OUT) && $(CXX) -std=c++20 -O3 -ffp-contract=off -fopenmp -Wall -Wextra $< -o $@
+
 .PHONY: ridge_cloud
 ridge_cloud: $(OUT)/skies_layer $(OUT)/sky_layer $(OUT)/add_layer
 $(OUT)/skies_layer: simulate/skies.cpp simulate/sky_forcing.hpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp

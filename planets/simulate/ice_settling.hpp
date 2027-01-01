@@ -131,7 +131,7 @@ static void deposit(const CloudBlock& b, const SkyTile::Head& t, vector<float>& 
 // One fall speed in the bulk equations represents many crystal sizes.
 // Spread their optical cross section around that mean trajectory over
 // one conversion time. Different heights follow different winds.
-static void disperse(const CloudBlock& b, SkyTile& tile, vector<float>& extinction) {
+static void disperse(const CloudBlock& b, SkyTile& tile, vector<float>& extinction, bool concentrate) {
   auto& t=tile.head;
   const int n=t.n,m=t.m,plane=n*n;
   // Layer winds are volume means in the moving reference frame.
@@ -180,7 +180,7 @@ static void disperse(const CloudBlock& b, SkyTile& tile, vector<float>& extincti
       }
     }
   }
-  deposit(b,t,spread,u,v,speed);
+  if(concentrate)deposit(b,t,spread,u,v,speed);
   // Close the number of activated ice particles at 65 per litre. Solve
   // their volume-equivalent radius from mass using spheres. Since the
   // reference loss is 1.5 IWC / (rho_ice r), density cancels in r^3.

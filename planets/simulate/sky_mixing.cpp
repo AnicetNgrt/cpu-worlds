@@ -1,6 +1,7 @@
+#include <array>
 // Apply once to a released Pelagos atlas, before or after building the weather map.
 // g++ -std=c++17 -O3 -ffp-contract=off -fopenmp sky_mixing.cpp -o sky_mixing
-// sky_mixing input.near output.near [fair|trade|ice replacement.sky]
+// sky_mixing input.near output.near [closure | {fair|trade|ice|closed|open|storm|towers} replacement.sky]
 // Precompute the small turbulent displacements on a periodic 3-D grid. The
 // cloud atlas supplies the measured fine moisture fluctuations, at 5 m. Folded
 // copies do not survive a sequence of incompressible shear flows. Each flow
@@ -393,6 +394,75 @@ void adjust(NearKind& k,int64_t delta){
   for(int l=0;l<k.levels;l++){k.bricks[l]+=delta;k.cells[l]+=delta;}
   k.light+=delta;k.columns+=delta;
 }
+// Sample the transmission of the actual packed finest grid. Each native
+// column includes its clear intervals and its own precipitation. The
+// forecast's fractional cover is an area, so invert an aperture average of
+// exp(-tau), never a threshold count or exp(-mean(tau)).
+void apertureCover(NearKind& k,uint8_t* file){
+  const int n=k.n,m=k.m,w=n/8;
+  const auto* blocks=reinterpret_cast<const int32_t*>(file+k.bricks[0]);
+  const auto* cells=reinterpret_cast<const int8_t*>(file+k.cells[0]);
+  uint8_t* columns=file+k.columns;
+  for(int i=0;i<k.N*k.N;++i){
+    columns[4*i]=columns[4*i+1]=0;
+    columns[4*i+2]=239;
+    columns[4*i+3]=255;
+  }
+  k.cover=1.f;
+  constexpr int steps=96;
+  constexpr float rate=64.f;
+  std::array<float,steps+1> loss{},drizzle{};
+  for(int i=0;i<=steps;i++){
+    const float d=1.f-i/rate;
+    loss[i]=d>0.f?d*d*128.f:24.f*d;
+    drizzle[i]=.1f*std::clamp(1.f-loss[i]*(1.f/90.f),0.f,1.f);
+  }
+  // One accumulator per row keeps sums independent of OpenMP scheduling.
+  std::vector<std::array<double,steps+1>> rows(n);
+  const float scale=k.most*k.step/(127.f*127.f);
+  #pragma omp parallel for schedule(static)
+  for(int y=0;y<n;y++){
+    auto& row=rows[y];
+    for(int x=0;x<n;x++){
+      std::array<float,steps+1> depth{};
+      for(int z=0;z<m;z++){
+        const int id=blocks[(z/8*w+y/8)*w+x/8];
+        if(id<0)continue;
+        const auto* a=cells+id*bytesPerBrick+2*((z%8*9+y%8)*9+x%8);
+        if(a[0]<=-12&&a[1]<=0)continue;
+        const float water=a[0],rain=a[1];
+        #pragma omp simd
+        for(int i=0;i<=steps;i++){
+          const float v=std::max(0.f,water-loss[i]);
+          const float r=rain*drizzle[i];
+          depth[i]+=optical(v)*std::min(1.f,v*.05f)+r*r;
+        }
+      }
+      for(int i=0;i<=steps;i++)row[i]+=1.-std::exp(-double(depth[i])*scale);
+    }
+  }
+  std::array<double,steps+1> opacity{};
+  for(const auto& row:rows)for(int i=0;i<=steps;i++)opacity[i]+=row[i]/(double(n)*n);
+  // A finite tile can run out of droplets before every ray is cloudy.
+  // Stop at its support. A monotone floor on the inverse sensitivity
+  // avoids a jump through a dry gap into a second layer of cloud.
+  const double end=opacity.back();
+  for(int i=0;i<=steps;i++)opacity[i]=.90*opacity[i]+.10*end*i/steps;
+  k.need[0]=0;
+  for(int j=1,i=1;j<256;j++){
+    const double area=std::min(end,double(j)/255.);
+    while(i<steps&&opacity[i]<area)++i;
+    const double f=std::clamp((area-opacity[i-1])/std::max(1.e-12,opacity[i]-opacity[i-1]),0.,1.);
+    k.need[j]=uint8_t(std::lround(127.5*(i-1+f)/rate));
+    require(k.need[j]>=k.need[j-1]);
+  }
+}
+void finish(NearHead& h,uint8_t* file){
+  auto* p=reinterpret_cast<NearPlace*>(file+h.map);
+  unsigned low=0;
+  for(int i=0;i<6*h.weather*h.weather;i++)low|=1u<<(p[i].kind&15);
+  for(int i=0;i<h.kinds;i++)if(h.kind[i].n&&(low&(1u<<i)))apertureCover(h.kind[i],file);
+}
 void replace(NearHead& h,std::vector<uint8_t>& data,int id,const char* path){
   std::ifstream input(path,std::ios::binary);
   SkyTile::Head t{};
@@ -400,7 +470,9 @@ void replace(NearHead& h,std::vector<uint8_t>& data,int id,const char* path){
   require((t.n==256||t.n==512)&&t.m>=8&&t.m<=256&&t.m%4==0&&t.wider==4&&(t.rainy==0||t.rainy==1));
   require(t.step>0&&t.step<500&&t.wide>1&&t.wide<500&&t.most>0&&t.most<1);
   require(t.cover>0&&t.cover<=1&&t.base>=t.floor&&t.top>t.base&&t.top<=t.floor+t.step*t.m+.01f);
-  require(id==ICE||t.cover<.6f);
+  const bool marine=id==CLOSED||id==OPEN;
+  // A single marine sounding can lie on either side of broken cover.
+  // The actual column response below determines the reachable opacity.
   const int64_t count=int64_t(t.n)*t.n*t.m;
   input.seekg(0,std::ios::end);
   require(input.tellg()==int64_t(sizeof t)+count*(1+t.rainy)+count/64*SkyTile::LIGHTS);
@@ -410,7 +482,8 @@ void replace(NearHead& h,std::vector<uint8_t>& data,int id,const char* path){
   const int64_t begin=k.bricks[0];
   const int64_t end=(k.columns+4LL*k.N*k.N+4095)&~4095LL;
   require(k.n&&begin>=int64_t(sizeof h)&&begin<end&&end<=h.map&&begin%4096==0);
-  require(h.eddies>=end||h.eddies+N*N*N<=begin);
+  if(id==TOWERS)require(h.eddies>=begin&&h.eddies+N*N*N<=end);
+  else require(h.eddies>=end||h.eddies+N*N*N<=begin);
   for(const auto& q:h.kind)if(q.n&&(&q!=&k))
     require(q.bricks[0]>=end||q.columns+4LL*q.N*q.N<=begin);
 
@@ -423,9 +496,9 @@ void replace(NearHead& h,std::vector<uint8_t>& data,int id,const char* path){
   std::vector<double> curve;double depth=0;
   packVolume(out,h,id,tile,curve,depth,id!=ICE);
   out.even();
-  require(k.span==1||k.span==2||k.span==4);
+  require(k.span==1||k.span==2||k.span==4||k.span==8);
   if(id==ICE)iceCover(k,tile.thick);
-  else for(auto& q:k.need)q=std::min(q,uint8_t(128));
+  else if(!marine)for(auto& q:k.need)q=std::min(q,uint8_t(128));
   const int64_t delta=begin+out.at-end;
   require(h.map+delta<(1LL<<30));
   if(delta>0)data.resize(h.bytes+delta);
@@ -435,7 +508,9 @@ void replace(NearHead& h,std::vector<uint8_t>& data,int id,const char* path){
   require(std::fread(data.data()+begin,1,out.at,temp.get())==size_t(out.at));
   for(auto& q:h.kind)if(q.n&&q.bricks[0]>=end)adjust(q,delta);
   adjust(k,begin);
-  if(h.eddies>=end)h.eddies+=delta;
+
+  if(id==TOWERS)h.eddies+=begin;
+  else if(h.eddies>=end)h.eddies+=delta;
   h.map+=delta;h.bytes+=delta;
   check(h,data.data(),true);
   solar(k,data.data());
@@ -443,17 +518,19 @@ void replace(NearHead& h,std::vector<uint8_t>& data,int id,const char* path){
 } // namespace
 int main(int argc,char** argv)try{
   int id=-1;
-  if(argc==5)for(int slot:{TRADE,FAIR,ICE})if(!std::strcmp(argv[3],NAMES[slot]))id=slot;
-  if(argc!=3&&id<0)return std::fprintf(stderr,"sky_mixing input.near output.near [fair|trade|ice replacement.sky]\n"),2;
+  if(argc==5)for(int slot:{TRADE,FAIR,ICE,CLOSED,OPEN,STORM,TOWERS})if(!std::strcmp(argv[3],NAMES[slot]))id=slot;
+  const bool apply=argc==4&&!std::strcmp(argv[3],"closure");
+  if(argc!=3&&id<0&&!apply)return std::fprintf(stderr,"sky_mixing input.near output.near [closure | {fair|trade|ice|closed|open|storm|towers} replacement.sky]\n"),2;
   FILE* in=std::fopen(argv[1],"rb");if(!in)return std::perror(argv[1]),1;
   NearHead h{};
   require(std::fread(&h,sizeof h,1,in)==1&&!std::memcmp(h.magic,"CWNEAR05",8));
-  require(h.kinds==9&&h.weather==1024&&(id>=0||(h.kind[8].n==512&&h.kind[8].m==28))&&h.map>0&&h.map<(1LL<<30));
+  require(h.kinds==9&&h.weather==1024&&(apply||id>=0||(h.kind[8].n==512&&h.kind[8].m==28))&&h.map>0&&h.map<(1LL<<30));
   require(h.bytes==h.map+6LL*h.weather*h.weather*int64_t(sizeof(NearPlace)));
   std::vector<uint8_t> data(h.bytes);std::rewind(in);
   require(std::fread(data.data(),1,data.size(),in)==data.size()&&std::fgetc(in)==EOF);
-  std::fclose(in);check(h,data.data(),id>=0);
-  if(id>=0)replace(h,data,id,argv[4]);
+  std::fclose(in);check(h,data.data(),apply||id>=0);
+  if(apply)finish(h,data.data());
+  else if(id>=0)replace(h,data,id,argv[4]);
   else mix(h,data);
   std::memcpy(data.data(),&h,sizeof h);
   FILE* out=std::fopen(argv[2],"wbx");if(!out)return std::perror(argv[2]),1;

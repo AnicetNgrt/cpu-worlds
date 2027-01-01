@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
   int64_t first = b->m, seen = 0; for (int64_t l = 0; l < b->m; l++) if (layers[size_t(l)] > n * n / 20000) first = std::min(first, l), m = l + 1; for (uint8_t e : has) seen += e;
   if (first == b->m) return fprintf(stderr, "no resolved cloud in %s\n", argv[1]), 1;
   h.n = int32_t(n); h.m = int32_t(std::min((m + 2 + k - 1) / k * k, b->m / k * k)); m = h.m; h.most = std::min(most, .3f); h.rainy = wet > .0005f; h.cover = float(seen) / float(n * n); h.base = float(b->height(first)); h.top = float(b->height(m - 1)); h.wind[0] = float(b->wind[first] + kind.along);
-  const bool cirrus = profile == "cirrus";
+  const bool cirrus = profile == "cirrus" || profile == "streak";
   if(cirrus){
     // Falling crystals have tails above and below the source. Keep all
     // simulated levels until transport has finished.
@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
     if (h.rainy) { const float r = falls(i, j, l); t.rain[a] = int8_t(std::min(std::round(127 * std::sqrt(r / (h.most * .01f))), 127.f)); e[a] += r; }
   }
   if(cirrus){
-    disperse(*b,t,e);
+    disperse(*b,t,e,profile=="cirrus");
     trimIce(t,e);
     m=h.m;
   }
