@@ -32,7 +32,12 @@ WORLD = ['-DPERI_SOLAR_WING', '-DPERI_GAS_ROWS', '-DPERI_COLUMNS',
 SCENE = [*HOST[:1], '-include', 'fstream', *WORLD, '-I.', *HOST[1:], '-Irender', '-Iparts', '-Ikit/civ/history/shared6', '-Ikit', '-Ikit/extra',
          '-march=x86-64-v4', '-w']
 SIM = ('climate', 'circulation', 'hydrometeors', 'spindle', 'city', 'metro', 'kestrel', 'braid')
-JOBS = min(os.cpu_count() or 1, int(os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 2e9) or 1)
+MEMORY = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+JOBS = min(os.cpu_count() or 1, int(MEMORY / 2e9) or 1)
+# The translation units for the frame, terrain and atmosphere parse each
+# other's headers. Their combined peak, plus the preprocessed source keys,
+# can exhaust a worker while compiling a cold scene. Limit just this pool.
+SCENE_JOBS = min(JOBS, int(MEMORY / 3.2e9) or 1)
 ROOM = threading.BoundedSemaphore(JOBS)  # compilers at work, whoever asks
 RATTLE = os.path.expanduser(os.environ.get('RATTLE', '~/rattle-toolchain'))
 
@@ -155,7 +160,7 @@ def scene(step):
     def part(name):
         cmd = [*SCENE, '-c', sources[name], '-o', 'out.o']
         return make_object(name, [cmd, read[name]], step[0], lambda d: run(cmd, d))
-    with cf.ThreadPoolExecutor(len(sources)) as pool:
+    with cf.ThreadPoolExecutor(min(SCENE_JOBS, len(sources))) as pool:
         # What the compiler reads after the preprocessor. Who reads most takes longest and goes first, so that nobody waits for it at the end.
         read = dict(zip(sources, pool.map(lambda name: run([*SCENE, '-E', '-P', sources[name]], f'{GAME}/scene'), sources)))
         made = {name: path for name, path, _ in pool.map(part, sorted(sources, key=lambda name: -len(read[name])))}
