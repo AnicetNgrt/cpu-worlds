@@ -4,6 +4,7 @@
 #include "life-store.hpp"
 #include "land-plants.hpp"
 #include "inventory.hpp"
+#include "blade-measure.hpp"
 namespace peri::geo {
 #include "ecology.hpp"
 #include "alluvial.hpp"

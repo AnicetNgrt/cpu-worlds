@@ -11,25 +11,7 @@ IN_GARDEN void spraysNear(Vec center,Vec axis,float radius,float height,float fa
     Vec a=scale(pose.east,radius),b=scale(pose.north,radius),c=scale(axis,height);
     auto transform=[&](Vec p){return step(step(scale(a,p.x),b,p.z),c,p.y);};
     const auto& habit=Sprays::shape[species];
-    const int family=species&3;
-    // The paint is the same pigment as the tight volume. Do not mix the
-    // instant sun direction into it. The two stars, sky and local lights
-    // illuminate this tissue independently in the shared leaf receiver.
-    static constexpr Vec mature[4]={{.129f,.331f,.216f},{.294f,.467f,.154f},
-                                     {.188f,.417f,.256f},{.497f,.271f,.093f}};
-    static constexpr Vec flush[4]={{.243f,.509f,.247f},{.473f,.648f,.207f},
-                                    {.326f,.614f,.394f},{.724f,.416f,.140f}};
-    // Reserve part of the mean tissue return for a pale vein network
-    // and fresh wounds. The integrated shoot already includes these
-    // areas. Preserve the inherited hue in the exposed chlorophyll.
-    constexpr Vec tissue[8]={
-        {.84f,.967f,1.f},{.91f,.971f,.844f},{.88f,.983f,.997f},{.88f,.913f,.831f},
-        {.86f,.981f,.977f},{.90f,.979f,.881f},{.91f,.991f,.964f},{.844f,.903f,.807f}
-    };
-    pose.tint=Arboretum::tint(pose.tint,tissue[species]);
-    Vec base=scale(Arboretum::tint(mature[family],pose.tint),Sprays::packing[species]);
-    Vec young=scale(Arboretum::tint(flush[family],pose.tint),Sprays::packing[species]);
-    const Vec low{.071f,.129f,.068f};
+    const Sprays::Cuticle cuticle(species,pose.tint);
     float full=smooth1((12.8f-skin)/8.61f)*fade;
     float stemFade=std::max(full,fade*projected);
     if(stemFade<=.001f)return;
@@ -54,7 +36,6 @@ IN_GARDEN void spraysNear(Vec center,Vec axis,float radius,float height,float fa
     // cuticle margin represented by each ellipsoid when unfolding
     // its actual pair of tapered margins. These factors are intrinsic
     // to the eight leaf outlines, independent of distance and weather.
-    constexpr float flange[8]={1.102f,1.161f,1.133f,1.147f,1.113f,1.151f,1.038f,1.132f};
     float size=1.073f*radius;
     float aspect=height/(radius*Sprays::Orientation::contour[species].rise);
     float restore=1.f/aspect-1.f;
@@ -67,7 +48,7 @@ IN_GARDEN void spraysNear(Vec center,Vec axis,float radius,float height,float fa
     // exceed 1.45 times its rest value. The frame stretches the common
     // leaf and its transverse direction by at most max(1,aspect).
     float stretch=std::max(1.f,aspect);
-    float bound=size*habit.length*(stretch*(1.f+habit.halfWidth*flange[species])+1.454f*arch);
+    float bound=size*habit.length*(stretch*(1.f+habit.halfWidth*Sprays::flange[species])+1.454f*arch);
     float flank=(view.w+8.f)*view.tanHalf/view.h;
     float cap=std::sqrt(1.f+flank*flank);
     auto absent=[&](Vec p,Vec q,float reach,float scale){
@@ -125,10 +106,7 @@ IN_GARDEN void spraysNear(Vec center,Vec axis,float radius,float height,float fa
             along=unit(step(along,axis,restore*dot3(along,axis)));
             Vec upper=cross3(along,lateral);
             Vec rim=unit(step(lateral,axis,.37f*(dice()-.5f)));
-            float ripeness=.17f+.51f*tint+.25f*variance;
-            float gain=.823f+.318f*dice();
-            float fresh=(.064f+.462f*dice())*ripeness;
-            Vec green=scale(blend(base,young,fresh*(1.f+.893f*fan.age)),gain);
+            Vec green=cuticle.bud(tint,variance,fan.age,dice);
             Vec apicalNode=blend(origin,end,fan.leaves[habit.leaves-1].node);
             patch(origin,apicalNode,rim,.0048f*limb,.0018f*limb,bark,green,weight,start,0);
             for(int k=0;k<habit.leaves;k++){
@@ -136,7 +114,7 @@ IN_GARDEN void spraysNear(Vec center,Vec axis,float radius,float height,float fa
                 float age=leaf.age,u=leaf.node;
                 float orientation=leaf.rake,rise=leaf.rise;
                 float length=size*habit.length*leaf.length;
-                float width=length*habit.halfWidth*flange[species];
+                float width=length*habit.halfWidth*Sprays::flange[species];
                 Vec root=blend(origin,end,u);
                 float beat=currentWind.flutter(focus.camera(root),start+age*2.7f);
                 Vec v=step(step(step(along,lateral,orientation),upper,rise),axis,-habit.gravity);
@@ -148,8 +126,8 @@ IN_GARDEN void spraysNear(Vec center,Vec axis,float radius,float height,float fa
                 float roll=.297f*beat+leaf.rim;
                 Vec normal=unit(step(out,axis,roll*aspect));
                 width*=std::sqrt((1.f+roll*roll*aspect*aspect)/(1.f+roll*roll));
-                Vec tintA=blend(low,green,.538f+.241f*dice());
-                Vec tintB=scale(green,.836f+.33f*dice());
+                const auto color=Sprays::Cuticle::grow(green,dice);
+                const Vec tintA=color.base,tintB=color.tip;
                 float pigment=start+age*4.73f;
                 if(arch>.0003f){
                     // Sag is fixed at growth, in metres. Only the chord

@@ -4,13 +4,14 @@
     // and only cells under those rays are visited. So the work follows the ground in the picture, never the distance or the zoom.
     static bool coverBySize(){static const bool on=screen::by("cover");return on;}
     // How much nearer things look than through the usual lens; exactly 1 there and when the part is off.
-    static float coverLens(const Camera& c){return coverBySize()&&!afloat?std::min(1.f,c.tanHalf/.55f):1.f;}
-    static double plantCell(int layer){return layer==5?1.779:layer==3?.139:layer==4?.674:layer==0?.227:layer==1?.713:1.63;}
-    static double plantRange(int layer){return layer==5?111.:layer==3?6.8:layer==4?38.:layer==0?9.8:layer==1?(Colony::enabled()?27.:18.):(Colony::enabled()?62.:34.);}
+    static float coverLens(const Camera& c){return coverBySize()&&!afloat?footLens(c):1.f;}
+    // The projected search and the near rows must ask the very same
+    // producer. A row outside the near ring can still have visible
+    // children after magnification, including the shortest runners.
     static double stoneCell(int layer){return layer==4?61.:layer==3?14.7:layer==2?3.72:layer==1?.978:.319;}
     static double stoneRange(int layer,bool known=false){return stones::range(layer,known);}
     // How far beside the ground a ray saw the search still marks seeds, in metres. Kinds 0-5 are plants, 6-10 stones.
-    static double coverBeside(int kind){return kind==5?2.4*plantCell(5):kind<6?plantCell(kind):stoneCell(kind-6);}
+    static double coverBeside(int kind){return kind==5?2.4*sowCell(5):kind<6?sowCell(kind):stoneCell(kind-6);}
     // Square pixels one cell of ground must fill before its plant is worth a visit, and from where it stands in full.
     static constexpr double cellFrom=8.,cellFull=24.;
     static float cellShare(const Camera& c,double cell,Vec base,Vec up,Vec slope,float real,float range){
@@ -33,7 +34,7 @@
         // it does not matter which thread found what.
         std::atomic<int> next{0};std::mutex lock;std::condition_variable ready;int done=0;bool finished=false;std::exception_ptr failed;Table merged[11];
         void share(const Camera& c,const Frame& given){
-            if(std::max(0.,double(given.clearance)-10010.)*(c.tanHalf/.55f)>stoneRange(4))return;      // too high for any of them
+            if(std::max(0.,double(given.clearance)-10010.)*footLens(c)>stoneRange(4))return;      // too high for any of them
             {std::lock_guard<std::mutex> hold(lock);if(failed)std::rethrow_exception(failed);if(finished)return;}
             const int rows=(c.h+160)/8+5;std::unique_ptr<Table[]> found;int mine=0;
             try{
@@ -60,9 +61,9 @@
             if(failed)std::rethrow_exception(failed);
         }
         void look(const Camera& c,const Frame& f,Table* found,int y)const{
-            const float lens=c.tanHalf/.55f;const double R=planets[f.id][0]*1.e6;
+            const float lens=footLens(c);const double R=planets[f.id][0]*1.e6;
             const bool blocks=body==0&&::peri::geo::canyonstrata::blocks();const int kinds=6+(blocks&&::peri::geo::canyonstrata::blockLevel()>1?5:3);
-            double most=0;for(int k=0;k<kinds;k++)most=std::max(most,k<6?plantRange(k):stoneRange(k-6,f.landSheet.inside>.5));
+            double most=0;for(int k=0;k<kinds;k++)most=std::max(most,k<6?sowRange(k):stoneRange(k-6,f.landSheet.inside>.5));
             if(std::max(0.,double(f.clearance)-10010.)*lens>most)return;
             constexpr int across=16,down=8,lanes=sizeof(F)/sizeof(float);const float px=2.f*c.tanHalf/c.h;
             const double eye[3]={c.nearEye[0]*1.e6,c.nearEye[1]*1.e6,c.nearEye[2]*1.e6};
@@ -86,7 +87,7 @@
                     const Vec along=unit(step(ray,n,-dot3(ray,n))),side=cross3(n,along);
                     const double grain=double(far)*px,wide=.75*across*grain,deep=.75*down*grain/s;
                     for(int k=0;k<kinds;k++){
-                        const double cell=k<6?plantCell(k):stoneCell(k-6),range=k<6?plantRange(k):stoneRange(k-6,f.landSheet.inside>.5);
+                        const double cell=k<6?sowCell(k):stoneCell(k-6),range=k<6?sowRange(k):stoneRange(k-6,f.landSheet.inside>.5);
                         const double pad=coverBeside(k);
                         if(far*lens>range+(deep+pad)*lens||far+deep+pad<range)continue;
                         if(cell*cell*s<.5*cellFrom*grain*grain&&far>1.5*range)continue;

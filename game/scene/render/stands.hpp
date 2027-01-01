@@ -1369,7 +1369,7 @@ struct TreeRange{
                 Vec xdir=cross3(zdir,q.axis);
                 Vec drift=garden.currentWind.tips(center,q.seed*6.283185307f,q.spread*.769f);
                 guide=int(forms.size());
-                forms.push_back({CrownForms::pick(species,q.code),xdir,zdir,drift,gain});
+                forms.push_back({CrownForms::pick(species,q.code,q.family),xdir,zdir,drift,gain});
             }
             return guide;
         };
@@ -1628,15 +1628,9 @@ struct TreeRange{
             }
             projected=std::min(1.f,wanted/actual);
         }
-        Vec color=crownPopulation::adapt(Arboretum::pigment(species,.1695f+.661f*q.hue),species,q.family);
-        color=scale(color,Sprays::packing[species]*(1.f/.63625f));
-        Vec dark=Sprays::dark[species&3],bright=Sprays::bright[species&3];
-        auto paint=[&](float x){
-            Vec ink=Arboretum::tint(blend(dark,bright,x),color);
-            return garden.colorLeaves(ink,patch->stress(q,garden.crownSeason));
-        };
-        float flush=.337f*.661f*(q.hue-.5f);
-        Vec tint=paint(bladeSense::tissue[species]+flush);
+        const auto dye=bladeSense::terminal(species,q.hue,q.family);
+        const float dryness=patch->stress(q,garden.crownSeason);
+        const Vec tint=garden.colorLeaves(dye.rms,dryness);
         float detail=1.f-show;
         float weight=fade/std::max(.000001f,detail);
         list.push_back({localCenter,q.axis,dot3(localCenter,q.axis),r*r/(l*l)-1.f,r,1.f/l,weight,
@@ -1659,9 +1653,10 @@ struct TreeRange{
         else crown.warm.offset=1.f;
         if(guide>=0){
             auto& form=forms[guide];
-            float base=.5f+flush;
-            form.tint=paint(base);
-            form.slope=scale(diff(paint(base+.237f),paint(base-.237f)),.5f/.237f);
+            form.tint=tint;
+            const Vec a=garden.colorLeaves(step(dye.rms,dye.contrast,-.5f),dryness);
+            const Vec b=garden.colorLeaves(step(dye.rms,dye.contrast,.5f),dryness);
+            form.slope=diff(b,a);
         }
         for(int y=top/8;y<=(bottom-1)/8;y++)for(int x=left/16;x<=(right-1)/16;x++)
             bins[binAt(x,y)].push_back(id);

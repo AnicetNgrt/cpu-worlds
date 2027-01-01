@@ -263,7 +263,7 @@ void woodlandFall(const Germ& g,Vec east,Vec north,float edge,float fade,float b
     }
     // The old scraps retire first. The next population takes their
     // place and transfers to the wider root grid with the short plants.
-    const float remaining=fine?smooth1((4.2f-g.dist)*.479f)*smooth1((3.216f-g.dist)*.647f):
+    const float remaining=fine?contactShare(g.dist)*smooth1((3.216f-contactSpan(g.dist))*.647f):
         smooth1((runnerRange-g.dist)/(.37f*runnerRange));
     fade*=1.f-remaining;
     if(fade<.001f)return;
@@ -515,6 +515,54 @@ static float heapHeight(float field,float heap,float low){
     const float wild=smooth1(1.f+heap*(1.f/.15f));
     return low+(field*(.86f+.28f*std::max(0.f,heap))-low)*wild;
 }
+// Fine shoots and the volumetric stand have one distribution of
+// heights, colours, blade counts, widths and curvatures. In particular
+// no nominal tuft size is needed when measuring a coarser bed.
+struct RunnerShape {
+    int count=0;
+    Dice dice{};
+    float length,high,bladeRadius,footRadius,startAngle,spread,parched,fill;
+    Vec living;
+};
+static RunnerShape runnerShape(bool shortGrass,unsigned seed,float heap,float field,float residual,float room,
+                               float standLife,float water,float yield,float cold,float limitRadius,float stands,Vec live){
+    Dice r{mixBits(seed^0x92628771u)};
+    const float establish=(.24f+.76f*yield)*(.37f+.63f*water);
+    const float fill=standLife*(1.f-.52f*limit(cold));
+    if(r()>room*(establish+(1.f-establish)*fill))return {};
+    const float maturity=.76f+.48f*r();
+    const float length=std::min(limitRadius,(shortGrass?.290f+.100f*fill:.400f+.080f*fill)*maturity*
+        (.62f+.38f*yield)*(1.f-.52f*limit(cold)));
+    if(length<.032f)return {};
+    // Heaps rise above the gaps. The foot of a tuft keeps the width of
+    // the even stand, so a gap is lower but not bare.
+    const float low=(shortGrass?(.181f+.065f*fill)*(.64f+.80f*heap)/(.290f+.100f*fill):(.297f+.052f*fill)*(.80f+1.2f*heap)/(.400f+.080f*fill))*
+        (.51f+.49f*yield)/(.62f+.38f*yield)*(1.f-.34f*limit(cold))/(1.f-.52f*limit(cold));
+    const float high=std::min({limitRadius,shortGrass?.52f:.75f,length*stands*heapHeight(field,heap,low)*
+        (shortGrass?1.f:1.f+.25f*residual)});
+    const float gauge=shortGrass?.0060f:.0070f;
+    const float variation=.77f+.37f*r(),hydration=.73f+.27f*water;
+    const float closedRadius=(gauge+.0032f*standLife)*variation*hydration;
+    const float bladeRadius=(gauge+.0032f*standLife)*variation*hydration*(.45f+.55f*stands);
+    // The parent stays fixed as the camera moves. Spare
+    // leaf area goes into distinct stems across the root disk.
+    const int count=(shortGrass?7:5)+int(2.f*yield+2.f*r()+(shortGrass?4.f:2.f)*fill);
+    // Fewer, longer and broader blades that bend over: they cover more ground than many short ones.
+    const float startAngle=r()*6.283185307f, spread=.72f+.50f*r();
+    // Neighbouring tufts differ in hue, heaps catch more light than gaps
+    // and about every fourth tuft has begun to dry from its tips.
+    const uint32_t lot=mixBits(seed^0x7a3d10c5u);
+    const float hue=float(lot&1023u)*(1.f/1023.f)-.5f;
+    const float parched=community::spent(float(lot>>10&1023u)*(1.f/1023.f),water);
+    const float glow=.84f+.32f*std::max(0.f,heap);
+    const Vec living={live.x*glow*(1.f+.34f*hue),live.y*glow*(1.f+.08f*hue),
+                      live.z*glow*(1.f-.26f*hue)};
+    // Productive runners place daughter shoots over a disk on the soil.
+    // Keep the entire added reach on this side of a surveyed verge.
+    const float roomLeft=std::max(0.f,limitRadius-high-.006f-1.21f*closedRadius);
+    const float footRadius=standLife>0.f?std::min(roomLeft,(.115f+.40f*standLife)*length):.115f*length;
+    return {count,r,length,high,bladeRadius,footRadius,startAngle,spread,parched,fill,living};
+}
 // Relative coordinates in metres. Only the plant centre is transformed by
 // the moving camera. Each leaf has a fixed root and a conserved arc length.
 void rootedGrass(const Germ& g,const Stock& stock,Vec up,Vec east,Vec north,Vec breeze,float limitRadius,
@@ -554,50 +602,19 @@ void rootedGrass(const Germ& g,const Stock& stock,Vec up,Vec east,Vec north,Vec 
     // understory survives under an open canopy, hardy sedges in wet soil.
     const auto& leaf=stock.culm;
     const float water=leaf.water,yield=leaf.yield;
-    Dice r{mixBits(g.seed^0x92628771u)};
     // The cell has already passed the biome census. Shaded
     // ground is patchy because its occupied fraction is lower. The
     // live runners within an occupied patch still form a closed stool.
     const float standLife=std::max({mat,opened,closedStand(bed,water)});
     mat=standLife;      // the blades are laid out for the stand they form
-    const float establish=(.24f+.76f*yield)*(.37f+.63f*water);
-    const float fill=standLife*(1.f-.52f*limit(cold));
-    if(r()>room*(establish+(1.f-establish)*fill))return;
-    const float maturity=.76f+.48f*r();
-    const float length=std::min(limitRadius,(shortGrass?.290f+.100f*fill:.400f+.080f*fill)*maturity*
-        (.62f+.38f*yield)*(1.f-.52f*limit(cold)));
-    if(length<.032f)return;
-    // Heaps rise above the gaps. The foot of a tuft keeps the width of
-    // the even stand, so a gap is lower but not bare.
-    const float low=(shortGrass?(.181f+.065f*fill)*(.64f+.80f*g.heap)/(.290f+.100f*fill):(.297f+.052f*fill)*(.80f+1.2f*g.heap)/(.400f+.080f*fill))*
-        (.51f+.49f*yield)/(.62f+.38f*yield)*(1.f-.34f*limit(cold))/(1.f-.52f*limit(cold));
-    const float high=std::min({limitRadius,shortGrass?.52f:.75f,length*stands*heapHeight(fieldHeight(g),g.heap,low)*
-        (shortGrass?1.f:1.f+.25f*shortResidual(g.dist))});
-    const float gauge=shortGrass?.0060f:.0070f;
-    const float variation=.77f+.37f*r(),hydration=.73f+.27f*water;
-    const float closedRadius=(gauge+.0032f*standLife)*variation*hydration;
-    const float bladeRadius=(gauge+.0032f*standLife)*variation*hydration*(.45f+.55f*stands);
-    // Runners, daughters beside the root and last year's stalks.
-    if(away(g.base,std::max(.76f*length+1.01f*high,shortGrass?0.f:std::max(.29f+1.18f*high,.68f))+15.f*bladeRadius))return;
-    // The parent stays fixed as the camera moves. Spare
-    // leaf area goes into distinct stems across the root disk.
-    const int count=(shortGrass?7:5)+int(2.f*yield+2.f*r()+(shortGrass?4.f:2.f)*fill);
-    // Fewer, longer and broader blades that bend over: they cover more ground than many short ones.
-    const float startAngle=r()*6.283185307f, spread=.72f+.50f*r();
+    const auto plan=runnerShape(shortGrass,g.seed,g.heap,fieldHeight(g),shortResidual(g.dist),room,
+                                standLife,water,yield,cold,limitRadius,stands,leaf.live);
+    if(!plan.count)return;
+    const auto [count,r,length,high,bladeRadius,footRadius,startAngle,spread,parched,fill,living]=plan;
     const Vec soilNormal=stock.soil;
     const Vec center=step(g.base,soilNormal,-.006f);
-    // Neighbouring tufts differ in hue, heaps catch more light than gaps
-    // and about every fourth tuft has begun to dry from its tips.
-    const uint32_t lot=mixBits(g.seed^0x7a3d10c5u);
-    const float hue=float(lot&1023u)*(1.f/1023.f)-.5f;
-    const float parched=community::spent(float(lot>>10&1023u)*(1.f/1023.f),water);
-    const float glow=.84f+.32f*std::max(0.f,g.heap);
-    const Vec living={leaf.live.x*glow*(1.f+.34f*hue),leaf.live.y*glow*(1.f+.08f*hue),
-                      leaf.live.z*glow*(1.f-.26f*hue)};
-    // Productive runners place daughter shoots over a disk on the soil.
-    // Keep the entire added reach on this side of a surveyed verge.
-    const float roomLeft=std::max(0.f,limitRadius-high-.006f-1.21f*closedRadius);
-    const float footRadius=mat>0.f?std::min(roomLeft,(.115f+.40f*standLife)*length):.115f*length;
+    // Runners, daughters beside the root and last year's stalks.
+    if(away(g.base,std::max(.76f*length+1.01f*high,shortGrass?0.f:std::max(.29f+1.18f*high,.68f))+15.f*bladeRadius))return;
     // Interception over the projected crown at mean half-leaf height.
     // The high resolution primary shadow already accounts for this part.
     const float crownRadius=mat>0.f?footRadius+high*(.085f+.15f*spread):high*(.20f+.15f*spread);
@@ -671,64 +688,74 @@ struct GrassStand: Sprays::Brick {
     static constexpr int side=41,layers=8,plane=side*side,cells=plane*layers;
     static constexpr float pitch=2.f*width/(side-1),rise=.064f;
     std::vector<uint32_t> blades;
-    float lift=0.f,tilt=0.f;
+    float lift=0.f,tilt=0.f,shortArea=0.f,tallArea=0.f;
     struct Tissue {
         float low=0.f,high=0.f;
         Vec pole{};
     };
+    // Both the optical density volume and the unresolved material
+    // receive these very same full-resolution ribbons. No merged blades
+    // enter the measurement, including when a parent is subpixel.
+    template<class Sink> static void population(unsigned family,Vec living,float water,Sink add,float standLife=0.f){
+        // A cell of the owning stand and both its seed pitches, in
+        // physical metres. SeedShell chooses their offsets, order and
+        // radial admission just as it does on the live geocentric grid.
+        constexpr Vec up{0,1,0},east{1,0,0},north{0,0,1};
+        const double R=planets[0][0]*1.e6;
+        const double span=sowCell(5),x0=span*family;
+        for(int layer=3;layer<5;layer++){
+            const double pitch=sowCell(layer);
+            int i0=int(std::floor(x0/pitch)),i1=int(std::floor((x0+span)/pitch));
+            for(int j=0;j*pitch<span;++j){
+                SeedShell::visit<false>(1,2,0,1.,R,pitch,i0,i1,1,j,layer,0,[&](const int*,const double* dir,Dice dice,float){
+                    const double x=R*dir[2]-x0,z=R*dir[0];
+                    if(x<0.||x>=span||z<0.||z>=span)return;
+                    const Vec root={float(x-.5*span),-.006f,float(z-.5*span)};
+                    const float heap=community::Grain(x,z,family).here();
+                    // A unit stand. Recruitment and snow at the actual
+                    // site are applied by the owner at compositing time.
+                    auto shape=runnerShape(layer==3,dice.h,heap,1.f,0.f,1.f,standLife,water,1.f,0.f,
+                                           std::numeric_limits<float>::max(),1.f,living);
+                    if(!shape.count)return;
+                    auto ribbon=[&](auto... args){add(layer!=3,args...);};
+                    runners(root,up,east,north,up,{},shape.living,shape.dice,shape.count,shape.high,shape.bladeRadius,
+                            shape.footRadius,shape.startAngle,shape.spread,limit(water-shape.parched),standLife,1.f,ribbon);
+                });
+            }
+        }
+    }
     void grow(unsigned family){
         std::vector<Tissue> bed(cells);
-        Dice dice{mixBits(0x68341649u+family)};
-        constexpr Vec up{0,1,0},east{1,0,0},north{0,0,1};
-        auto cohort=[&](bool tall,int count,float reach,float radius){
-            for(int i=0;i<count;++i){
-                const float a=2.39996323f*i+.83f*dice();
-                const float station=1.54f*std::sqrt((i+dice())/count);
-                const Vec root{station*std::cos(a),-.006f,station*std::sin(a)};
-                // The clump has its own heaps and gaps, not one flat top.
-                float heap=0.f;
-                for(int h=0;h<9;++h){
-                    const float b=2.39996323f*h+.9f*family,s=1.40f*std::sqrt((h+.5f)/9.f);
-                    heap=std::max(heap,smooth1(1.f-std::hypot(root.x-s*std::cos(b),root.z-s*std::sin(b))*(1.f/.44f)));
-                }
-                const float length=reach*(.76f+.48f*dice())*(tall?1.f:.62f+.78f*heap);
-                const float phase=6.283185307f*dice(),bend=.56f+.38f*dice();
-                auto ribbon=[&](Vec p,Vec q,Vec sideDir,float r0,float r1,auto...){
-                    // Integrate the same three spans as a foreground
-                    // leaf. Retain the pole in the physical soil frame.
-                    const Vec d=diff(q,p),raw=cross3(d,sideDir);
-                    const float area=std::sqrt(dot3(raw,raw));
-                    if(!(area>1.e-7f))return;
-                    const Vec pole=scale(raw,(raw.y<0.f?-1.f:1.f)/area);
-                    const int steps=1+int(2.f*std::sqrt(dot3(d,d))/rise);
-                    const float cut=1.f/steps;
-                    for(int j=0;j<steps;++j){
-                        const float t=(j+.5f)*cut;
-                        const Vec at=step(p,d,t);
-                        if(at.y<0.f)continue;
-                        const float x=(at.x+width)/pitch,z=(at.z+width)/pitch,y=at.y/rise;
-                        const int u=int(x),v=int(z),w=int(y);
-                        if(x<0.f||z<0.f||u>=side-1||v>=side-1||w>=layers-1)continue;
-                        const float left=x-u,front=z-v,top=y-w;
-                        const float mass=2.f*area*cut*(r0+t*(r1-r0));
-                        auto add=[&](Tissue& site,float weight){
-                            (tall?site.high:site.low)+=weight;
-                            site.pole=step(site.pole,pole,weight);
-                        };
-                        for(int k=0;k<2;++k)for(int l=0;l<2;++l){
-                            auto* row=&bed[(w+k)*plane+(v+l)*side+u];
-                            const float a=mass*(k?top:1.f-top)*(l?front:1.f-front);
-                            add(row[0],a*(1.f-left));
-                            add(row[1],a*left);
-                        }
-                    }
+        population(family,{},1.f,[&](bool tall,Vec p,Vec q,Vec sideDir,float r0,float r1,auto...){
+            // Integrate the same three spans as a foreground
+            // leaf. Retain the pole in the physical soil frame.
+            const Vec d=diff(q,p),raw=cross3(d,sideDir);
+            const float area=std::sqrt(dot3(raw,raw));
+            if(!(area>1.e-7f))return;
+            const Vec pole=scale(raw,(raw.y<0.f?-1.f:1.f)/area);
+            const int steps=1+int(2.f*std::sqrt(dot3(d,d))/rise);
+            const float cut=1.f/steps;
+            for(int j=0;j<steps;++j){
+                const float t=(j+.5f)*cut;
+                const Vec at=step(p,d,t);
+                if(at.y<0.f)continue;
+                const float x=(at.x+width)/pitch,z=(at.z+width)/pitch,y=at.y/rise;
+                const int u=int(x),v=int(z),w=int(y);
+                if(x<0.f||z<0.f||u>=side-1||v>=side-1||w>=layers-1)continue;
+                const float left=x-u,front=z-v,top=y-w;
+                const float mass=2.f*area*cut*(r0+t*(r1-r0));
+                auto add=[&](Tissue& site,float weight){
+                    (tall?site.high:site.low)+=weight;
+                    site.pole=step(site.pole,pole,weight);
                 };
-                runners(root,up,east,north,up,{},{},Dice{mixBits(dice.h)},11,length,radius,
-                        .505f*length,phase,bend,1.f,1.f,1.f,ribbon);
+                for(int k=0;k<2;++k)for(int l=0;l<2;++l){
+                    auto* row=&bed[(w+k)*plane+(v+l)*side+u];
+                    const float a=mass*(k?top:1.f-top)*(l?front:1.f-front);
+                    add(row[0],a*(1.f-left));
+                    add(row[1],a*left);
+                }
             }
-        };
-        cohort(false,134,.221f,.0072f);
-        cohort(true,6,.356f,.0087f);
+        });
         float shortSum=0.f,longSum=0.f;
         for(int i=0;i<cells;++i){
             const float x=(i%side)*pitch/width-1.f,z=(i/side%side)*pitch/width-1.f;
@@ -742,7 +769,10 @@ struct GrassStand: Sprays::Brick {
         // in sampling pitch. Store the two tangent moments directly
         // and fit the upright moment against height in this population.
         constexpr float cell=pitch*pitch*rise;
-        const float k=1.56f/(shortSum*cell),j=.46f/(longSum*cell);
+        // A missing child has zero area. Rescaling back to a nominal
+        // area here used to undo any change to the actual blade widths.
+        shortArea=shortSum;tallArea=longSum;
+        const float k=1.f/cell,j=k;
         blades.resize(cells);
         values=blades.data();
         auto pack=[](float x){return uint32_t(std::clamp(x+.5f,0.f,255.f));};
@@ -756,7 +786,7 @@ struct GrassStand: Sprays::Brick {
                       (pack(128.f+127.f*n.x)<<16)|(pack(128.f+127.f*n.z)<<24);
         }
         tilt=(ht*s-h*t)/std::max(1.e-8f,tt*s-t*t);
-        lift=(h-t*tilt)/s;
+        lift=s>0.f?(h-t*tilt)/s:0.f;
     }
     inline Sprays::Field read(V p)const{
         // Tetrahedral interpolation over a soil-aligned grid. Clamp
@@ -776,10 +806,11 @@ struct GrassStand: Sprays::Brick {
                             1.f-high,high-mid,mid-low,low};
         return sample.sample(values);
     }
+    static constexpr unsigned families=8;
     static const GrassStand& model(unsigned seed){
-        static GrassStand field[8];
-        static std::once_flag done[8];
-        const unsigned family=seed&7u;
+        static GrassStand field[families];
+        static std::once_flag done[families];
+        const unsigned family=seed%families;
         std::call_once(done[family],[family]{field[family].grow(family);});
         return field[family];
     }
@@ -970,8 +1001,10 @@ void pastureStand(const Germ& g,Vec bed,Vec wind,Vec pigment,float mat,float roo
     const float patchArea=1.f-(1.f-cover::runnerCover)*shade;
     // Carry the same ratio of projected ribbon widths into the filtered
     // populations. Their clipped chords and optical centroids stay fixed.
+    const auto& geometry=GrassStand::model(g.seed);
+    if(!(geometry.shortArea*shortShare+geometry.tallArea*tallShare>0.f))return;
     if(opened>mat){
-        const float h=1.56f*shortShare,t=.46f*tallShare;
+        const float h=geometry.shortArea*shortShare,t=geometry.tallArea*tallShare;
         const float gain=.0033f*(opened-mat);
         const float extra=h/(.0039f+.0033f*mat)+t/(.0054f+.0033f*mat);
         mat=std::min(patchArea,mat*(1.f+gain*extra/(h+t)));
@@ -997,18 +1030,18 @@ void pastureStand(const Germ& g,Vec bed,Vec wind,Vec pigment,float mat,float roo
     if(list.size()==id)return;
     Vec east,north;
     standAxes(soil,g.seed,east,north);
-    SprayPose pose{east,north,&GrassStand::model(g.seed),0.f,pigment,shortShare,tallShare};
+    SprayPose pose{east,north,&geometry,0.f,pigment,shortShare,tallShare};
     pose.radial=dot3(wind,east)/r;
     pose.axial=dot3(wind,north)/r;
     pose.rise=burial;
     pose.mounds=g.mounds;
     const float overSun=.27f/std::max(.30f,dot3(sun,soil)),toEast=dot3(sun,east)*overSun,toNorth=dot3(sun,north)*overSun;
     const float edge=GrassStand::top(tallShare)*stature*.56f;
-    pose.sunEast=toEast*edge;pose.sunNorth=toNorth*edge;
-    pose.gust=.35f*(dot3(wind,east)*toEast+dot3(wind,north)*toNorth);
+    pose.response.x=toEast*edge;pose.response.y=toNorth*edge;
+    pose.response.z=.35f*(dot3(wind,east)*toEast+dot3(wind,north)*toNorth);
     if(dot3(g.base,g.base)<81.f){
         // The same integrated cross sections as GrassStand::grow.
-        const float mass=fade*(mat/patchArea)*(1.56f*shortShare+.46f*tallShare)/
+        const float mass=fade*(mat/patchArea)*(geometry.shortArea*shortShare+geometry.tallArea*tallShare)/
             (3.14159265f*GrassStand::width*GrassStand::width);
         const auto block=[&](Vec s){
             const float mu=dot3(s,soil);
@@ -1129,10 +1162,10 @@ inline void standLight(const Blade& b,V d,V& color,F& depth,F t,F dist,F inv)con
     // the brighter one. A gust lays the blades over and turns their upper
     // faces the same way, so its front is seen to run across the meadow.
     const F heap=mix(first.heap,second.heap,far);
-    const F lee=mix(first.east,second.east,far)*pose.sunEast+mix(first.north,second.north,far)*pose.sunNorth;
+    const F lee=mix(first.east,second.east,far)*pose.response.x+mix(first.north,second.north,far)*pose.response.y;
     // Against the sun the light comes through the blades: the shaded side glows.
     const F through=sq(sat(dot(d,V(sun)))),turned=1.f-1.7f*through;
-    const F tone=(.84f+.32f*heap)*(1.f+.10f*through)*hi(.78f,lo(1.18f,1.f-(pose.gust+lee)*turned));
+    const F tone=(.84f+.32f*heap)*(1.f+.10f*through)*hi(.78f,lo(1.18f,1.f-(pose.response.z+lee)*turned));
     const F airy=lo(1.f,open*(.82f+.36f*heap));
     const F collar=1.f-lifted;
     const F tips=sat((rise*whole-.13f)*6.f);

@@ -362,16 +362,27 @@ inline V plantMaterial(terrestrial::Column& c,V soil,V n,F h,F water,F support,c
     const F crop=community::shootAge(leaf.vigor(),moist,richness,patch);
     const V spectrum=community::culm<V>(moist,crop,255.f*g.grass,255.f*g.tundra,
                                           255.f*g.scrub,255.f*g.sedges);
-    const V blades=community::tipAverage(tint.apply(spectrum),moist);
+    F clearBlade;
+    const V blades=community::tipAverage(community::sleeping(tint.apply(spectrum),stress),moist,&clearBlade);
     const auto growth=community::meadow(c.sward,wood,c.dry);
     // Mean intercepted power. The bright distal blade and its shaded
     // lower half share the same light as the actual upright clumps.
     const F filled=sat(growth.live/hi(.001f,c.sward));
     const F shelter=sat(.12f+.38f*c.sward+.25f*wood);
     const V livePower=blades*blades*(1.f-.49f*shelter);
-    const V litter=V(.520f,.455f,.345f);
-    const V spent=mix(c.soil*c.soil,litter*litter,.47f+.36f*c.dry);
-    const V population=terrestrial::rootPower(mix(spent,livePower,filled));
+    // Senescent tissue follows the same emitter in its dry state.
+    // In a pore the real soil remains, including its local strata.
+    // Store coverage with its linear power, then take one square root.
+    const F spent=sat(growth.litter/hi(.001f,c.sward));
+    const auto& bladesAtRest=bladeMeasure::runnerExposure();
+    F clearLitter;
+    const V dry=bladesAtRest.response(tint.apply(spectrum),F(0.f),&clearLitter);
+    using Surface=footprint::Layer<V,F>;
+    const Surface shoots{livePower,clearBlade};
+    const Surface litter{dry*dry,clearLitter};
+    const Surface empty{V(0.f),F(1.f)};
+    const Surface layer=shoots.weighted(filled)+litter.weighted(spent)+empty.weighted(sat(1.f-filled-spent));
+    const V population=terrestrial::rootPower(layer.apply(c.soil*c.soil));
     c.herb=newland::sward(population,frame,hit,n,h,support);
     V bed=soil*soil;
     V live=old*herb;

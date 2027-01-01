@@ -23,6 +23,7 @@
 #include "garden-band.hpp"
 #include "cover-grid.hpp"
 #include "ground-rows.hpp"
+#include "footprint.hpp"
 #include "river-echo.hpp"
 #include <vector>
 #include <memory>
@@ -1188,6 +1189,70 @@ struct Garden {
             solid=sel(open<.0015f,hi(solid,last),solid);
         }
     };
+    // Exposed membrane, including the pale network and wound return.
+    // The branch inventory samples this same wet and dry cuticle. It
+    // must not estimate colour from the bare vertex gradients alone.
+    static V fineCuticle(V paint,float phase,float radius,int outline,F age,F side,F whole,F n){
+        F q=absF(side),rim=pow4(sat(q));
+        F rib=bell(side*(29.f+27.f*age));
+        F ridge=age*47.15f-5.931f*q-2.37f*q*q+phase;
+        F veinlets=pow16(sat(sine(ridge+.29f*sine(age*18.f+phase))))*(.067f-.031f*q);
+        F facet=sine(age*49.7f-q*6.87f+phase+.43f);
+        F grain=sine(age*158.f-34.f*q+phase*.88f+facet*.53f);
+        F pore=sine(side*54.f+age*18.f+phase*1.72f+facet);
+        F edge=sine(side*9.f+age*20.f+phase)*rim;
+        F light=.127f*rib+veinlets+.014f*facet+.008f*grain+.006f*pore+.017f*edge;
+        light=light+.053f*rim+.038f*side;
+        if(radius==0.f){
+            F striation=sine(side*14.77f+.391f*facet+phase);
+            F split=smooth(.91f,.971f,sine(side*24.4f-.31f*grain+.23f*age));
+            light=light+.023f*striation+.047f*split+.041f*side;
+        }
+        F spot=0;
+        if(radius>0.f){
+            V uv(age*29.12f,side*7.82f,phase);
+            F blot=noise(uv);
+            F tissue=noise(uv*5.623f+V(blot*.21f,.31f,2.1f));
+            light=light+.046f*blot+.021f*tissue;
+            spot=smooth(.41f,.84f,blot+.33f*tissue)*(.41f+.59f*age);
+            // A backlit leaf transmits diffuse irradiance. Keep
+            // geometric coverage independent of the lighting.
+            if(outline!=10&&outline<41){
+                F translucency=sat(.079f+.104f*rim-.16f*rib);
+                paint=paint+V(.268f,.387f,.097f)*(translucency*whole*sat(2.7f*n));
+            }
+        }
+        V pale(.93f,.95f,.56f);
+        if(outline>=1&&outline<=8)pale=pale*.54f+paint*1.14f;
+        paint=paint+pale*(light*whole);
+        paint=paint+V(.143f,.053f,-.078f)*(spot*whole);
+        return paint;
+    }
+    static F terminalOutline(int outline,F a,float detail,float phase){
+        const F slot=sq(2.f*a-1.f),pad=sat(1.f-slot);
+        F taper;
+        if(outline==1||outline==5){
+            // Individual scales are visible only across a resolved
+            // fascicle. Its narrow base stays attached to the twig.
+            F open=sat(13.f*a+.134f)*sat(3.57f*(1.f-a));
+            taper=open*(.8f+.17f*a+.03f*detail*sine(57.7f*a+phase));
+        }else if(outline==6){
+            // Rounded oak lobes alternate around the major veins.
+            F ripple=sine(28.7f*a+phase+.54f*sine(8.7f*a+phase));
+            taper=sqrtF(pad)*(.68f+.31f*a)*(.83f+.17f*detail*ripple);
+        }else if(outline==3||outline==7){
+            // Fan blades broaden distally. Compound umbrella leaves
+            // instead narrow gently toward the tip.
+            F tip=outline==3?.57f+.74f*a:1.04f-.25f*a;
+            taper=sqrtF(pad)*tip*(.968f+.022f*detail*sine(39.f*a+phase));
+        }else if(outline==4){
+            taper=sqrtF(pad)*(1.32f-.83f*a)*(.964f+.032f*detail*sine(89.f*a+phase));
+        }else{
+            F ripple=.017f*sine(a*63.f+phase)+.013f*sine(a*126.f+phase);
+            taper=pad*(.97f+.07f*slot-.21f*(a-.5f))*(1.f+detail*ripple);
+        }
+        return taper;
+    }
     static constexpr int rootedLeaf=38;
     inline void drawLeaf(const Leaf& b,F x,float y,F column,V& color,F& inverse,V ray,F cosRay,Cutout& edge,const Garden& source,const Shoot* parent)const{
         F n=b.inv.at(x,y),u=b.along.at(x,y);
@@ -1225,11 +1290,8 @@ struct Garden {
             F taper;
             // Contours live in the midrib coordinate system, independent
             // of eye direction, curvature subdivision or illumination.
-            if(b.outline==1||b.outline==5){
-                // Individual scales are visible only across a resolved
-                // fascicle. Its narrow base stays attached to the twig.
-                F open=sat(13.f*a+.134f)*sat(3.57f*(1.f-a));
-                taper=open*(.8f+.17f*a+.03f*b.detail*sine(57.7f*a+b.phase));
+            if(b.outline>=1&&b.outline<=8){
+                taper=terminalOutline(b.outline,a,b.detail,b.phase);
             }else if(b.outline==24){
                 // The petiole opens into a cupped blade, wider on
                 // the older side. Its fine scallops converge toward
@@ -1268,17 +1330,6 @@ struct Garden {
                 F tooth=sat(.5f+.5f*sine(51.7f*a-7.9f*sq(a)+b.phase));
                 F cut=smooth(.03f,.71f,tooth);
                 taper=sqrtF(pad)*(1.12f-.44f*a)*(.683f+b.detail*(.55f*cut-.331f));
-            }else if(b.outline==6){
-                // Rounded oak lobes alternate around the major veins.
-                F ripple=sine(28.7f*a+b.phase+.54f*sine(8.7f*a+b.phase));
-                taper=sqrtF(pad)*(.68f+.31f*a)*(.83f+.17f*b.detail*ripple);
-            }else if(b.outline==3||b.outline==7){
-                // Fan blades broaden distally. Compound umbrella leaves
-                // instead narrow gently toward the tip.
-                F tip=b.outline==3?.57f+.74f*a:1.04f-.25f*a;
-                taper=sqrtF(pad)*tip*(.968f+.022f*b.detail*sine(39.f*a+b.phase));
-            }else if(b.outline==4){
-                taper=sqrtF(pad)*(1.32f-.83f*a)*(.964f+.032f*b.detail*sine(89.f*a+b.phase));
             }else{
                 F ripple=.017f*sine(a*63.f+b.phase)+.013f*sine(a*126.f+b.phase);
                 taper=pad*(.97f+.07f*slot-.21f*(a-.5f))*(1.f+b.detail*ripple);
@@ -1837,40 +1888,8 @@ struct Garden {
             curl=curl+upper*opened*fold*(1.f-q)*(.386f*bundle-.193f*foldLine-.216f*vein+.262f*grain+.194f*pore);
             gloss=sat(.457f+.342f*gland*large-.173f*opened*foldLine-.247f*russet+.116f*grain);
         }else if(b.detail>.035f){
-            F side=lo(1.f,hi(-1.f,v/hi(w,.0000001f))),q=absF(side);
-            F rim=pow4(sat(q));
-            F rib=bell(side*(29.f+27.f*age));
-            F ridge=age*47.15f-5.931f*q-2.37f*q*q+b.phase;
-            F veinlets=pow16(sat(sine(ridge+.29f*sine(age*18.f+b.phase))))*(.067f-.031f*q);
-            F facet=sine(age*49.7f-q*6.87f+b.phase+.43f);
-            F grain=sine(age*158.f-34.f*q+b.phase*.88f+facet*.53f);
-            F pore=sine(side*54.f+age*18.f+b.phase*1.72f+facet);
-            F edge=sine(side*9.f+age*20.f+b.phase)*rim;
-            F light=.127f*rib+veinlets+.014f*facet+.008f*grain+.006f*pore+.017f*edge;
-            light=light+.053f*rim+.038f*side;
-            if(b.radius==0.f){
-                F striation=sine(side*14.77f+.391f*facet+b.phase);
-                F split=smooth(.91f,.971f,sine(side*24.4f-.31f*grain+.23f*age));
-                light=light+.023f*striation+.047f*split+.041f*side;
-            }
-            F spot=0;
-            if(b.radius>0.f){
-                V uv(age*29.12f,side*7.82f,b.phase);
-                F blot=noise(uv);
-                F tissue=noise(uv*5.623f+V(blot*.21f,.31f,2.1f));
-                light=light+.046f*blot+.021f*tissue;
-                spot=smooth(.41f,.84f,blot+.33f*tissue)*(.41f+.59f*age);
-                // A backlit leaf transmits diffuse irradiance. Keep
-                // geometric coverage independent of the lighting.
-                if(b.outline!=10&&b.outline<41){
-                    F translucency=sat(.079f+.104f*rim-.16f*rib);
-                    paint=paint+V(.268f,.387f,.097f)*(translucency*whole*sat(2.7f*n));
-                }
-            }
-            V pale(.93f,.95f,.56f);
-            if(b.outline>=1&&b.outline<=8)pale=pale*.54f+paint*1.14f;
-            paint=paint+pale*(light*whole);
-            paint=paint+V(.143f,.053f,-.078f)*(spot*whole);
+            F side=lo(1.f,hi(-1.f,v/hi(w,.0000001f)));
+            paint=fineCuticle(paint,b.phase,b.radius,b.outline,age,side,whole,n);
         }
         if(b.outline==24||b.outline==25){
             // Preserve the fine tissue inherited from the basal carpet.
@@ -2547,7 +2566,19 @@ struct Garden {
     #include "root-collar.hpp"
     // The feet of a trunk follow its size in the picture: 38 metres through the usual lens, as much further as a longer lens
     // brings it near. Exactly 1 at the usual lens and when the part is off.
-    static float footLens(const Camera& c){return std::min(1.f,c.tanHalf/.55f);}
+    static float terminalSpan(uint8_t family){return birch::is(family)?.86f:1.f;}
+    // The litter on the soil contributes over its detector, right
+    // through the last child which still resolves the smaller leaves.
+    static float contactSpan(float dist){
+        return footprint::Square<float>{0.f,0.f,dist}.child(0).side;
+    }
+    static bool contactResolved(float dist){return contactSpan(dist)<4.2f;}
+    static float contactShare(float dist){return smooth1((4.2f-contactSpan(dist))*.479f);}
+    static float footLens(const Camera& c){
+        // Use the detector footprint for the plant search as well as
+        // its rays. Doubling sensor height halves angular pixel support.
+        return std::min(1.f,(c.tanHalf/.55f)*(1080.f/float(c.h)));
+    }
     #include "birch-fallen.hpp"
     // Snow changes the paint of the leaves. Branch positions, the tips
     // of the twigs and their cached shadow geometry follow the same
@@ -2606,9 +2637,9 @@ struct Garden {
             }
         }
         if(!collector.tracing)dapple.tree(dist);
-        const float large=smooth1((projected-130.f)*(1.f/350.f));
-        const float fine=birch::is(leafFamily)?large:0.f;
-        if(!collector.tracing)collector.fine=large;
+        // A terminal has one physical radius. A lens change must never
+        // change its silhouette or the area it presents to a star.
+        const float factorOfRadius=terminalSpan(leafFamily);
         // Beyond the foot cache, only projected shadows, solar
         // density and the direct ray cone can include this tree.
         bool hidden=collector.tracing||(dist>=38.f&&outside(focus.camera(base),3.f*height+2.f));
@@ -2757,7 +2788,7 @@ struct Garden {
                 // Stop the taper at the aggregate terminal area.
                 // Thick limbs become needles and broad leaves through
                 // the same material junction, under the same bend.
-                float r=spread*link.size*(1.f-.161f*drought)*(1.f-.14f*fine);
+                float r=spread*link.size*(1.f-.161f*drought)*factorOfRadius;
                 tipR=std::min(tipR,r*(.021f*1.073f)*conductors(species,dice.h));
             }
             throat[i]=tipR;
@@ -2809,7 +2840,7 @@ struct Garden {
             if(collector.tracing){collector.give0=give0[i];collector.give1=give1[i];}
             float r=spread*link.size*(1.f-.161f*drought),rise=r*link.aspect*(1.f-.231f*drought);
             const float bare=std::clamp(drought-1.f,0.f,1.f);      // without leaves only the twigs are left
-            r*=(1.f-.14f*fine)*(1.f-.62f*bare);
+            r*=factorOfRadius*(1.f-.62f*bare);
             Vec horizontal=step(scale(xdir,link.p.x),zdir,link.p.z);
             // Parallel transport the shoot's resting frame by the same
             // finite rotation as the supporting tip. bendTo preserves
@@ -2829,7 +2860,6 @@ struct Garden {
             // The crown and its individual shoots index the same
             // inherited habit. Keep the high bits for live detail.
             uint32_t code=(mixBits(link.key^dice.h)&~7u)|(mixBits(link.key^(dice.h%48))&3u)|(dice.h&4u);
-            if(collector.tracing)collector.slim=birch::is(leafFamily)?.86f:1.f;
             crown(tip,localAxis,r,rise,fade*(1.f-bare*twigs),value,species,code,horizontal,&sky,i,terminal?tipR:0.f);
         }
         if(collector.tracing){collector.slim=1.f;collector.give0=crest0;collector.give1=crest1;}
@@ -3748,7 +3778,15 @@ struct Garden {
         r.up=site.up;
         if(settled>0.f)r.height+=civ::growth().lifted(dir,planets[0][0]*1.e6+elevation);      // on the level earth round a tree, not under it
         // Cache only the anchored habitat. The date belongs to shoot().
-            if(cover::active.roots&&ecology::temperature(F(biosphere::latitude(site.up)),F(above)).v[0]<4.f)r.snowShare=snow::at(site,slope,ridge,elevation-7790.);
+        if(cover::active.roots){
+            const auto bed=snow::deposit(site);
+            float frost=0.f;
+            if(bed.known<1.f&&ecology::temperature(F(biosphere::latitude(site.up)),F(above)).v[0]<4.f)
+                frost=snow::at(site,slope,ridge,elevation-7790.);
+            // A thin deposit covers the soil before it buries the
+            // taller plants. Bare gaps and the exposed tips both count.
+            r.snowShare=bed.blend(frost,bed.cover*(1.f-snowExposure(bed.depth,layer)));
+        }
         const float coast=smooth1(lush*1.25f),verdant=std::max(coast,mown);      // turf of a warm coast: green and a little blue, not the red of dry scrub
         if((regional||verdant>0.f)&&r.shore==0.f){
             r.pigment=regional?heath::pack(guilds,biosphere::latitude(site.up)):0u;
@@ -4378,7 +4416,7 @@ struct Garden {
             if(noted)laterShed=&shed;
             litter(base,localUp,east,north,breeze,zone,fade,dice,layer,metres,marsh,site.patchiness,leaf,dye,site.pasture,diff(up,slope),cold,edge?edge->radius:9.f,opened);
             laterShed=nullptr;
-            if(layer==3&&record.foot<litterRoots.size()&&zone>0.f&&dist<4.2f&&!outside(base,.34f))
+            if(layer==3&&record.foot<litterRoots.size()&&zone>0.f&&contactResolved(dist)&&!outside(base,.34f))
                 duff(base,up,slope,breeze,zone,fade,dice,dist,marsh,site.patchiness,dye,litterRoots[record.foot]);
             return;
         }
@@ -4769,7 +4807,7 @@ struct Garden {
                             cradles.push_back(row.beds[record.footing-2]);
                         }
                     }
-                    if(layer==3&&dist<4.2f){
+                    if(layer==3&&contactResolved(dist)){
                         double level=R+elevation;
                         litterRoots.push_back({dir[0]*level,dir[1]*level,dir[2]*level});
                     }
@@ -5035,14 +5073,19 @@ struct Garden {
     static bool rest(TalusSite& site,const stones::Bed& land,int layer,double cell,const double* dir,float age,float onset){
         const double R=planets[0][0]*1.e6;const auto lot=stones::lot(land,.9f*(layer?float(stoneCell(layer-1)):.09f),.9f*float(cell),age);
         const float chance=std::min(.92f,lot.count*float(cell*cell));
-        if(onset>chance*std::exp(-2.f*land.earth/std::max(.01f,lot.width))||lot.width<1.2f*land.snow)return false;
+        if(onset>chance*std::exp(-2.f*land.earth/std::max(.01f,lot.width)))return false;
         Frame sample;sample.atSite(0,dir[0],dir[1],dir[2]);
+        // Use the same wind-sculpted drift as the ray and the root
+        // asking whether a stone stands between them.
+        const auto bed=snow::deposit(sample);
+        const float packed=bed.blend(land.snow,bed.depth);
+        if(lot.width<1.2f*packed)return false;
         const double elevation=sample.scalarHeight*1.e6;const float size=.5f*lot.width;
         if(::peri::landsheet::openSand(sample.landSheet)>.5f)return false;      // the waves keep their beach clean
         if(elevation+sample.bedOffset<7790.012||civ::growth().occupied(dir,R+elevation,2.6f*size,1.))return false;
         if(opencut::gone(0,dir[0]*(R+elevation),dir[1]*(R+elevation),dir[2]*(R+elevation),size,&site.nearOpening))return false;
         site.known=true;site.round=land.round;{const float left=std::min(3.f,lot.count*float(cell*cell)/chance-1.f),part=onset/chance*37.f;site.more=int(left+part-std::floor(part));}site.rock=stones::OWN+stones::rockOf(land,onset/chance);site.gravel=0.f;site.coral=site.lava=false;
-        site.elevation=elevation;site.size=size;site.depth=clastDepth(sample)+.6f*land.snow;site.shore=site.riverWet=site.drop=0.f;site.thermal=.5f;site.current={};
+        site.elevation=elevation;site.size=size;site.depth=clastDepth(sample)+.6f*packed;site.shore=site.riverWet=site.drop=0.f;site.thermal=.5f;site.current={};
         site.detritus=detritusAt(sample,biomassAt(sample),0.f);site.up=sample.up;site.ground=unit(step(sample.up,land.slope,-1.f));
         return true;
     }
@@ -5176,7 +5219,7 @@ struct Garden {
         const int axis=std::abs(at[0])>std::abs(at[1])?(std::abs(at[0])>std::abs(at[2])?0:2):(std::abs(at[1])>std::abs(at[2])?1:2),a=(axis+1)%3,b=(axis+2)%3;
         bool under=false;const bool known_=::peri::landsheet::on()&&stones::bed(at[0]*R,at[1]*R,at[2]*R).inside>.5f;
         for(int layer=blocks&&::peri::geo::canyonstrata::blockLevel()>1?4:2;layer>=0&&!under;--layer){
-            const double cell=layer==4?61.:layer==3?14.7:layer==2?3.72:layer==1?.978:.319;
+            const double cell=stoneCell(layer);
             const int i0=int(std::floor(at[a]*R/cell)),j0=int(std::floor(at[b]*R/cell));
             for(int j=j0-2;j<=j0+2&&!under;j++)SeedShell::visit<true>(axis,a,b,at[axis],R,cell,i0-2,i0+2,1,j,layer,0,[&](const int* index,const double* dir,Dice dice,float onset){
                 if(under)return;
@@ -5225,7 +5268,7 @@ struct Garden {
         int a=(axis+1)%3,b=(axis+2)%3;
         bool moon=body==2,volcanic=body==3;
         for(int layer=blocks&&::peri::geo::canyonstrata::blockLevel()>1?4:2;layer>=0;--layer){
-            double cell=layer==4?61.:layer==3?14.7:layer==2?3.72:layer==1?.978:.319;
+            double cell=stoneCell(layer);
             double range=stoneRange(layer,body==0&&frame.landSheet.inside>.5);
             const bool here=rings&&!(frame.clearance>range*1.73f);if(!here&&!coverFar(6+layer,7+layer))continue;
             int count=int(range/cell)+2;
@@ -7231,5 +7274,26 @@ struct Garden {
 #endif
 };
 }
+#include "leaf-inventory.hpp"
+#ifdef PART_SPROUT
+namespace peri::bladeMeasure {
+IN_SPROUT const Table& runnerExposure(){
+    // Both the root pigment and the far receiver ask this integral.
+    // The emitter is immutable. Its live pigment and moisture are the
+    // inputs of the table, evaluated again for each growing site.
+    static const Table value([](Census& q,float living,float water){
+        for(unsigned family=0;family<geo::Garden::GrassStand::families;++family){
+            q.start(geo::Garden::sowCell(5));
+            geo::Garden::GrassStand::population(family,{living,living,living},water,
+                [&](bool,Vec a,Vec b,Vec side,float l,float r,Vec low,Vec high,float amount,auto...){
+                    q.emit(a,b,side,l,r,low,high,amount);
+                },1.f);
+            q.finish();
+        }
+    });
+    return value;
+}
+}
+#endif
 // put-life.py
 // put-near.py

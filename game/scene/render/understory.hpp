@@ -1229,7 +1229,7 @@ void duff(Vec root,Vec normal,Vec slope,Vec breeze,float zone,float fade,
     const Vec east=unit(cross3(std::abs(up.y)<.96f?Vec{0,1,0}:Vec{1,0,0},up));
     const Vec north=cross3(up,east);
     auto radial=[&](float a){return add(scale(east,std::cos(a)),scale(north,std::sin(a)));};
-    fade*=smooth1((4.2f-dist)*.479f);
+    fade*=contactShare(dist);
     if(fade<.00001f)return;
     const DuffPatch atRoot(seed,zone,marsh,nutrient,stress);
     Dice dice=atRoot.dice;

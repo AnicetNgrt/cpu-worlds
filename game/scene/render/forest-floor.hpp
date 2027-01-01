@@ -415,7 +415,10 @@ inline Clumps clumps(const Frame& f,V p,V up,V d,F pixel,F footprint,F metres,F 
 // heaps, the tone and the wind of the grass that stands in front of it. The
 // relief of the soil does not show through a closed sward.
 inline void meadow(const Frame& f,const Intersection& hit,V d,const terrestrial::Column& c,F pixel,F footprint,F resolved,F roots,V& receiver,seedbedLight::Patch& film){
-    const F metres=hit.t*(1.e6f*f.pixelScale());
+    // pastureStand() hands these patches to the ground using the physical
+    // range of a root. Use that same range here. The projected pixel and
+    // footprint still control how much of each patch the lens resolves.
+    const F metres=hit.t*1.e6f;
     // Seen from the side the near tufts close by themselves. From a deck, a roof or a hill the eye looks down between them:
     // there the sward and its rows begin nearer, before the short tufts thin out.
     const F over=smooth(.20f,.42f,-dot(d,hit.up));
@@ -473,15 +476,10 @@ inline void meadow(const Frame& f,const Intersection& hit,V d,const terrestrial:
         // Under trees that shade stays: there the blades stand in it at every distance.
         const F airy=hi(sat(lawn),1.f-smooth(.08f,.22f,c.trees));
         const F lift_=1.f+open*airy*living*((1.f-.49f*wood)/(1.f-.49f*shade)-1.f);
-        // The colour of the ground is a mean of live blades and of the straw and soil at their feet. Seen from the side the
-        // blades hide both. So the far tussocks wear the colour of the live blades alone, taken back out of that mean.
-        const V straw=V(.520f,.455f,.345f),spent=mix(c.soil*c.soil,straw*straw,.47f+.36f*c.dry),herb=c.herb*c.herb;
-        const V raw=(herb-spent*(1.f-living))*(1.f/hi(.25f,living));
-        const V blades(hi(.45f*herb.x,lo(herb.x,raw.x)),hi(.8f*herb.y,lo(1.1f*herb.y,raw.y)),hi(.3f*herb.z,lo(herb.z,raw.z)));
-        const F upright=.9f*open*herbs*smooth(.25f,.65f,living)*(1.f-.4f*over);
-        const V own_=receiver*receiver,cleaner(blades.x/hi(1.e-4f,herb.x),blades.y/hi(1.e-4f,herb.y),blades.z/hi(1.e-4f,herb.z));
-        const V seen_=own_*mix(V(1.f),cleaner,upright)*lift_;
-        receiver=V(sqrtF(seen_.x),sqrtF(seen_.y),sqrtF(seen_.z));
+        // The receiver already owns the measured mixture of live
+        // strips, straw and visible soil. Reversing it with a fixed
+        // straw colour would change hue when rows become visible.
+        receiver=receiver*sqrtF(hi(0.f,lift_));
         // Short grass is not deep: between its tips one sees the lower part of the same blades, not a dark floor.
         // The gaps are never darker than the ground was before its shade was taken away.
         if(any(shown>0.f))receiver=receiver*(1.f+(hi(lo(F(.94f),1.f/sqrtF(lift_)),standing(f,hit.dp,hit.up,bed-hit.field.foldTilt,d,pixel,swing,seam))-1.f)*

@@ -163,6 +163,30 @@ inline Mask lay(terrestrial::Column& c,const Frame& f,const Surface& s,V n,F h,V
     const F fresh=hi(0.f,bare-c.soilCover*open);c.rock=c.rock+fresh*steep;c.soilCover=bare-fresh*steep;
     return land&(absF(c.frost-old)>0.f);
 }
+// A root and the painted ground above it must agree which part of
+// the soil is bare. Evaluate the same zero-footprint column as a ray
+// through the root. This is a fixed sheet deposit, before today's
+// weather. A live seasonal sample remains the responsibility of shoot.
+struct Deposit {
+    float known=0.f,cover=0.f,depth=0.f;
+    float blend(float fallback,float sheet)const{
+        return fallback+known*(sheet-fallback);
+    }
+};
+inline Deposit deposit(const Frame& f){
+    const auto& eye=f.landSheet;
+    if(!(eye.inside>0.))return {};
+    const auto here=eye.at(V(0.f),F(0.f));
+    Deposit bed{here.inside.v[0]};
+    if(!(bed.known>0.f)||!(here(landsheet::Layer::snow).v[0]>.002f))return bed;
+    V ground(0.f);
+    const F base=here.height<true>(ground),lake=here.lakes();
+    const auto top=landsheet::detail<true>(here,eye,V(0.f),V(f.up),F(0.f),F(0.f),
+                                           ground,base+float(eye.own)-lake);
+    bed.cover=top.snow.v[0];
+    bed.depth=top.depth.v[0];
+    return bed;
+}
 // The same snow at the root of one plant.
 inline float at(const Frame& f,Vec slope,Vec face,double metres){
     const V n(f.up);const auto c=terrestrial::sample<true>(n,climate::sample(n),ecology::region(n));

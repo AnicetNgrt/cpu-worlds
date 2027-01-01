@@ -291,15 +291,8 @@ template<class Color,class T> inline Color sleeping(Color living,T stress){
 template<class T> inline T cured(T water){return .72f*ramp((.86f-water)*1.8f);}
 // About every fourth tuft has begun to dry, in moist turf much less than in dry ground.
 template<class T> inline T spent(T lot,T water){return .36f*ramp((lot-.68f)*4.f)*(1.f-.60f*ramp((water-.50f)*4.f));}
-template<class Color,class T> inline Color tipAverage(Color living,T water){
-    // Area integral of the three trapezoids of the modelled blade.
-    const T f=.250806f*unit((1.f-water)*.71f+.33f*.47f);
-    const T cure=.85f*cured(water);
-    const auto channel=[&](T c,float spent,float dead){
-        const T mid=(c+cure*(dead-c))*.975f;
-        return mid+f*(spent-mid);
-    };
-    return {channel(living.x,.560f,.515f),channel(living.y,.480f,.451f),channel(living.z,.350f,.340f)};
+template<class Color,class T> inline Color tipAverage(Color living,T water,T* gap=nullptr){
+    return bladeMeasure::runnerExposure().response(living,water,gap);
 }
 template<class T> struct Site {
     T green,straw,wax,bud,shade;

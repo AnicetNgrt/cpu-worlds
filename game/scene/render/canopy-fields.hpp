@@ -140,13 +140,13 @@ struct CrownForms {
                 Vec dir=unit(step(up,bearing,a.tilt));
                 float r=spread*a.size*(1.f-.161f*load);
                 uint32_t code=(mixBits(a.key^slot)&3u)|(slot&4u);
-                plant(tip[i],dir,r,r*a.aspect*(1.f-.231f*load),code,bearing,i,.3305f+.339f*a.tint);
+                plant(tip[i],dir,r*Garden::terminalSpan(family),r*a.aspect*(1.f-.231f*load),code,bearing,i,.3305f+.339f*a.tint);
             }
             Vec leader={pine?.013f:.109f,.922f+Arboretum::apex(form),0};
             plant(leader,up,spread*Arboretum::tuft(form),spread*Arboretum::plumb(form),slot^0x23711u,bend,tree.count,.5f);
         }
     };
-    static void generate(Sprays::Brick& field,int form,uint32_t code){
+    static void generate(Sprays::Brick& field,int form,uint32_t code,uint8_t family=0){
         uint32_t slot=code%perKind;
         field.memory.reset(new Sprays::Brick::Slab);
         auto* storage=field.memory->words;
@@ -155,7 +155,7 @@ struct CrownForms {
         auto* light=field.memoryLight->words;
         field.directions=light;
         Anatomy frame;
-        frame.grow(form,slot);
+        frame.grow(form,slot,family);
         Vec axis=frame.axis,north=frame.north,east=frame.east,center=frame.center,up=frame.up;
         float width=frame.width,height=frame.height;
         auto world=[&](Vec p){return frame.world(p);};
@@ -312,17 +312,19 @@ struct CrownForms {
             light[k]=(light[k]&0xfffffu)|(bits(y/(t*t))<<20)|(bits(dye)<<26);
         }
     }
-    static const Sprays::Brick* pick(int species,uint32_t code){
-        int slot=species*perKind+int(code%perKind);
-        static Sprays::Brick grid[kinds*perKind];
-        static std::once_flag done[kinds*perKind];
+    static const Sprays::Brick* pick(int species,uint32_t code,uint8_t family=0){
+        // Share exactly the same identity as the full scaffold. The
+        // packed bank has only the default form for each species.
+        const int slot=Scaffold::modelIndex(species,code,family);
+        static Sprays::Brick grid[Scaffold::models];
+        static std::once_flag done[Scaffold::models];
         static_assert(kinds==bladeBank::kinds&&perKind==bladeBank::models);
         std::call_once(done[slot],[&](){
             auto& field=grid[slot];
-            if(!Scaffold::palm(species,code%perKind)){
+            if(slot<kinds*perKind&&!Scaffold::palm(species,code%perKind)){
             field.values=bladeBank::lookup(bladeBank::shoots+slot);
             field.directions=bladeBank::lookup(bladeBank::directional+bladeBank::shoots+slot);}
-            if(!field.values||!field.directions)generate(field,species,code);
+            if(!field.values||!field.directions)generate(field,species,code,family);
         });
         return grid+slot;
     }
@@ -381,7 +383,7 @@ struct CrownForms {
             };
             for(int j=0;j<tree.count;j++){
                 const auto& link=tree.links[j];
-                if(link.size>0.f)integrate(j,link.p,link.size,link.size*link.aspect);
+                if(link.size>0.f)integrate(j,link.p,link.size*Garden::terminalSpan(family),link.size*link.aspect);
             }
             integrate(tree.count,{0,.922f+Arboretum::apex(form),0},Arboretum::tuft(form),Arboretum::plumb(form));
             // Positive definite from the finite-size contribution.
@@ -417,7 +419,7 @@ struct CrownForms {
             };
             for(int i=0;i<tree.count;i++){
                 const auto& a=tree.links[i];
-                if(a.size>0)add(a.p,a.size,a.size*wide*a.aspect);
+                if(a.size>0)add(a.p,a.size*Garden::terminalSpan(family),a.size*wide*a.aspect);
             }
             add({0,.922f+Arboretum::apex(species),0},Arboretum::tuft(species),wide*Arboretum::plumb(species));
             x/=all;y/=all;z/=all;

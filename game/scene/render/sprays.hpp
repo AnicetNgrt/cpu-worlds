@@ -303,6 +303,46 @@ struct Sprays {
     // The local arrangement of a leaf is part of the parent shoot.
     // The near mesh and the finite-area leaf field share its node,
     // rake, twist and length. Only wind and leaf colour vary per tree.
+    inline static constexpr float flange[8]={1.102f,1.161f,1.133f,1.147f,1.113f,1.151f,1.038f,1.132f};
+
+    // This is the live terminal recipe. The unresolved cell and the
+    // exposed mesh consume the very same tissue and order of draws.
+    struct Cuticle {
+        Vec base,young;
+        struct Endpoints{Vec base,tip;};
+        Cuticle(int species,Vec dye){
+            const int family=species&3;
+            // The paint is the same pigment as the tight volume. Do not mix the
+            // instant sun direction into it. The two stars, sky and local lights
+            // illuminate this tissue independently in the shared leaf receiver.
+            static constexpr Vec mature[4]={{.129f,.331f,.216f},{.294f,.467f,.154f},
+                                             {.188f,.417f,.256f},{.497f,.271f,.093f}};
+            static constexpr Vec flush[4]={{.243f,.509f,.247f},{.473f,.648f,.207f},
+                                            {.326f,.614f,.394f},{.724f,.416f,.140f}};
+            // Reserve part of the mean tissue return for a pale vein network
+            // and fresh wounds. The integrated shoot already includes these
+            // areas. Preserve the inherited hue in the exposed chlorophyll.
+            constexpr Vec tissue[8]={
+                {.84f,.967f,1.f},{.91f,.971f,.844f},{.88f,.983f,.997f},{.88f,.913f,.831f},
+                {.86f,.981f,.977f},{.90f,.979f,.881f},{.91f,.991f,.964f},{.844f,.903f,.807f}
+            };
+            dye=Arboretum::tint(dye,tissue[species]);
+            base=scale(Arboretum::tint(mature[family],dye),Sprays::packing[species]);
+            young=scale(Arboretum::tint(flush[family],dye),Sprays::packing[species]);
+        }
+        Vec bud(float tint,float variance,float age,Dice& dice)const{
+            float ripeness=.17f+.51f*tint+.25f*variance;
+            float gain=.823f+.318f*dice();
+            float fresh=(.064f+.462f*dice())*ripeness;
+            return scale(blend(base,young,fresh*(1.f+.893f*age)),gain);
+        }
+        static Endpoints grow(Vec green,Dice& dice){
+            const Vec low{.071f,.129f,.068f};
+            const Vec tintA=blend(low,green,.538f+.241f*dice());
+            const Vec tintB=scale(green,.836f+.33f*dice());
+            return {tintA,tintB};
+        }
+    };
     struct LeafPlan {
         float age,node,rake,rise,rim,length;
     };
@@ -736,9 +776,8 @@ struct Sprays {
                          (component(normal.z)<<20)|(component(pigment)<<26);
             }
         }
-        void build(int species,int variant){
+        static void describe(int species,int variant,Skeleton& skeleton,Orientation& direction){
             skeleton.generate(species,variant);
-            Orientation direction(species);
             direction.sheets.reserve(1200);
             for(int i=0;i<skeleton.leaders;i++)
                 direction.stalk({},skeleton.shaft[i],.022f);
@@ -753,6 +792,10 @@ struct Sprays {
                     direction.shoot(start,tip,page.fans[i][j+1]);
                 }
             }
+        }
+        void build(int species,int variant){
+            Orientation direction(species);
+            describe(species,variant,skeleton,direction);
             // The twig zenith provides a common front-to-back order.
             // Weight the four projected chord families independently
             // by the light that reaches the next unobstructed leaf.
@@ -1446,7 +1489,9 @@ struct SprayPose {
     uint32_t shoot=0;
     uint32_t emitter=0;
     std::shared_ptr<const Mounds> mounds;      // only a clump of grass has them
-    float sunEast=0.f,sunNorth=0.f,gust=0.f;   // how its slopes and the wind turn it from the sun
+    // A clump uses these moments for slope and wind. On a branch
+    // the same three words carry the spread in its measured cuticle.
+    Vec response{};
 };
 std::vector<SprayPose> sprays;
 SprayPose inBranch(Vec axis,float hue,int species,uint32_t code,Vec bearing)const{
@@ -1503,9 +1548,9 @@ void puff(Vec center,Vec axis,float radius,float height,float fade,float hue,int
         pose.tissue=tissue;
         pose.radial=radius;
         pose.axial=height;
-        // Use the relative cuticle packing of the explicit leaves. The
-        // close layer already contains the absolute packing in its dye.
-        pose.tint=scale(pose.tint,Sprays::packing[species]*(1.f/.63625f));
+        const auto pigment=bladeSense::observe(species).at(hue,pose.tint);
+        pose.tint=pigment.rms;
+        pose.response=pigment.contrast;
         pose.open=gap.sky;
         pose.beam=gap.key;
         pose.red=gap.warm;
@@ -1691,8 +1736,7 @@ template<bool moving,class Mask> inline void sampleSpray(const Blade& b,V d,F pi
 
         F openness=sat(.184f+.163f*sky+.317f*grain+.604f*opening+.109f*pigment);
         F scatter=sat(.246f+.194f*sky+.337f*pose.hue+.411f*pigment+.241f*leaf+.277f*stipple);
-        V dark(Sprays::dark[b.kind-10]),bright(Sprays::bright[b.kind-10]);
-        V tissue=mix(dark,bright,scatter)*V(pose.tint);
+        V tissue=V(pose.tint)+V(pose.response)*(scatter-.5f);
         if(detailed){
             V pigment=foliage::saturate(tissue);
             tissue=tissue+pigment*(V(1)-pigment)*V(pose.tissue->margin)*strength;
