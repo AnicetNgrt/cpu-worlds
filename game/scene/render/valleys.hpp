@@ -63,6 +63,22 @@ struct Origin {
         F wy[4]={w1*w1*w1*(1.f/6),(4.f-6.f*w*w+3.f*w*w*w)*(1.f/6),0,w*w*w*(1.f/6)};wy[2]=1.f-wy[0]-wy[1]-wy[3];
         F dx[4],dy[4];if constexpr(grad){dx[0]=-.5f*s1*s1;dx[3]=.5f*s*s;dx[1]=1.5f*s*s-2.f*s;dx[2]=0.f-dx[0]-dx[1]-dx[3];dy[0]=-.5f*w1*w1;dy[3]=.5f*w*w;dy[1]=1.5f*w*w-2.f*w;dy[2]=0.f-dy[0]-dy[1]-dy[3];}
         F h=0,hu=0,hv=0;
+        // A close group of rays often fits in one spline patch. The
+        // first tile also backs missing tiles, so check live separately.
+#ifdef __AVX512F__
+        const int start=_mm_cvtsi128_si32(_mm512_castsi512_si128(at));
+        if(all(live>0.f)&&all(_mm512_cmpeq_epi32_mask(at,ivec(start)))){
+            for(int m=0;m<4;m++){
+                const auto* rowData=active.data+start+m*File::WIDE;
+                F row=0,slope=0;
+                for(int k=0;k<4;k++){
+                    const F c=float(rowData[k])-reference;
+                    row=row+wx[k]*c;if constexpr(grad)slope=slope+dx[k]*c;
+                }
+                h=h+wy[m]*row;if constexpr(grad){hu=hu+wy[m]*slope;hv=hv+dy[m]*row;}
+            }
+        }else
+#endif
         for(int m=0;m<4;m++){
             I four[4];R::words(active.data,at,four[0],four[1]);R::words(active.data,addi(at,ivec(2)),four[2],four[3]);F row=0,slope=0;
             for(int k=0;k<4;k++){const F c=toF(four[k])*live-reference;row=row+wx[k]*c;if constexpr(grad)slope=slope+dx[k]*c;}
@@ -79,7 +95,8 @@ struct Origin {
         const float top=float(active.head->levels-1),fine=float((256<<active.head->level)*(1.25*2/M_PI*1.e-7));
         // Between two levels both are mixed: the mean is as wide as the ray.
         F l=0.f,part=0.f;const F wide=footprint*fine;
-        if(any(wide>1.f)){F r=hi(1.f,wide),e=0.f;for(int z=0;z<int(top);z++){const auto big=r>1.9999999f;r=sel(big,r*.5f,r);e=sel(big,e+1.f,e);}l=e;part=sel(e>top-.5f,F(0.f),lo(1.f,r-1.f));}
+        const bool coarse=any(wide>1.f);
+        if(coarse){F r=hi(1.f,wide),e=0.f;for(int z=0;z<int(top);z++){const auto big=r>1.9999999f;r=sel(big,r*.5f,r);e=sel(big,e+1.f,e);}l=e;part=sel(e>top-.5f,F(0.f),lo(1.f,r-1.f));}
         F h(0.f);V g(0.f);
         for(int f=0;f<6;f++){
             const F here=mask(F(1.f),absF(face-float(f))<.5f);if(!any(here>0.f))continue;
@@ -105,7 +122,11 @@ struct Origin {
                 }
             }
             F hu(0.f),hv(0.f);
-            for(int k=0;k<int(active.head->levels);k++){
+            // At ground level only the finest map contributes.
+            if(!coarse){
+                F du,dv;h=h+here*level<grad>(f,0,A,B,du,dv);
+                if constexpr(grad){hu=here*du;hv=here*dv;}
+            }else for(int k=0;k<int(active.head->levels);k++){
                 const F w=here*(mask(1.f-part,absF(l-float(k))<.5f)+mask(part,absF(l-float(k-1))<.5f));if(!any(w>0.f))continue;
                 F du,dv;h=h+w*level<grad>(f,k,A,B,du,dv);if constexpr(grad){hu=hu+w*du;hv=hv+w*dv;}
             }
