@@ -215,6 +215,7 @@ inline float individualTree(const Camera& c,float height,float distance){
     return standsAlone(extent/std::max(pitch,1.e-9f));
 }
 struct GroveLens {
+    static constexpr float seedReach=2140.f;
     float geometry=1.f, optical=1.f, shell=1.f, fine=0.f;
     GroveLens()=default;
     explicit GroveLens(const Frame& frame){
@@ -228,11 +229,8 @@ struct GroveLens {
         float altitude=frame.altitude-7790.f;
         float detail=ramp((1.28f-altitude*pitch)/.74f);
         fine=detail*ramp((frame.altitude-108000.f)/23000.f);
-        geometry=treeSize()>0.f?std::clamp(individualWidth()/(std::max(1.e-9f,pitch)*2140.f),.25f,4000.f):optical;
+        geometry=treeSize()>0.f?std::clamp(individualWidth()/(std::max(1.e-9f,pitch)*seedReach),.25f,4000.f):optical;
         shell=ramp((182000.f-frame.altitude)/31000.f);
-    }
-    bool beyondHorizon(const Frame& f)const{
-        return f.altitude>182000.f&&f.altitude<=10420.f+2140.f*geometry;
     }
     float reach()const{return (standVolume()?18600.f:9600.f)*optical;}
     F moments(F meters,F pitch)const{
@@ -252,7 +250,7 @@ struct GroveLens {
         return sat(moved-fraction*(1.f-transfer));
     }
     F unresolved(F meters,F pitch)const{
-        return (treeSize()>0.f?F(1.f):smooth(1274.f,2140.f,meters/geometry))*(1.f-moments(meters,pitch));
+        return (treeSize()>0.f?F(1.f):smooth(1274.f,seedReach,meters/geometry))*(1.f-moments(meters,pitch));
     }
 };
 // The continuous distribution below is the population represented

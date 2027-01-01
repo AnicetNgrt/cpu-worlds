@@ -691,7 +691,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     if(::civ::on())civcitydraw::settle();
 // civ}
     auto garden=(c.nearBody==0&&nearFrameReady&&
-                 (horizons[0]||geo::GroveLens(frames[0]).beyondHorizon(frames[0])))
+                 (horizons[0]||geo::Garden::TreeRange::beyondHorizon(frames[0])))
         ?geo::Garden::forCamera(c,frames):nullptr;
     if(garden)garden->ready(left,rightEdge,y0,y1);
     geo::Garden* extended=nullptr;
@@ -710,7 +710,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
         // same wind harmonics without loading any scatter or root tiles.
         // The narrowest possible pixel uses the highest terrain point.
         auto& f=frames[0];
-        if((f.altitude-10420.f)*f.pixelScale()<1800.f){
+        if((f.clearance-f.high)*f.pixelScale()<1800.f){
             auto& wind=surfaceWind.emplace();
             wind.begin(c,f.up,geo::Garden::SurfaceAir::sample(c,f));
             f.wind=&wind;

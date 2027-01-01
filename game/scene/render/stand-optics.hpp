@@ -373,6 +373,13 @@ struct StandOptics {
     // Blend in power only after accumulating front-to-back extinction.
     // Solve the spherical chart for all rays together, retaining
     // double precision on the full ten-million-metre planet radius.
+    // These are points on the viewing or lighting ray, not root
+    // positions. A long grazing interval can straddle the whole stand.
+    // Only the chart singularity is invalid. The page carries the actual
+    // min/max heights of the projected source trees for each region.
+    template<class D> static auto projects(D radius){
+        return (radius>0.)&(radius<std::numeric_limits<double>::infinity());
+    }
     struct Address {
         static constexpr int lanes=sizeof(F)/4;
         int x[lanes],y[lanes],index[lanes];
@@ -392,14 +399,15 @@ struct StandOptics {
                 };
                 D v[3]={lift(p.x)+c.eye[0],lift(p.y)+c.eye[1],lift(p.z)+c.eye[2]};
                 D r=nursery::Grid::root4(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
-                D scale=R/((r>=R+7765.)&(r<=R+10422.)?r:R);
-                D u=v[a]*scale/TreeRange::width,w=v[b]*scale/TreeRange::width;
+                const auto live=projects(r);
+                D scale=R/(live?r:R);
+                D u=live?v[a]*scale/TreeRange::width:0.,w=live?v[b]*scale/TreeRange::width:0.;
                 D h=nursery::Grid::floor4(u),k=nursery::Grid::floor4(w);
                 J fx=__builtin_convertvector((u-h)*bins,J);
                 J fy=__builtin_convertvector((w-k)*bins,J);
                 J bx=__builtin_convertvector(h,J),by=__builtin_convertvector(k,J);
                 J cell=(fy<bins?fy:bins-1)*bins+(fx<bins?fx:bins-1);
-                J good=__builtin_convertvector((r>=R+7765.)&(r<=R+10422.),J);
+                J good=__builtin_convertvector(live,J);
                 cell=good?cell:-1;
                 __builtin_memcpy(x+i,&bx,sizeof(J));__builtin_memcpy(y+i,&by,sizeof(J));
                 __builtin_memcpy(index+i,&cell,sizeof(J));
@@ -461,7 +469,7 @@ struct StandOptics {
                     __builtin_convertvector(p.y+t*d.y,D)+c.eye[1],
                     __builtin_convertvector(p.z+t*d.z,D)+c.eye[2]};
             D r=nursery::Grid::root4(w[0]*w[0]+w[1]*w[1]+w[2]*w[2]);
-            auto valid=(r>=R+7765.)&(r<=R+10480.);
+            auto valid=projects(r);
             D scale=R/((valid?r:R)*TreeRange::width);
             D a=valid?w[(c.axis+1)%3]*scale:0.;
             D b=valid?w[(c.axis+2)%3]*scale:0.;

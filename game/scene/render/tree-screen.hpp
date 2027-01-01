@@ -24,7 +24,7 @@ struct TreeScreen {
         anchor=centre;
         list.clear();
         const double r=centre.length(),range=reach+std::max(0.f,radius);
-        if(r>1.e7+10422.+range||r<1.e7-range)return;
+        if(!(r>0.)||!Grove::whole().touches(r,range))return;
         const double eye[3]={centre.x,centre.y,centre.z};
         unsigned faces=Grove::charts(eye,range);
         const double scale=Tree::StandOptics::R/(r*Grove::width);

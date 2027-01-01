@@ -25,33 +25,50 @@ struct TreeRange{
     }
     static constexpr int side=16;
     static constexpr double cell=wild::cell, width=cell*side;
-    static constexpr float reach=2140.f;
+    static constexpr float reach=GroveLens::seedReach;
     // A built terrace can carry roots above the climatic treeline or
     // above an otherwise empty seabed. The plant registry is immutable
     // after publication. Every convex plot is contained in its group
     // sphere; reserve an extra metre for the bed surface and rounding.
     struct Inhabited {
-        float bottom=7790.f,top=landsheet::on()?13300.f:10390.f;      // trees of the land sheet climb as high as its summers allow
+        float bottom=float(Frame::surfaceFloor(0)),top=float(Frame::surfaceCeiling);
         bool planted=false;
+        void include(double radius,double span){
+            const double level=radius-civ::RADIUS[0];
+            bottom=std::min(bottom,float(std::floor(level-span-1.)));
+            top=std::max(top,float(std::ceil(level+span+1.)));
+            planted=true;
+        }
+        bool above(float altitude,float distance)const{
+            return altitude>top+tallestTree+distance;
+        }
+        bool touches(double radius,double distance)const{
+            const double z=radius-civ::RADIUS[0],margin=distance+tallestTree;
+            return z<=top+margin&&z>=bottom-margin;
+        }
     };
-    static Inhabited inhabited(const Frame& frame,double reach){
+    static Inhabited whole(){
+        // Never memoize the empty registry before the towns publish it.
         const auto& g=civ::growth();
-        if(g.beds.empty()||!g.near(frame.crust.xyz,reach+256.))return {};
+        if(g.beds.empty())return {};
         static const Inhabited district=[](){
             Inhabited result;
-            for(const auto& group:civ::growth().bedGroups){
-                double h=std::sqrt(civ::dot(group.middle,group.middle))-civ::RADIUS[0];
-                result.bottom=std::min(result.bottom,float(std::floor(h-group.bound-1.)));
-                result.top=std::max(result.top,float(std::ceil(h+group.bound+1.)));
-                result.planted=true;
-            }
+            for(const auto& group:civ::growth().bedGroups)
+                result.include(std::sqrt(civ::dot(group.middle,group.middle)),group.bound);
             return result;
         }();
         return district;
     }
+    static Inhabited inhabited(const Frame& frame,double reach){
+        const auto& g=civ::growth();
+        if(g.beds.empty()||!g.near(frame.crust.xyz,reach+256.))return {};
+        return whole();
+    }
     static bool above(const Frame& frame,float reach){
-        return frame.altitude>Inhabited{}.top+30.f+reach&&
-               frame.altitude>inhabited(frame,reach).top+30.f+reach;
+        return Inhabited{}.above(frame.altitude,reach)&&inhabited(frame,reach).above(frame.altitude,reach);
+    }
+    static bool beyondHorizon(const Frame& f){
+        return f.altitude>182000.f&&!above(f,reach*GroveLens(f).geometry);
     }
     // Ask a larger copy of the exact tile admission test on the equal-area
     // chart. This only rules out explicit stems. The coarse projected
@@ -855,7 +872,7 @@ struct TreeRange{
         const float scaleFactor=garden.lens.geometry;
         const float reach=scaleFactor*TreeRange::reach;
         const Inhabited shell=inhabited(frame,reach);
-        if(frame.altitude>shell.top+30.f+reach)return;
+        if(shell.above(frame.altitude,reach))return;
         if(!shell.planted&&std::abs(biosphere::latitude(frame.up))>biosphere::active.treeEnd+reach*1.02e-7f)return;
         // For radii E and Q above R, the distance between two sites
         // is at least R times the chord between their unit directions.

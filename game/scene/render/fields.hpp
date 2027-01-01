@@ -1172,6 +1172,10 @@ inline constexpr float fringeScale[4]={2.24f,1.29f,.655f*.201f,.23f*.201f};
 #include "vault.hpp"
 #include "lakes.hpp"
 struct Frame {
+    // A wild root uses the same physical interval as the ground solver.
+    // Planted terraces may extend it after their registry is published.
+    static constexpr double surfaceCeiling=17800.;
+    static constexpr double surfaceFloor(int body){return std::max(100.,planets[body][2]);}
     lakes::Field melt;
     vault::Rock carved{};
     PolarLens detector{};
@@ -1491,7 +1495,7 @@ struct Frame {
             ground+=uplift+(crust.amplitude-1.)*(ridge+apron);
             ground+=eroded.init<rooting>(x*scale,y*scale,z*scale,ground,summit,ridge,crust.evolved);wornGround=float(ground-8047.);
         }
-        double sea=std::max(100.,planets[id][2]);
+        double sea=surfaceFloor(id);
         solvedRise=0.f;fineOwn=fineOwn8=fineOwn9=0.f;if(id==0){fineOwn8=float(layers[8].origin*height[8]);fineMean9=0.f;for(int k=9;k<octaves;k++){fineOwn9+=float(layers[k].origin*height[k]);fineMean9+=float(double(spectra[0][k].mean)*height[k]);}fineOwn=float(fineOwn8*crust.amplitude)+fineOwn9;}
         const double range=ranges::enabled()?solved.init(id,x*scale,y*scale,z*scale,!rooting):0.;
         if(id==0){valley.init(x*scale,y*scale,z*scale);landSheet.init(x*scale,y*scale,z*scale);landsheet::settle(landSheet,up);}
@@ -1576,12 +1580,12 @@ struct Frame {
             if(gone!=0.f){built-=gone;reliefTilt={first(tilt.x),first(tilt.y),first(tilt.z)};}
             rolled=first(made.rolled);
         }
-        double surface=std::clamp(built,sea,17800.),inlet=17800.;
+        double surface=std::clamp(built,sea,surfaceCeiling),inlet=surfaceCeiling;
         float valleyShare=0.f;      // of a river in this ground, see river-law.hpp
         riverDepth=0.f;riverEdge=1.e6f;riverRise=0.f;riverCarved=0.f;riverBedScale=1.f;
         trunkImmersion=0.f;
         bedOffset=float(built-surface);
-        const bool nearby=h<28800.||(h-17800.)*catchmentScale()<10760.;
+        const bool nearby=h<28800.||(h-surfaceCeiling)*catchmentScale()<10760.;
         // The lake plane and empty radius belong to this site.
         // A previous camera's dry clearance cannot reject a new
         // channel, and a previous pool cannot submerge a dry site.
@@ -1642,7 +1646,7 @@ struct Frame {
                 if(pool.head>0.&&((room>0.&&change>room&&change<reference+1./1024.)||
                                  (room<=0.&&change<room&&change>room-1./1024.)))change=room;
                 const double profile=built+change;
-                surface=std::clamp(profile,sea,17800.);
+                surface=std::clamp(profile,sea,surfaceCeiling);
                 // The hydraulic stage constrains the contact. Retain the
                 // submerged substrate under the terminal mixing reach
                 // instead of filling the receiving basin to that height.
@@ -1722,7 +1726,7 @@ struct Frame {
         // A thin layer above that rock must not move any wet contact.
         if(id==0&&isles::on()){const double foot[3]={x*scale,y*scale,z*scale};F head=F(float(built-7790.)),sand=0;
             const F got=isles::raise<false>(foot,V(0.f),F(0.f),head,nullptr,sand);
-            if(any(got>0.f)){isled=true;float one[sizeof(F)/4];std::memcpy(one,&head.v,sizeof one);built=7790.+double(one[0]);surface=std::clamp(built,sea,17800.);bedOffset=float(built-surface);}
+            if(any(got>0.f)){isled=true;float one[sizeof(F)/4];std::memcpy(one,&head.v,sizeof one);built=7790.+double(one[0]);surface=std::clamp(built,sea,surfaceCeiling);bedOffset=float(built-surface);}
         }
         if(id==0&&relief::on()&&plates::pelagos().bed&&!isled){
             const double free=basin::ramp(1.-2.*valleyShare);
@@ -1732,7 +1736,7 @@ struct Frame {
                 const F own=relief::shape(reliefOrigin,V(0.f),V(up),guide,F(0.f),F(float(surface-7790.)),F(float(pool.head)),F(float(.13*(ridge-summit)+.53*apron+.42*spectra[0][9].mean*height[9])),beds,F(float(weathering-double(spectra[0][9].mean)*height[9])),V(layers[9].gradient),relief::terrace(F(layers[8].originTint),V(layers[8].gradient)*float(crust.amplitude),F(float(height[8]*crust.amplitude)*.221f),F(0.f)),whole,F(float(crust.evolved)),F(float(1.+eroded.fraction*eroded.sheet.mantle.inherited)),gullies.free(V(0.f)),none);
                 const float part=float(free);reliefTilt={reliefTilt.x+part*first(none.x),reliefTilt.y+part*first(none.y),reliefTilt.z+part*first(none.z)};      // stones and tufts sit on this slope
                 alignas(64) float one[sizeof(F)/4];__builtin_memcpy(one,&own.v,sizeof(F));
-                const double add=free*double(one[0]);surface=std::clamp(surface+add,sea,17800.);built+=add;
+                const double add=free*double(one[0]);surface=std::clamp(surface+add,sea,surfaceCeiling);built+=add;
             }
         }
         const double beforeClasts=surface;
@@ -1761,13 +1765,13 @@ struct Frame {
                 load=rests*(1.-rolled)*basin::ramp(1.-2.*valleyShare)*support*recent*
                      (eroded.fraction*eroded.sheet.mantle.settlement);
             }
-            beforeFracture=std::min(17800.,surface+dry*loose-load);
-            surface=beforeWall=std::min(17800.,surface+dry*(loose+fracture)-load);
+            beforeFracture=std::min(surfaceCeiling,surface+dry*loose-load);
+            surface=beforeWall=std::min(surfaceCeiling,surface+dry*(loose+fracture)-load);
             if(walls_){
                 const F over(float(surface-7790.));
                 const auto wall=walls::natural<false>(gullies.xyz,V(0.f),V(up),over,lean,V(0.f),F(fineOwn9-fineMean9),V(0.f),F(0.f),
                     walls::allowed(wallFree,F(riverCover),F(riverMargin),over-F(float(pool.head))));
-                alignas(64) float one[sizeof(F)/4];__builtin_memcpy(one,&wall.height.v,sizeof(F));surface=std::min(17800.,surface+double(one[0]));
+                alignas(64) float one[sizeof(F)/4];__builtin_memcpy(one,&wall.height.v,sizeof(F));surface=std::min(surfaceCeiling,surface+double(one[0]));
             }
         }
         if(id==0&&plates::pelagos().channels){
@@ -1775,8 +1779,8 @@ struct Frame {
                 // Compare absolute levels. Removing the datum from an
                 // exact tie at one third of a metre can change its sign.
                 double bottom=surface+bedOffset,stage=7790.+pool.head;
-                surface=std::min(17800.,std::max(surface,stage));
-                beforeFracture=std::min(17800.,std::max(beforeFracture,stage));
+                surface=std::min(surfaceCeiling,std::max(surface,stage));
+                beforeFracture=std::min(surfaceCeiling,std::max(beforeFracture,stage));
                 bedOffset=float(bottom-surface);
                 if(pool.head>0&&bottom<stage&&surface<=stage){
                     riverWet=riverCover=1;riverMargin=float(bottom-stage);
@@ -1827,14 +1831,14 @@ struct Frame {
                 desert.over=dunes::curve(desertRise/1.5f);
                 desert.close=desertRise>.02f;
             }
-            surface=std::min(17800.,surface+double(desertRise));
+            surface=std::min(surfaceCeiling,surface+double(desertRise));
         }
         // Where the land is known (land-sheet.hpp) its ground takes the place of everything above. The older rules keep their own datum: sheetShift leads from it to the new one.
         const double former=surface;sheetShift=0.f;
         if(id==0&&landSheet.inside>0.){
             const double w=landSheet.inside,keep=1.-w,now=7790.+landSheet.ground();
             const double floor=(surface+bedOffset)*keep+now*w,stage=w>.5?(landSheet.water>0.f?now+landSheet.water:sea):7790.+double(lakeStage)*keep;
-            surface=std::clamp(std::max(floor,stage),sea,17800.);bedOffset=float(std::min(0.,floor-surface));sheetShift=float(former-surface);
+            surface=std::clamp(std::max(floor,stage),sea,surfaceCeiling);bedOffset=float(std::min(0.,floor-surface));sheetShift=float(former-surface);
             riverWet*=float(keep);riverCover*=float(keep);riverDepth*=float(keep);riverRise*=float(keep);plunge*=float(keep);riverJet*=float(keep);desertRise*=float(keep);
             lakeStage=landSheet.water>0.f&&w>.5?float(surface-7790.):lakeStage*float(keep);
             desert.over*=float(keep);      // desert.rise stays whole up to the edge: rays measure the older ground from it
@@ -1846,7 +1850,7 @@ struct Frame {
         level=float(surface);
         headroom=float(surface-8047.);
         deep=float(ground-former);raw=float((isled?built:ground)*(1.-landSheet.inside)+(7790.+landSheet.ground())*landSheet.inside-surface);      // everything that asks for the depth under the camera means the island
-        low=float(sea-surface);high=float(17800.-surface);
+        low=float(sea-surface);high=float(surfaceCeiling-surface);
         lowResidual=id?0.f:float((sea-surface)-double(low));
         if(id==0&&jointbed::enabled){
             float start=float(sea-beforeFracture);
