@@ -1,7 +1,7 @@
 // The dealer normally shares the entire pool. With two very different
 // frame costs that tends to make both cameras wait for the slow one.
-// Give the cheaper camera a third of the workers and let the existing
-// dealer keep each team together, with its usual late piece recovery.
+// Give the cheaper camera a quarter of the workers. Reserve at least
+// two for late piece recovery, even when a worker leaves the pool.
 export class CameraTeams{
   #views=new WeakMap()
   #light
@@ -40,7 +40,7 @@ export class CameraTeams{
   }
   limit(c){
     if(!this.#light)return
-    const v=this.#views.get(c),small=Math.round(this.#size/3)
+    const v=this.#views.get(c),small=Math.max(2,Math.round(this.#size/4))
     if(v===this.#light)return small
     if(v===this.#heavy)return this.#size-small
   }
