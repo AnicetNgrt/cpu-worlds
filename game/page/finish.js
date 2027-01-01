@@ -354,7 +354,24 @@ function workerResolve(){
   };
 }
 if(typeof document==='undefined'){
-  workerResolve();
+  // The light and edge workers share this script, each with its own
+  // queue. The page never waits for a worker to show a decoded frame.
+  self.onmessage=({data})=>{
+    if(data.light!==true){
+      workerResolve();
+      self.onmessage({data});
+      return;
+    }
+    const light=cameraLight();
+    self.onmessage=({data:{request,w,h,body}})=>{
+      try{
+        const result=light.spread(w,h,body);
+        if(result)self.postMessage({request,result},[result.data.buffer]);
+        else self.postMessage({request});
+      }catch{self.postMessage({request})}
+    };
+    self.onmessage({data});
+  };
   return;
 }
 // The production page embeds this source with a script hash. Its
@@ -365,11 +382,13 @@ function combineFront(finish,fail){
   if(typeof Worker==='undefined'||typeof OffscreenCanvas==='undefined'||
      typeof createImageBitmap==='undefined')throw Error('spatial support');
   let serial=0,busy=null,waiting=null,closed=false;
+  let software=false,transferable=true;
   const thread=new Worker(spatialScript,{name:'spatial-aa'});
   function stop(){
     if(closed)return;
     closed=true;
     thread.terminate();
+    waiting?.video?.close();
     waiting=busy=null;
   }
   function abort(){
@@ -384,12 +403,23 @@ function combineFront(finish,fail){
     const snapshots=[];
     let sent=false;
     try{
+      const positions=cuts.map(({x=0,y=0})=>({x,y}));
+      // A software filter can read the decoded picture directly. Keep
+      // the canvas snapshot for WebGL and browsers without transferable frames.
+      if(job.video){
+        const video=job.video;
+        job.video=null;
+        try{
+          thread.postMessage({w,h,cuts:positions,images:[video],serial,bundled},[video]);
+          sent=true;
+          return;
+        }catch{video.close();transferable=false}
+      }
       await Promise.all(images.map(async(image,i)=>{
         try{snapshots[i]=await createImageBitmap(image)}catch{snapshots[i]=null}
       }));
       if(closed||job.discard)return;
       if(snapshots.includes(null))throw Error('spatial snapshot');
-      const positions=cuts.map(({x=0,y=0})=>({x,y}));
       thread.postMessage({w,h,cuts:positions,images:snapshots,serial,bundled},snapshots);
       sent=true;
     }catch{abort()}finally{
@@ -401,6 +431,7 @@ function combineFront(finish,fail){
     }
   }
   thread.onmessage=({data:{serial,bitmap,ms,backend}})=>{
+    software=backend==='js'||backend==='simd';
     const task=busy;
     busy=null;
     try{
@@ -410,12 +441,14 @@ function combineFront(finish,fail){
   };
   thread.onmessageerror=thread.onerror=abort;
   function clear(){
+    waiting?.video?.close();
     waiting=null;
     if(busy)busy.discard=true;
   }
-  function submit(job){
+  function submit(job,frame){
     clear();
     waiting={...job,serial:++serial};
+    if(frame&&software&&transferable)try{waiting.video=frame.clone()}catch{transferable=false}
     pump();
   }
   return {submit,clear,stop};
@@ -472,7 +505,7 @@ function spatialAA(){
     stats.workerMs=ms;stats.backend=backend;
     stats.presented++;
   }
-  function resolve(w,h,images,cuts,node,anchor,id){
+  function resolve(w,h,images,cuts,node,anchor,id,frame){
     clear();
     if(disabled)return;
     const start=performance.now();
@@ -484,7 +517,7 @@ function spatialAA(){
         target.style.cssText='position:absolute;inset:0;width:100%;height:100%;display:block;object-fit:cover;pointer-events:none';
         client=combineFront(ready,stop);
       }
-      client.submit({w,h,images,cuts,node,anchor,id});
+      client.submit({w,h,images,cuts,node,anchor,id},frame);
       stats.ms=performance.now()-start;
     }catch{stop()}
   }
@@ -502,11 +535,11 @@ function spatialAA(){
   // A direct canvas belongs to this packet until the next complete
   // presentation. A media element, by contrast, advances independently
   // of the UI thread, so never cover it with a previous video sample.
-  function whole(p,anchor){
+  function whole(p,anchor,frame){
     clear();
     if(anchor?.tagName!=='CANVAS'||!anchor.parentElement)return anchor;
     const {w,h}=p.frame;
-    resolve(w,h,[anchor],[{x:0,y:0,w,h}],null,anchor,p.id);
+    resolve(w,h,[anchor],[{x:0,y:0,w,h}],null,anchor,p.id,frame);
     return anchor;
   }
   return {present,whole,copy,clear,release,stats:()=>({...stats})};
@@ -518,7 +551,7 @@ function cameraLight(){
   const UUID=[80,69,82,73,71,76,79,87,128,49,83,69,49,72,68,82];
   const MAX_CELLS=65535, MAX_PREFIX=786432, MAX_UNITS=48, MAX_BLOCKS=8;
   const packets=new WeakMap(), images=new WeakMap();
-  const stats={lit:0,packets:0,invalid:0,errors:0,cells:0,frame:null,ms:0};
+  const stats={lit:0,prepared:0,packets:0,invalid:0,errors:0,cells:0,frame:null,ms:0};
   const u16=(a,k)=>a[k]|a[k+1]<<8;
   const scale=Float64Array.from({length:97},(_,i)=>2**(i-72));
   const usable=(w,h)=>Number.isInteger(w)&&Number.isInteger(h)&&w>0&&h>0&&w<=4096&&h<=4096&&
@@ -808,9 +841,54 @@ function cameraLight(){
   // Use the display's sRGB transfer on *linear* scattered light. Screen
   // composition in display space approximates linear mixing over mid-tones.
   let grid=null,flat=null,ctx=null,pixels=null,curve=null,active=null,dirty=false,raf=0;
+  const black=new Uint32Array(Uint8Array.of(0,0,0,255).buffer)[0];
+  function litBounds(data,w,h){
+    // Screen blending with black leaves the scene unchanged. Keep two
+    // extra cells on every side for the bilinear filter and device rounding.
+    const words=new Uint32Array(data.buffer,data.byteOffset,w*h);
+    let left=w,right=-1,top=h,bottom=-1;
+    for(let y=0;y<h;y++){
+      const row=y*w;
+      let start=0,end=w-1;
+      while(start<w&&words[row+start]===black)start++;
+      if(start===w)continue;
+      while(end>start&&words[row+end]===black)end--;
+      left=min(left,start);right=max(right,end);top=min(top,y);bottom=y;
+    }
+    if(right<0)return 'inset(50%)';
+    const edge=(cells,size)=>max(0,100*(cells-2)/size);
+    const a=edge(top,h),b=edge(w-1-right,w),c=edge(h-1-bottom,h),d=edge(left,w);
+    if(a+b+c+d<5)return '';
+    return 'inset('+a+'% '+b+'% '+c+'% '+d+'%)';
+  }
   function response(x){
     const l=-Math.expm1(-x);
     return 255*(l<=.0031308?12.92*l:1.055*l**(1/2.4)-.055);
+  }
+  function convert(f,d){
+    curve??=Float32Array.from({length:32769},(_,i)=>response(i/4096));
+    for(let y=0;y<f.b;y++){
+      let o=4*y*f.a,i=4*((y+PAD)*f.W+PAD);
+      for(let x=0;x<f.a;x++,o+=4,i+=4){
+        for(let k=0;k<3;k++){
+          const t=min(32767.999,f.out[i+k]*4096),v=t|0;
+          d[o+k]=curve[v]+(t-v)*(curve[v+1]-curve[v]);
+        }
+        d[o+3]=255;
+      }
+    }
+  }
+  function spread(w,h,body){
+    const packet={frame:{w,h}};
+    records(packet,body);
+    const blocks=packets.get(packet);
+    if(!blocks)return;
+    if(grid?.w!==w||grid.h!==h)grid=plan(w,h);
+    const f=field(grid,[{blocks,rects:[[0,0,w,h]]}]);
+    if(!f)return;
+    const data=new Uint8ClampedArray(4*f.a*f.b);
+    convert(f,data);
+    return {data,a:f.a,b:f.b,cells:grid.cells};
   }
   function detach(){
     flat?.remove();
@@ -828,8 +906,8 @@ function cameraLight(){
     if(!job||!job.entries.some(Boolean)){detach();return}
     const {w,h}=job,time=performance.now();
     try{
-      if(grid?.w!==w||grid.h!==h)grid=plan(w,h);
-      const f=field(grid,job.entries);
+      if(!job.ready&&(grid?.w!==w||grid.h!==h))grid=plan(w,h);
+      const f=job.ready||field(grid,job.entries);
       if(!f){detach();return}
       if(!flat){
         flat=document.createElement('canvas');
@@ -839,28 +917,26 @@ function cameraLight(){
         if(flat.style.mixBlendMode!=='screen'){flat=null;detach();return}
         ctx=flat.getContext('2d',{alpha:false,willReadFrequently:true});
         if(!ctx){flat=null;detach();return}
-        curve=Float32Array.from({length:32769},(_,i)=>response(i/4096));
+        window.addEventListener?.('resize',()=>{flat.style.clipPath=''});
       }
       if(flat.width!==f.a||flat.height!==f.b||!pixels){
         flat.width=f.a;flat.height=f.b;
         pixels=ctx.createImageData(f.a,f.b);
       }
       const d=pixels.data;
-      for(let y=0;y<f.b;y++){
-        let o=4*y*f.a,i=4*((y+PAD)*f.W+PAD);
-        for(let x=0;x<f.a;x++,o+=4,i+=4){
-          for(let k=0;k<3;k++){
-            const t=min(32767.999,f.out[i+k]*4096),v=t|0;
-            d[o+k]=curve[v]+(t-v)*(curve[v+1]-curve[v]);
-          }
-          d[o+3]=255;
-        }
-      }
+      if(job.ready)d.set(job.ready.data);
+      else convert(f,d);
       ctx.putImageData(pixels,0,0);
+      // With object-fit:cover, only crop black cells when each cell
+      // occupies the same whole number of screen pixels in both axes.
+      const scale=window.innerWidth*window.devicePixelRatio/f.a;
+      flat.style.clipPath=job.anchor&&Number.isInteger(scale)&&scale>=2&&
+        window.innerHeight*window.devicePixelRatio===f.b*scale?litBounds(d,f.a,f.b):'';
       if(job.anchor){
         if(job.anchor.nextElementSibling!==flat)job.anchor.after(flat);
       }else if(flat.parentElement!==job.node)job.node.append(flat);
-      stats.cells=grid.cells;stats.lit++;stats.frame=job.id;
+      stats.cells=job.ready?.cells??grid.cells;stats.lit++;stats.frame=job.id;
+      if(job.ready)stats.prepared++;
       stats.ms=performance.now()-time;
     }catch{stats.errors++;detach()}
   }
@@ -912,14 +988,44 @@ function cameraLight(){
     j.entries=incoming.entries;
     images.set(s,j);mount(s);
   }
+  const prepared=new WeakMap(),waiting=new Map();
+  let worker=null,request=0,ended=false;
+  function failed(){
+    worker?.terminate();worker=null;ended=true;waiting.clear();
+  }
+  // The decoder and light worker can run together. Bind replies to the
+  // packet itself so delayed work can never light a newer camera. When
+  // the worker is unavailable, full or late, flush() uses the same filter.
+  function prepare(packet,src){
+    records(packet,src);
+    if(ended||!packets.has(packet)||waiting.size>=3||typeof Worker==='undefined')return;
+    try{
+      if(!worker){
+        worker=new Worker(spatialScript,{name:'camera-light'});
+        worker.onerror=worker.onmessageerror=failed;
+        worker.onmessage=({data:{request,result}})=>{
+          const current=waiting.get(request);
+          waiting.delete(request);
+          if(current&&!current.shown&&result)current.ready=result;
+        };
+      }
+      const item={request:++request,shown:false};
+      const {w,h}=packet.frame,body=src.slice();
+      waiting.set(request,item);prepared.set(packet,item);
+      worker.postMessage({light:true,request,w,h,body},[body.buffer]);
+    }catch{failed()}
+  }
   function whole(p,anchor){
     const a=packets.get(p);
     if(!a){clear();return}
     const {w,h}=p.frame;
-    active={w,h,id:p.id,anchor,entries:[{blocks:a,rects:[[0,0,w,h]]}]};
+    const item=prepared.get(p);
+    // A missed reply must still count against the worker's queue limit.
+    if(item)item.shown=true;
+    active={w,h,id:p.id,anchor,ready:item?.ready,entries:[{blocks:a,rects:[[0,0,w,h]]}]};
     dirty=true;flush();
   }
-  return {read,records,whole,stage,mount,step,inherit,clear,copy,release:s=>images.delete(s),stats:()=>({...stats})};
+  return {read,records,prepare,spread,whole,stage,mount,step,inherit,clear,copy,release:s=>images.delete(s),stats:()=>({...stats})};
 }
 window.periFinish=()=>({light:cameraLight(),edges:spatialAA()});
 })();

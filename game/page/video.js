@@ -48,7 +48,7 @@ window.periVideo=function(view){
         if(!decoder||frame.w!==canvas.width||frame.h!==canvas.height)open(frame,payload.slice(0,frame.config));
         wantsKey=false;
       }else if(wantsKey){stats.skipped++;on.key();return}
-      light.records(packet,lights);
+      light.prepare(packet,lights);
       packet.started=packet.queuedAt=performance.now();
       const timestamp=packet.id*1000;
       inside.set(timestamp,packet);
@@ -64,9 +64,11 @@ window.periVideo=function(view){
       const {packet,image}=next,{w,h}=packet.frame;
       edges.clear();
       if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
-      draw.drawImage(image,0,0);image.close();
-      if(!canvas.isConnected)view.after(canvas);
-      light.whole(packet,edges.whole(packet,canvas));
+      try{
+        draw.drawImage(image,0,0);
+        if(!canvas.isConnected)view.after(canvas);
+        light.whole(packet,edges.whole(packet,canvas,image));
+      }finally{image.close()}
       stats.shown++;
       return next;
     },
