@@ -4,6 +4,7 @@
 #include "civ-city-v9.hpp"
 #include "civ-city-v10.hpp"
 #include "civ-dusk.hpp"
+#include "civ-penumbra.hpp"
 #include "screen-size.hpp"
 #include "screen-size.hpp"
 #include <algorithm>
@@ -922,7 +923,13 @@ Chart chart(const View& v){return ((Chart(*)(const void*))of(v).chart)(in(v));}
 unsigned blocked(const View& v,const Probe& p,int n){return ((unsigned(*)(const void*,const Probe&,int))of(v).blocked)(in(v),p,n);}
 void shaded(const View& v,const Probe& p,float r,int n,float out[]){((void(*)(const void*,const Probe&,float,int,float*))of(v).shaded)(in(v),p,r,n,out);}
 void lampShade(const View& v,const Probe& p,float r,int n,const float live[],int lamp,float out[]){
-    const CivCopy& c=of(v);if(c.lampShade)return ((void(*)(const void*,const Probe&,float,int,const float*,int,float*))c.lampShade)(in(v),p,r,n,live,lamp,out);shaded(v,p,r,n,out);}
+    const CivCopy& c=of(v);
+    if(!c.lampShade)return shaded(v,p,r,n,out);
+    using Shade=void(*)(const void*,const Probe&,float,int,const float*,int,float*);
+    ::civ::penumbra::resolve<most>(p,r,n,live,lamp,out,[&](const Probe& q,const float* use,float* to){
+        reinterpret_cast<Shade>(c.lampShade)(in(v),q,r,n,use,lamp,to);
+    });
+}
 bool air(const View& v,const Rays& r,int lanes,float add[3][most]){return ((bool(*)(const void*,const Rays&,int,float(*)[most]))of(v).air)(in(v),r,lanes,add);}
 // Lamps smaller than a pixel (PERI_CIV_POINTS). Places without the function show their lamps as before.
 bool points(const View& v,const Rays& r,int lanes,unsigned bits,const float back[],bool late,float add[3][most],float metres[most]){const CivCopy& c=of(v);return c.points&&((bool(*)(const void*,const Rays&,int,unsigned,const float*,bool,float(*)[most],float*))c.points)(in(v),r,lanes,bits,back,late,add,metres);}

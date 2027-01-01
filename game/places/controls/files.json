@@ -8,6 +8,7 @@
 "render/civ-city-v9.hpp": "scene/render/civ-city-v9.hpp",
 "render/civ-city.hpp": "scene/render/civ-city.hpp",
 "render/civ-dusk.hpp": "scene/render/civ-dusk.hpp",
+"render/civ-penumbra.hpp": "scene/render/civ-penumbra.hpp",
 "render/civ-places.hpp": "scene/render/civ-places.hpp",
 "render/civ-settings.hpp": "scene/render/civ-settings.hpp",
 "render/screen-size.hpp": "scene/render/screen-size.hpp"
