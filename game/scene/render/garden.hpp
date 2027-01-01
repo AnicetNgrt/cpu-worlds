@@ -21,6 +21,7 @@
 #include "airflow.hpp"
 #include "rookery.hpp"
 #include "garden-band.hpp"
+#include "cover-grid.hpp"
 #include "ground-rows.hpp"
 #include "river-echo.hpp"
 #include <vector>

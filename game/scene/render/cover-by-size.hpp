@@ -98,12 +98,8 @@
                             row.left=std::min(row.left,float((x+i)*across));row.right=std::max(row.right,float((x+i+1)*across));
                             row.top=std::min(row.top,float(y*down));row.bottom=std::max(row.bottom,float((y+1)*down));row.near=std::min(row.near,float(far-deep-pad));
                         };
-                        for(int q=-nl;q<=nl;q++)for(int p=-nw;p<=nw;p++){
-                            const double a=W*p/nw,b=L*q/nl;
-                            double at[3]={eye[0]+double(ray.x)*far+side.x*a+along.x*b,eye[1]+double(ray.y)*far+side.y*a+along.y*b,eye[2]+double(ray.z)*far+side.z*a+along.z*b};
-                            const double scale=R/(cell*std::sqrt(at[0]*at[0]+at[1]*at[1]+at[2]*at[2]));
-                            const int axis=std::abs(at[0])>std::abs(at[1])?(std::abs(at[0])>std::abs(at[2])?0:2):(std::abs(at[1])>std::abs(at[2])?1:2);
-                            const int ci=int(std::floor(at[(axis+1)%3]*scale)),cj=int(std::floor(at[(axis+2)%3]*scale)),start=ci&~31;const bool back=at[axis]<0;
+                        coverGrid(eye,ray,far,side,along,R,cell,W,L,nw,nl,[&](int axis,bool back,int ci,int cj){
+                            const int start=ci&~31;
                             const int64_t key=((int64_t(axis)*2+back)<<60)|(int64_t(uint32_t(cj)&0x3fffffffu)<<30)|int64_t(uint32_t(start)&0x3fffffffu);
                             if(!mine||mine->key!=key){
                                 const unsigned h=(unsigned(cj)+17u*(unsigned(start)>>5))&63u;mine=&seen[h];
@@ -113,7 +109,7 @@
                                 }
                             }
                             mine->mask|=1u<<(ci-start);
-                        }
+                        });
                         for(;held;held&=held-1)hand(seen[__builtin_ctzll(held)]);
                     }
                 }
