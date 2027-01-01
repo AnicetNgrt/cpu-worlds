@@ -982,12 +982,13 @@ unsigned traceEmission(const View& v,const Rays& r,int lanes,Hits& h){
     const auto bits=((unsigned(*)(const void*,const Rays&,int,Hits&))c.traceEmission)(in(v),r,lanes,h);
     return exposed(v,lanes,h,bits);
 }
-void emitterBounds(const View& v,void* context,EmitterVisit visit){
-    if(darkness()&1)return;
+int emitterBounds(const View& v,void* context,EmitterVisit visit){
+    if(darkness()&1)return 0;
     if(const auto f=of(v).emitterBounds)
         // A reference to the callback is an ordinary object reference,
         // including through the erased interface used by language ports.
-        ((void(*)(const void*,void*,const EmitterVisit&))f)(in(v),context,visit);
+        return ((int(*)(const void*,void*,const EmitterVisit&))f)(in(v),context,visit);
+    return 0;
 }
 bool searches(const View& v){return of(v).lampsIn!=nullptr;}
 bool opens(const View& v){return of(v).openTo!=nullptr;}

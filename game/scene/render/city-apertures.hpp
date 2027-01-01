@@ -26,9 +26,75 @@ struct Aperture {
     }
 };
 
+// An affine image of a sphere in the camera tangent plane. A detector
+// clips it to a rectangle. Transform the four edges into unit-disk
+// space and integrate each straight chord or circular arc analytically.
+// The first moment puts a real unoccluded ray inside every retained
+// piece, even if a subpixel ellipsoid crosses a detector corner.
+struct Ellipse {
+    double x,y,w,h,rho;
+    struct Part {double x=0,y=0,area=0;};
+    bool round()const{return std::abs(rho)<1.;}
+    bool inside(double u,double v)const{
+        if(!round())return true;
+        const double a=(u-x)/w,b=(v-y)/h;
+        return a*a+b*b-2*rho*a*b<=1.-rho*rho;
+    }
+    Part piece(double l,double b,double r,double t)const{
+        if(!(r>l&&t>b&&w>0.&&h>0.))return {};
+        if(!round())return {(.5*(l+r)),(.5*(b+t)),(r-l)*(t-b)};
+        const double k=std::sqrt(1.-rho*rho),jac=w*h*k;
+        if(l<=x-w&&r>=x+w&&b<=y-h&&t>=y+h)
+            return {x,y,3.14159265358979323846*jac};
+        if(inside(l,b)&&inside(l,t)&&inside(r,b)&&inside(r,t))return {(.5*(l+r)),(.5*(b+t)),(r-l)*(t-b)};
+        struct P {
+            double u,v;
+            double dot(P q)const{return u*q.u+v*q.v;}
+            double cross(P q)const{return u*q.v-v*q.u;}
+        };
+        const auto turn=[&](double u,double v){
+            const double a=(u-x)/w;
+            return P{a,((v-y)/h-rho*a)/k};
+        };
+        const P corner[4]={turn(l,b),turn(r,b),turn(r,t),turn(l,t)};
+        double area=0.,mx=0.,my=0.;
+        for(int i=0;i<4;++i){
+            const P a=corner[i],z=corner[(i+1)&3],d{z.u-a.u,z.v-a.v};
+            const double length=d.dot(d),along=a.dot(d);
+            if(!(length>0.))continue;
+            // Equivalent to along² - length*(a.a-1), with better
+            // conditioning when the line grazes the unit circle.
+            const double det=length-a.cross(d)*a.cross(d);
+            double split[4]{0.,0.,0.,1.};
+            if(det>0.){
+                const double sq=std::sqrt(det);
+                split[1]=std::clamp((-along-sq)/length,0.,1.);
+                split[2]=std::clamp((-along+sq)/length,0.,1.);
+            }
+            const auto at=[&](double u){return P{a.u+u*d.u,a.v+u*d.v};};
+            for(int j=1;j<4;++j){
+                if(!(split[j]>split[j-1]))continue;
+                const P p=at(split[j-1]),q=at(split[j]),m=at(.5*(split[j-1]+split[j]));
+                if(m.dot(m)<1.){
+                    const double contribution=.5*p.cross(q);
+                    area+=contribution;mx+=contribution*(p.u+q.u)/3.;my+=contribution*(p.v+q.v)/3.;
+                }else{
+                    area+=.5*std::atan2(p.cross(q),p.dot(q));
+                    const double a0=1./std::sqrt(p.dot(p)),a1=1./std::sqrt(q.dot(q));
+                    mx+=(q.v*a1-p.v*a0)/3.;my+=(p.u*a0-q.u*a1)/3.;
+                }
+            }
+        }
+        if(!(area>1e-13))return {};
+        return {std::clamp(x+w*mx/area,l,r),std::clamp(y+h*(rho*mx+k*my)/area,b,t),area*jac};
+    }
+};
+
+
 class Apertures {
     struct Cell : Aperture { unsigned first=0; };
-    struct Fragment { float l,b,r,t; unsigned previous; };
+    struct Fragment { float x,y,w,h,rho; unsigned previous; bool left,above; };
+    bool analytic=false;
     struct Tile { Cell cell[256]; };
     std::vector<Fragment> parts;
     int grid,cols,rows,across;
@@ -45,7 +111,7 @@ public:
     Apertures(int w,int h,int subdivisions):
         grid(subdivisions),cols(w*grid),rows(h*grid),across((cols+15)/16){}
     bool empty()const{return tiles.empty();}
-    void add(double u,double v,double hx,double hy){
+    void add(double u,double v,double hx,double hy,double rho=2.){
         if(!(std::min(hx,hy)<2.))return;
         const double x=grid*u,y=grid*v,dx=grid*hx,dy=grid*hy;
         visit(x,y,dx,dy,[&](int i,int j){
@@ -55,15 +121,15 @@ public:
             const float a=float(x-i-.5),b=float(j+.5-y),w=float(dx),h=float(dy);
             auto& cell=m->cell[within(i,j)];
             cell.include(a-w,b-h,a+w,b+h,std::min(w,h));
-            parts.push_back({std::max(-.5f,a-w),std::max(-.5f,b-h),
-                             std::min(.5f,a+w),std::min(.5f,b+h),cell.first});
+            parts.push_back({a,b,w,h,float(rho),cell.first,x-dx<i,y-dy<j});
+            analytic|=std::abs(rho)<1.;
             cell.first=unsigned(parts.size());
         });
     }
     // Each clipped fragment belongs to its own detector cell. Integrate
     // disjoint luminous islands over their actual support rather than
     // spending a whole detector's light on a hit in one tiny rectangle.
-    template<class Visit> void each(double u,double v,double span,const Visit& read)const{
+    template<bool shapes=false,class Visit> void each(double u,double v,double span,const Visit& read)const{
         const double x=grid*u,y=grid*v,side=grid*span;
         visit(x,y,side*.5,side*.5,[&](int i,int j){
             const auto& m=tiles[block(i,j)];
@@ -72,15 +138,89 @@ public:
             const float a=float(i+.5-x),c=float(y-j-.5),inv=float(1./side);
             for(unsigned k=cell.first;k;k=parts[k-1].previous){
                 const auto& q=parts[k-1];
-                const float l=std::max(-.5f,(a+q.l)*inv),r=std::min(.5f,(a+q.r)*inv);
-                const float b=std::max(-.5f,(c+q.b)*inv),t=std::min(.5f,(c+q.t)*inv);
-                if(r>l&&t>b)read(l,b,r,t);
+                if constexpr(shapes){
+                    // The grid accelerates the search. If the detector
+                    // straddles several cells, the first intersection of
+                    // source and query owns the entire clipped ellipse.
+                    // Grid refinement cannot split one light into many.
+                    if((q.left&&i>std::max(0.,x-side*.5))||
+                       (q.above&&j>std::max(0.,y-side*.5)))continue;
+                    const float l=std::max(-.5f,(a+q.x-q.w)*inv),r=std::min(.5f,(a+q.x+q.w)*inv);
+                    const float b=std::max(-.5f,(c+q.y-q.h)*inv),t=std::min(.5f,(c+q.y+q.h)*inv);
+                    if(r>l&&t>b)
+                        read(l,b,r,t,Ellipse{double(a+q.x)*inv,double(c+q.y)*inv,
+                                            double(q.w)*inv,double(q.h)*inv,q.rho});
+                }else{
+                    const float l=std::max(-.5f,(a+std::max(-.5f,q.x-q.w))*inv);
+                    const float r=std::min(.5f,(a+std::min(+.5f,q.x+q.w))*inv);
+                    const float b=std::max(-.5f,(c+std::max(-.5f,q.y-q.h))*inv);
+                    const float t=std::min(.5f,(c+std::min(+.5f,q.y+q.h))*inv);
+                    if(r>l&&t>b)read(l,b,r,t);
+                }
             }
         });
     }
+    template<class Sample> bool clipped(double u,double v,double span,const Sample& emit)const{
+        if(!analytic)return false;
+        int count=0;
+        double total=0.;
+        bool oval=false;
+        each<true>(u,v,span,[&](float l,float b,float r,float t,const Ellipse& shape){
+            ++count;total+=double(r-l)*(t-b);oval|=shape.round();
+        });
+        if(!oval||!count||!(total>0.))return false;
+        struct Point {double x,y,pitch,area;int density=0;};
+        Point ray[36];int used=0;
+        const auto add=[&](Ellipse::Part p,double weight){
+            if(p.area>0.&&weight>0.)ray[used++]={p.x,p.y,p.area,p.area*weight};
+        };
+        // A single resolved emitter or a substantial part of a crowded
+        // detector is visited on its own merits. The remaining small
+        // islands share a fixed budget of four stratified rays.
+        const auto own=[&](double area){return count<=8||area>=total/8.;};
+        double rest=0.;
+        each<true>(u,v,span,[&](float l,float b,float r,float t,const Ellipse& shape){
+            const double a=double(r-l)*(t-b);
+            if(!own(a)){rest+=a;return;}
+            if(shape.round()&&std::max(r-l,t-b)<.125f){
+                add(shape.piece(l,b,r,t),1.);return;
+            }
+            const double x=.5*(l+r),y=.5*(b+t);
+            add(shape.piece(l,b,x,y),1.);add(shape.piece(x,b,r,y),1.);
+            add(shape.piece(l,y,x,t),1.);add(shape.piece(x,y,r,t),1.);
+        });
+        if(rest>0.){
+            int selected=0;double end=0.;
+            each<true>(u,v,span,[&](float l,float b,float r,float t,const Ellipse& shape){
+                const double a=double(r-l)*(t-b);
+                if(own(a))return;
+                end+=a;
+                while(selected<4&&end>=rest*((selected+.5)/4.)){
+                    add(shape.piece(l,b,r,t),rest/(4.*a));
+                    ++selected;
+                }
+            });
+        }
+        // Correct for the proposal density on overlaps. Each contribution
+        // is the returned radiance of the nearest actual surface, so opaque
+        // geometry in front of this source really masks its emission.
+        if(count>1&&used)each<true>(u,v,span,[&](float l,float b,float r,float t,const Ellipse& shape){
+            for(int j=0;j<used;++j){
+                auto& q=ray[j];
+                q.density+=l<=q.x&&q.x<=r&&b<=q.y&&q.y<=t&&shape.inside(q.x,q.y);
+            }
+        });
+        for(int j=0;j<used;++j){
+            const auto& q=ray[j];
+            emit(float(q.x),float(q.y),float(q.pitch),float(q.area/std::max(q.density,1)));
+        }
+        return true;
+    }
+
     template<class Sample> float sparse(double u,double v,double span,const Aperture& outer,const Sample& emit)const{
         const double bounds=(outer.x1-outer.x0)*(outer.y1-outer.y0);
         if(tiles.empty()||!(bounds>0.&&span>0.))return 0.f;
+        if(clipped(u,v,span,emit))return 1.f;
         double total=0.;
         int count=0;
         each(u,v,span,[&](float l,float b,float r,float t){total+=double(r-l)*(t-b);++count;});

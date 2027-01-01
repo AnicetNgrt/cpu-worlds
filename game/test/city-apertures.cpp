@@ -64,4 +64,56 @@ int main(){
             assert(close((one.x1-one.x0)*(one.y1-one.y0),.04));
         }
     }
+    using peri::civcitydraw::samples::Ellipse;
+    constexpr double pi=3.14159265358979323846;
+    // True centroids, area conservation and correlation through every
+    // subdivision, including highly eccentric ellipses and tiny sources.
+    std::uniform_real_distribution<double> phase(-.3,.3),shape(-.99,.99);
+    for(int trial=0;trial<1024;++trial){
+        const Ellipse e{phase(engine),phase(engine),3*radius(engine),3*radius(engine),shape(engine)};
+        const double truth=pi*e.w*e.h*std::sqrt(1-e.rho*e.rho);
+        for(int n:{1,2,4,8,16}){
+            double area=0,mx=0,my=0;
+            for(int j=0;j<n;++j)for(int i=0;i<n;++i){
+                const double l=-.5+double(i)/n,b=-.5+double(j)/n;
+                const auto p=e.piece(l,b,l+1./n,b+1./n);
+                if(p.area<=0)continue;
+                assert(e.inside(p.x,p.y)||p.area<truth*1e-8);
+                assert(p.x>=l&&p.x<=l+1./n&&p.y>=b&&p.y<=b+1./n);
+                area+=p.area;mx+=p.area*p.x;my+=p.area*p.y;
+            }
+            assert(std::abs(area-truth)<truth*1.e-9);
+            assert(std::abs(mx/area-e.x)<1.e-8 && std::abs(my/area-e.y)<1.e-8);
+        }
+    }
+    for(int grid:{1,2,4,8}){
+        for(int repeats:{1,2,3}){
+            Apertures index(32,32,grid);
+            for(int i=0;i<repeats;++i)index.add(16.375,16.75,.143,.029,.55);
+            const double truth=pi*.143*.029*std::sqrt(1-.55*.55);
+            for(int n:{1,2,4,8}){
+                double got=0;
+                for(int j=0;j<n;++j)for(int i=0;i<n;++i){
+                    const double u=16+(i+.5)/n,v=16+(j+.5)/n;
+                    const auto box=index.at(u,v,1./n);
+                    if(!box.valid())continue;
+                    const float owns=index.sparse(u,v,1./n,box,
+                        [&](float x,float y,float a,float w){
+                            assert(x>=-.5f&&x<=.5f&&y>=-.5f&&y<=.5f&&a>0&&w>0);
+                            got+=w/(n*n);
+                        });
+                    assert(owns==1.f);
+                }
+                assert(std::abs(got-truth)<2.e-6);
+            }
+        }
+        Apertures crowd(32,32,grid);
+        for(int i=0;i<300;++i)crowd.add(16.1+.002*i,16.12,.0002,.0002,.1);
+        crowd.add(16.87,16.64,.015,.02,0.);
+        double energy=0;
+        const auto accepted=crowd.sparse(16.5,16.5,1.,crowd.at(16.5,16.5,1.),
+            [&](float x,float y,float,float w){if(x>.3&&y<-.1)energy+=w;});
+        assert(accepted==1.f&&std::abs(energy-pi*.015*.02)<1e-7);
+    }
+
 }

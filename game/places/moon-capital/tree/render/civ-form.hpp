@@ -40,7 +40,7 @@ struct Emission {
     }
     void body(P p,P a,P b,P c)const{
         const Emission q=child(p,a,b,c);
-        const double box[12]={q.at.x,q.at.y,q.at.z,q.u.x,q.u.y,q.u.z,
+        const double box[13]={q.at.x,q.at.y,q.at.z,q.u.x,q.u.y,q.u.z,
                               q.v.x,q.v.y,q.v.z,q.w.x,q.w.y,q.w.z};
         visit(context,box);
     }

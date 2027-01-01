@@ -1268,9 +1268,10 @@ unsigned nearest(const Probe& q,int count,float t[],float normal[3][most],int ma
     }
     return bits;
 }
-void emitterBounds(const View& v,void* context,void(*const& visit)(void*,const double*)){
+int emitterBounds(const View& v,void* context,void(*const& visit)(void*,const double*)){
     for(const Posed& q:v.forms->all)
         q.form->emitterBounds({context,visit,q.at,q.back({1,0,0}),q.back({0,1,0}),q.back({0,0,1})});
+    return 0;
 }
 int lamps(const View& v,const LampSpot*& first){const auto& l=v.lit?*v.lit:v.forms->light;first=l.data();return int(l.size());}
 bool air(const View& v,const Rays& r,int lanes,float add[3][most]){

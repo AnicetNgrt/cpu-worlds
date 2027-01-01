@@ -838,9 +838,53 @@ struct City {
             const auto direction=[&](Vec p,const double* b){
                 return p.x*(b[0]-chart.eye[0])+p.y*(b[1]-chart.eye[1])+p.z*(b[2]-chart.eye[2]);
             };
+            const auto add=[&](const double* b){
+                double du[3],dv[3],dd[3];
+                for(int i=0;i<3;++i){
+                    const double* s=b+3*(1+i);
+                    const auto axis=[&](Vec p){return p.x*s[0]+p.y*s[1]+p.z*s[2];};
+                    du[i]=axis(x);dv[i]=axis(y);dd[i]=axis(z);
+                }
+                // For an axis e, sup |e.P| over this source. Applying
+                // it to east - projectedEast * front removes most of the
+                // overhang of the old enclosing sphere. The nearest point
+                // along front conservatively bounds perspective division.
+                const auto extent=[&](const double a[3]){
+                    if(b[12]==1.)return std::sqrt(a[0]*a[0]+a[1]*a[1]+a[2]*a[2]);
+                    if(b[12]==2.)return std::sqrt(a[0]*a[0]+a[2]*a[2])+std::abs(a[1]);
+                    return std::abs(a[0])+std::abs(a[1])+std::abs(a[2]);
+                };
+                const double d=direction(z,b),reach=extent(dd);
+                if(!(d>reach))return;
+                const double u=direction(x,b)/d,v=direction(y,b)/d;
+                for(int i=0;i<3;++i){
+                    du[i]-=u*dd[i];
+                    dv[i]-=v*dd[i];
+                }
+                if(b[12]==1.){
+                    // Perspective projection of the affine unit sphere:
+                    // complete the square in the dual tangent conic.
+                    // Subtracting the central direction above avoids
+                    // cancellation at large distances and tiny radii.
+                    const auto inner=[](const double a[3],const double b[3]){
+                        return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+                    };
+                    const double inv=1./((d-reach)*(d+reach));
+                    const double dx=-inner(du,dd)*inv,dy=-inner(dv,dd)*inv;
+                    const double hx=std::sqrt(inner(du,du)*inv+dx*dx);
+                    const double hy=std::sqrt(inner(dv,dv)*inv+dy*dy);
+                    if(hx>0.&&hy>0.){
+                        const double rho=(inner(du,dv)*inv+dx*dy)/(hx*hy);
+                        support.add(w*.5+scale*(u+dx),h*.5-scale*(v+dy),hx*scale,hy*scale,rho);
+                    }
+                }else project(w*.5+scale*u,h*.5-scale*v,extent(du)*scale/(d-reach),extent(dv)*scale/(d-reach));
+            };
+            const int covered=civcity::emitterBounds(v,(void*)&add,[](void* context,const double* b){
+                (*static_cast<decltype(add)*>(context))(b);
+            });
             const civcity::LampSpot* lamps=nullptr;
             const int n=civcity::lamps(v,lamps);
-            for(int i=0;i<n;++i){
+            for(int i=std::clamp(covered,0,n);i<n;++i){
                 const auto& l=lamps[i];
                 const double b[]{l.at[0],l.at[1],l.at[2]};
                 const double d=direction(z,b),r=std::sqrt(3.)*l.size;
@@ -849,26 +893,6 @@ struct City {
                 const double half=scale*r*(1.+std::max(std::abs(u),std::abs(v)))/(d-r);
                 project(w*.5+scale*u,h*.5-scale*v,half,half);
             }
-            const auto add=[&](const double* b){
-                double du[3],dv[3],dd[3],reach=0;
-                for(int i=0;i<3;++i){
-                    const double* s=b+3*(1+i);
-                    const auto axis=[&](Vec p){return p.x*s[0]+p.y*s[1]+p.z*s[2];};
-                    du[i]=axis(x);dv[i]=axis(y);dd[i]=axis(z);reach+=std::abs(dd[i]);
-                }
-                const double d=direction(z,b);
-                if(!(d>reach))return;
-                const double u=direction(x,b)/d,v=direction(y,b)/d;
-                double hx=0,hy=0;
-                for(int i=0;i<3;++i){
-                    hx+=std::abs(du[i]-u*dd[i]);
-                    hy+=std::abs(dv[i]-v*dd[i]);
-                }
-                project(w*.5+scale*u,h*.5-scale*v,hx*scale/(d-reach),hy*scale/(d-reach));
-            };
-            civcity::emitterBounds(v,(void*)&add,[](void* context,const double* b){
-                (*static_cast<decltype(add)*>(context))(b);
-            });
         }
 
         struct Bounds:samples::Aperture{float u,v,side;};

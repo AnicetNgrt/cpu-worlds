@@ -1719,6 +1719,11 @@ struct Place {
     struct Block {double x,z,low[2],high[2],ax,az,hx,hz;int mat;};      // STAND-IN for a great work of the plan until its real form exists
     shops::List shopList;wares::Plan warePlan;
     std::shared_ptr<pts::Store> small=std::make_shared<pts::Store>();std::vector<More> more;std::vector<size_t> workLamps;std::vector<LampSpot> lamps;                  // from PERI_CIV_EXTRA: `lot` per house in the order of place.txt, `lamp` per street lamp
+    // Geometry belongs to the town. Keep the actual body transform
+    // beside each of its fixed lamp records before copying the kit.
+    // Residual positions preserve tiny lights even in distant parts.
+    struct Bulb {float dx[3],u[3],v[3],w[3];int kind;};
+    std::vector<Bulb> shapeOfLamp;
     static constexpr double shining=2500;                               // cd/m2 of a lamp's body, a70b2d80e634ea75e allows 100 to 3000; its light follows from its size
     // Colour and strength of a lamp by kind (large hoods in the street are alike, small ones at houses differ) and age (old ones up to a quarter weaker and redder).
     // Smooth in the planet's own coordinates: the same lamp has the same colour in every picture, wherever that picture's middle lies.
@@ -1743,6 +1748,12 @@ struct Place {
             const double area=s.kind==Oval?4*M_PI*std::pow((std::pow(a*b,1.6)+std::pow(a*c,1.6)+std::pow(b*c,1.6))/3,1/1.6):8*(a*b+a*c+b*c);
             const P p=at+u*s.c.x+v*s.c.y+w*s.c.z,power=tint(p,std::max({s.h.x,s.h.y,s.h.z}))*(M_PI*shining*area/(4*M_PI)/250);
             P give=power;if(s.kind==Cylinder){workLamps.push_back(lamps.size());give=tint(p,std::max({s.h.x,s.h.y,s.h.z}))*(peri::civ::lampvalue::workTube*(2*b/1.2)/(4*M_PI)/250);}lamps.push_back({{float(p.x),float(p.y),float(p.z)},{float(give.x),float(give.y),float(give.z)},float(std::max({a,b,c}))});
+            const auto turn=[&](P x){return u*x.x+v*x.y+w*x.z;};
+            const P a_=turn(s.u)*s.h.x,b_=turn(s.v)*s.h.y,c_=turn(s.w)*s.h.z;
+            const auto& l_=lamps.back();
+            shapeOfLamp.push_back({{float(p.x-l_.at[0]),float(p.y-l_.at[1]),float(p.z-l_.at[2])},
+                       {float(a_.x),float(a_.y),float(a_.z)},{float(b_.x),float(b_.y),float(b_.z)},
+                       {float(c_.x),float(c_.y),float(c_.z)},s.kind==Oval?1:s.kind==Cylinder?2:0});
             if(pointing()){                                             // the same brightness as the body has in trace()
                 const bool tube=s.kind==Cylinder;const P face=tint(p,std::max({s.h.x,s.h.y,s.h.z}))*((tube?double(peri::civ::lampvalue::tubeBrightness(float(peri::civ::lampvalue::workTube*(2*s.h.y/1.2)),float(s.h.x),float(2*s.h.y))):shining)*M_PI/250),half=v*s.h.y;const double r=s.kind==Oval?std::max({a,b,c}):std::sqrt(a*a+b*b+c*c);
                 small->bulb.push_back({{float(p.x),float(p.y),float(p.z)},{float(face.x),float(face.y),float(face.z)},{float(half.x),float(half.y),float(half.z)},float(r),float(std::max({s.h.x,s.h.y,s.h.z})),float(tube?M_PI*a*b:M_PI*r*r*1.0201),int(lamps.size()-1),tube});
@@ -1751,7 +1762,7 @@ struct Place {
             // It catches .59 of the body's light; dark bronze returns about .12 of that, a quarter meets the body again: .2 of the body's own strength straight down. White enamel would give over 1.
             if(s.kind==Oval&&s.h.x==s.h.z&&std::abs(s.h.x-.85*s.h.y)<1e-6){
                 const P down=v.unit()*-1.,o=p+down*(.35*b);LampSpot l{{float(o.x),float(o.y),float(o.z)},{float(power.x*.2),float(power.y*.2),float(power.z*.2)},float(1.9*b)};
-                l.aim[0]=float(down.x);l.aim[1]=float(down.y);l.aim[2]=float(down.z);l.edge=0;l.full=1;l.reach=12;lamps.push_back(l);
+                l.aim[0]=float(down.x);l.aim[1]=float(down.y);l.aim[2]=float(down.z);l.edge=0;l.full=1;l.reach=12;lamps.push_back(l);shapeOfLamp.emplace_back(); // returned light from the hood has no second body
             }
         }
         if(deep<12)for(const Copy& c:q.copy){const auto turn=[&](P e){return u*e.x+v*e.y+w*e.z;};lampsOf(c.part,at+turn(c.at),turn(c.u*c.sx),turn(c.v*c.sy),turn(c.w*c.sz),deep+1);}
@@ -4210,6 +4221,26 @@ unsigned nearest(const Probe& q,int count,float t[],float normal[3][most],int ma
     return bits;
 }
 float openTo(const View& v,const double a[3],const double b[3]){const P o{a[0],a[1],a[2]},e=P{b[0],b[1],b[2]}-o;const double far=e.size();if(far<.002)return 1;Found h;h.t=far;return v.at.trace(o,e*(1/far),1e-3,h,true)?0.f:1.f;}
+int emitterBounds(const View& v,void* context,void(*const& visit)(void*,const double*)){
+    const auto& crowd=v.forms->lender?*v.forms->lender:*v.forms;
+    const auto& active=crowd.light;
+    const auto& fixed=v.at.lamps;
+    const auto& hulls=v.at.shapeOfLamp;
+    if(fixed.size()!=hulls.size()||crowd.bulbs>active.size())return 0;
+    size_t i=0;
+    // The enabled set is emitted in place order, including timed
+    // changes to the shops. Any other list uses its ordinary bounds.
+    for(size_t j=0;j<crowd.bulbs;++j){
+        const auto& l=active[j];
+        while(i<fixed.size()&&(fixed[i].at[0]!=l.at[0]||fixed[i].at[1]!=l.at[1]||fixed[i].at[2]!=l.at[2]))++i;
+        if(i==fixed.size())return int(j);
+        const auto& h=hulls[i++];
+        const double a[13]={double(l.at[0])+h.dx[0],double(l.at[1])+h.dx[1],double(l.at[2])+h.dx[2],
+                            h.u[0],h.u[1],h.u[2],h.v[0],h.v[1],h.v[2],h.w[0],h.w[1],h.w[2],double(h.kind)};
+        visit(context,a);
+    }
+    return int(crowd.bulbs);
+}
 int lamps(const View& v,const LampSpot*& first){first=v.forms->burns().data();return int(v.forms->burns().size());}
 #define CIV_POINT_DUSK 1
 #include "civ-points-draw.hpp"
