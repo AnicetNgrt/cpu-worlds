@@ -45,7 +45,36 @@ struct Transfer { float data[5*lanes]; };
     "static constexpr int beamX=4", "static constexpr int shiftX="
 ) + section("struct SharedBeams {", "    static constexpr unsigned busy=") + r"""
 };
+// Exercise the same reconstruction used by gather and register shuffles.
+using F=float;
+F hi(F x,F y){return std::max(x,y);}
+F sat(F x){return std::clamp(x,0.f,1.f);}
+F sel(bool c,F x,F y){return c?x:y;}
+F mix(F x,F y,F t){return x+t*(y-x);}
+F ease(F x){return x*x*(3-2*x);}
+void flash(){
+    struct Entry { F weight; };
+    Entry samples[16]={};
+    F rowX[2]={.25f,.75f},b=.5f;
+    // A filament is on a negative outer lobe of a bright background.
+    samples[1].weight=-.0625f;
+    samples[5].weight=.5625f;
+    samples[10].weight=.5f;
+    F taps[16];
+    auto sample=[&](int j){return taps[j];};
+""" + section("        auto reconstruct=[&](int ch,auto sample){", "        auto sum=[&](int ch){") + r"""
+    for(F sky:{.02f,.25f,1.f,40.f}){
+        for(F& x:taps)x=sky;
+        assert(std::abs(reconstruct(0,sample)-sky)<1e-5f);
+        taps[1]=sky*2;
+        assert(std::abs(reconstruct(0,sample)-.9375f*sky)<1e-5f);
+        taps[1]=sky*100;
+        assert(std::abs(reconstruct(1,sample)-sky)<1e-5f);
+        assert(reconstruct(3,sample)<0); // Transmission has its own clamp.
+    }
+}
 int main(){
+    flash();
     using B=SharedBeams;
     static_assert(B::maxViews==2);
     std::vector<bool> used(B::count);

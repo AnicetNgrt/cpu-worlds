@@ -2235,10 +2235,28 @@ __attribute__((noinline)) Transfer resolveChart(Beam& a,const Camera& c,int face
                 samples[count++]={addi(row,col[phase][i]),wy.w[j]*wx[phase].w[i]};
             }
         }
+        // Cubic weights reproduce smooth gradients, but their negative
+        // lobes can subtract an entire sky next to a luminous filament.
+        // Fall back continuously to the positive integral on the same
+        // four central paths. Its staggered phases agree at every edge.
+        auto reconstruct=[&](int ch,auto sample){
+            F central[4];
+            F value=0;
+            for(int j=0;j<16;++j){
+                const F tap=sample(j);
+                const int x=j%4-1,y=j/4-1;
+                if((unsigned)x<2&&(unsigned)y<2)central[2*y+x]=tap;
+                value=value+tap*samples[j].weight;
+            }
+            if(ch==3)return value;
+            const F u=central[0]*(1.f-rowX[0])+central[1]*rowX[0];
+            const F v=central[2]*(1.f-rowX[1])+central[3]*rowX[1];
+            const F base=u*(1.f-b)+v*b;
+            const F amount=sat((.90f*base-value)/hi(.000001f,.25f*base));
+            return sel(amount>.9999999f,base,mix(value,base,ease(amount)));
+        };
         auto sum=[&](int ch){
-            F result=0;
-            for(int j=0;j<count;j++)result=result+pickSample(src+ch*lanes,samples[j].address)*samples[j].weight;
-            return result;
+            return reconstruct(ch,[&](int j){return pickSample(src+ch*lanes,samples[j].address);});
         };
         // A pressure crossing is a distance, and a clear ray carries
         // the far-plane sentinel. Negative cubic sidelobes against that
@@ -2297,15 +2315,12 @@ __attribute__((noinline)) Transfer resolveChart(Beam& a,const Camera& c,int face
             auto subset=[&](int ch){
                 auto fill=[&](int k){return pickSample(src+ch*lanes,lookup[k]).v;};
                 const auto one=fill(0),two=fill(1),three=fill(2),four=fill(3);
-                F result=0;
-                for(int j=0;j<16;++j){
+                return reconstruct(ch,[&](int j){
                     I i=linear[j];
                     const auto a=_mm512_permutex2var_ps(one,i,two);
                     const auto b=_mm512_permutex2var_ps(three,i,four);
-                    F tap=_mm512_mask_blend_ps(_mm512_cmpgt_epi32_mask(i,ivec(31)),a,b);
-                    result=result+tap*samples[j].weight;
-                }
-                return result;
+                    return F(_mm512_mask_blend_ps(_mm512_cmpgt_epi32_mask(i,ivec(31)),a,b));
+                });
             };
             return {V(hi(0,subset(0)),hi(0,subset(1)),hi(0,subset(2))),sat(subset(3)),range};
         }
