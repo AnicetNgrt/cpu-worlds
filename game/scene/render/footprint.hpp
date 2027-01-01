@@ -59,9 +59,12 @@ template<class Scalar> struct Square {
 
 // Row-major coordinates of all complete 2 by 2 boxes. The caller owns
 // the storage, including any pitch, boundary extension and packing.
-template<class Read,class Write> inline void reduce(int width,int height,Read read,Write write){
+template<bool IntegralCells=false,class Read,class Write> inline void reduce(int width,int height,Read read,Write write){
     for(int y=0;y<height;y+=2)for(int x=0;x<width;x+=2)
-        write(x/2,y/2,mean(read(x,y),read(x+1,y),read(x,y+1),read(x+1,y+1)));
+        if constexpr(IntegralCells)
+            write(x/2,y/2,sum(read(x,y),read(x+1,y),read(x,y+1),read(x+1,y+1)));
+        else
+            write(x/2,y/2,mean(read(x,y),read(x+1,y),read(x,y+1),read(x+1,y+1)));
 }
 
 // A complete dyadic hierarchy. There is intentionally no callback for
@@ -78,13 +81,18 @@ template<unsigned Width> struct Parents {
         const size_t n=Width>>(level-1);
         return (size_t(Width)*Width-n*n)/3;
     }
-    template<class T,class Leaf> static void build(T* out,Leaf leaf){
-        reduce(Width,Width,leaf,[&](int x,int y,const T& a){out[y*(Width/2)+x]=a;});
+    // Average samples on a uniform grid. For unequal or partially
+    // observed areas, collect their integrals all the way to the root.
+    template<class T,class Leaf> static void build(T* out,Leaf leaf){fold<false>(out,leaf);}
+    template<class T,class Leaf> static void collect(T* out,Leaf leaf){fold<true>(out,leaf);}
+private:
+    template<bool Area,class T,class Leaf> static void fold(T* out,Leaf& leaf){
+        reduce<Area>(Width,Width,leaf,[&](int x,int y,const T& a){out[y*(Width/2)+x]=a;});
         for(int level=1;level<levels;level++){
             const int n=Width>>level;
             const auto* children=out+offset(level);
             auto* parents=out+offset(level+1);
-            reduce(n,n,[&](int x,int y){return children[y*n+x];},
+            reduce<Area>(n,n,[&](int x,int y){return children[y*n+x];},
                        [&](int x,int y,const T& a){parents[y*(n/2)+x]=a;});
         }
     }
