@@ -531,12 +531,13 @@ struct View {const Place& at;P eye,sun[2];double radius[2];int open,rays;double 
 #endif
     std::shared_ptr<void> user;      // PERI_CIV_LETGO: this strip counts among the users of `kept` until its view goes
     SolarDisc<P> disc[2];
+    double mainPower=1;
     int cellOf(P d)const{const double z=d.dot(ahead);if(z<=0)return 0;const int x=int(std::floor(d.dot(right)/z*scale+w*.5)),y=int(std::floor(d.dot(over)/z*scale+h*.5));return (x&3)|(y&3)<<2;}};      // place of a pixel in its 4 x 4 block
 // place: only where it is and how it faces are wanted, not its light.
 static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best,bool place=false){
     bool any=false;
     v.forms->walk(o,d,from,far,[&](const Posed& q){
-        const P a=q.into(o-q.at),b=q.into(d);FormHit h;const P suns_[2]={q.into(v.sun[0]),q.into(v.sun[1])};static const bool formsun=number("PERI_CIV_FORMSUN",0)>0;if(!place&&(formsun||civ::farmean::shades()))h.suns=suns_;
+        const P a=q.into(o-q.at),b=q.into(d);FormHit h;const P suns_[2]={q.into(v.sun[0]),q.into(v.sun[1])};static const bool formsun=number("PERI_CIV_FORMSUN",0)>0;if(!place&&(formsun||civ::farmean::shades())){h.suns=suns_;h.mainPower=v.mainPower;}
         if(q.near(a,b,from,far)&&q.form->trace(a,b,from,far,pixel,h)&&h.t<far){far=h.t;best=h;best.suns=nullptr;best.flat=q.back(h.flat);best.normal=q.back(h.normal);best.paneN=q.back(h.paneN);any=true;}
         return false;
     });
@@ -704,8 +705,11 @@ std::shared_ptr<const View> prepare(const Camera& c,const float a[3],const float
 #ifdef CIV_GLOW
     static std::shared_ptr<const glow::Airy> shine;static double wide_=0;std::shared_ptr<const glow::Airy> seenAir;
 #endif
+    // Only the serial builder of the optional beam geometry uses rimPower.
+    // Rays belonging to an older camera can still be active on other cores.
+    const double mainPower=std::abs(ra-.0046f)>1e-7f?my::rimWatts(ra):1.;
     static std::mutex gate;std::shared_ptr<const Crowd> forms;peri::civ::ahead::Where where{{c.nearEye[0]*1e6,c.nearEye[1]*1e6,c.nearEye[2]*1e6},p.box.hi.x-p.box.lo.x,c.preciseTime(),2.*c.tanHalf/c.h};
-    {std::lock_guard<std::mutex> hold(gate);Posing& q=posing();q.sun[0]=sun(a);q.sun[1]=sun(b);q.hour=hourOf(p,a);my::rimSun=q.sun[0];if(std::abs(ra-.0046f)>1e-7f)my::rimPower=my::rimWatts(ra);ahead(where);forms=burning(q);
+    {std::lock_guard<std::mutex> hold(gate);Posing& q=posing();q.sun[0]=sun(a);q.sun[1]=sun(b);q.hour=hourOf(p,a);my::rimSun=q.sun[0];my::rimPower=mainPower;ahead(where);forms=burning(q);
 #ifdef CIV_GLOW
         // One to two ms for a street, once per eye and moment, before the first ray; strips of the same picture share it.
         static std::shared_ptr<const Crowd> of;static P from{1e30,0,0};const P eye=p.inside(e);if(of!=forms||(from-eye).size()>1e-9||wide_!=where.pixel){auto list=std::make_shared<glow::Airy>();for(int i:forms->airy){const Posed& a=forms->all[size_t(i)];list->add(a.form.get(),a.at,std::atan2(a.s,a.c));}list->set(eye,where.pixel);shine=std::move(list);of=forms;from=eye;wide_=where.pixel;}
@@ -723,7 +727,7 @@ std::shared_ptr<const View> prepare(const Camera& c,const float a[3],const float
     // How far rays for shadow, sky and mirrors look: across everything that stands here, the great forms too, not only the houses. The box of this place holds its square alone, 686 m: islands and towers threw no shadow further than that. PERI_CIV_LONGSHADE=0: as before, only to compare.
     Box3 whole_=p.box;if(number("PERI_CIV_LONGSHADE",1)&&forms&&!forms->node.empty())whole_.add(forms->node[0].lo,forms->node[0].hi);const double across_=(whole_.hi-whole_.lo).size();
     auto made=std::make_shared<View>(View{p,p.inside(e),{sun(a),sun(b)},{ra,rb},std::clamp(number("PERI_CIV_OPEN",6),0,64),std::clamp(number("PERI_CIV_SUN",4),1,64),across_,probe,std::move(forms),hour,number("PERI_CIV_MORE",0),number("PERI_CIV_TURN",1)!=0,
-        p.inside(P{c.forward.x,c.forward.y,c.forward.z}),p.inside(P{c.right.x,c.right.y,c.right.z}),p.inside(P{c.up.x,c.up.y,c.up.z}),c.h*.5/c.tanHalf,c.w,c.h,std::move(sky)});made->user=std::move(user);
+        p.inside(P{c.forward.x,c.forward.y,c.forward.z}),p.inside(P{c.right.x,c.right.y,c.right.z}),p.inside(P{c.up.x,c.up.y,c.up.z}),c.h*.5/c.tanHalf,c.w,c.h,std::move(sky)});made->user=std::move(user);made->mainPower=mainPower;
     for(int k=0;k<2;++k)made->disc[k].start(made->sun[k],made->radius[k],p.box.lo,p.box.hi,!p.hollows.empty(),*made->forms);
     if(sunlist::Picture<Crowd>::wanted())made->list=sunlist::carved(std::make_shared<sunlist::Picture<Crowd>>(p.kit.lib.f,p.root,made->forms,made->sun,made->radius,made->eye,1/made->scale,made->reach),p.hollows);
 #ifdef CIV_GLOW

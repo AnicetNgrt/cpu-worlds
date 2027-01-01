@@ -25,6 +25,8 @@ struct FormHit {
     P mirror;                                                  // colour x share of the main sun that mirrors throw here, for the light this surface throws on
     bool thrown=false;                                         // glow holds light from mirrors: true for this picture only, never kept
     double soft=0;                                            // 0..1: light wandering under the skin. Taken along, NOT used in the light yet
+    // A mirror receives the same power as its own pair of Sun directions.
+    double mainPower=1;
 };
 // Something thin or quickly turning: rotor discs, cages, cables. It hides `share` of what lies behind it.
 #define CIV_VEILS
