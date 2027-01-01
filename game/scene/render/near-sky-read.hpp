@@ -273,7 +273,7 @@ struct Sky {
     Projection columns_;
     const uint8_t* data=nullptr;Head head{};size_t bytes=0;Piece* pieces=nullptr;
     alignas(64) int bricks[128]={},cells[128]={},n[16]={},m[16]={},N[16]={},M[16]={},columns[16]={},deepest[16]={};
-    alignas(64) float gain[16]={},fade[16]={},low[16]={},reach[16]={},inside[16]={},wide[16]={},step[16]={},soft[16]={},most[16]={},first[16]={};float roof=0;std::vector<uint32_t> room,veil,weather;
+    alignas(64) float gain[16]={},fade[16]={},low[16]={},reach[16]={},inside[16]={},wide[16]={},step[16]={},soft[16]={},most[16]={},first[16]={};float roof=0;std::vector<uint32_t> room,veil,weather,clearance;
     alignas(64) float rank[16*256+1]={};
     alignas(64) int light[16]={};
     // First vertical moment of resolved extinction above the cloud base.
@@ -410,6 +410,33 @@ struct Sky {
             const Place& q=place(o.face,int((o.a+1)*.5*w),int((o.b+1)*.5*w));const float depth=.5f*std::exp2((float(q.highThick)-128)*(1/32.f)),turned=.1875f*depth,own=turned/(1+turned),under=.08f+.5f*float(q.cover)*(1/255.f);
             const float all=own+under*std::max(0.f,(1-own)*(1-own)/(1-own*under)-std::exp(-2*depth));veil[size_t(id)]=uint32_t(q.highThick)|uint32_t(std::lround(255*std::min(all,1.f)))<<8|uint32_t(std::lround(255*(1-own)/(1-own*under)*(1-std::exp(-2*turned))))<<16|uint32_t(std::lround(255*(1-float(q.highCover)*(1/255.f)*(1-(1-own)/(1-own*under)))))<<24;
         }
+        // Support of the lower and upper material can be disjoint even
+        // inside a weather block. Include the complete neighbourhood of
+        // every profile that may affect any corner, before averaging the
+        // bases and the stretch. Leave cube edges on the full path.
+        clearance.assign(6*size_t(W)*size_t(W),65535u);
+        int radius=2;
+        for(const auto& k:head.kind)radius=std::max(radius,k.span+1);
+        #pragma omp parallel for schedule(static)
+        for(int i=0;i<6*W*W;i++){
+            const int f=i/(W*W),y=(i/W%W)*4,x=i%W*4;
+            if(x<radius||y<radius||x+radius+4>w||y+radius+4>w)continue;
+            float top=0,bottom=260000.f;
+            for(int j=y-radius;j<y+4+radius;j++)for(int l=x-radius;l<x+4+radius;l++){
+                const auto& q=place(f,l,j);const int low=q.kind&15,high=q.kind>>4;
+                if(low!=15){
+                    const Kind& a=head.kind[low];
+                    const float height=std::max(40.f,q.base*40.f),stretch=std::max(.1f,q.stretch*(1.f/64));
+                    top=std::max(top,height+(float(a.m)-inside[low])*a.step*stretch);
+                }
+                if(high!=15){
+                    const Kind& a=head.kind[high];
+                    bottom=std::min(bottom,q.highBase*80.f-std::max(0.f,inside[high]-first[high])*a.step);
+                }
+            }
+            const uint32_t low=uint32_t(std::min(65535.f,top*.25f+2.f)),high=uint32_t(std::max(0.f,bottom*.25f-2.f));
+            clearance[i]=low|(high<<16);
+        }
         room.assign(6*size_t(W)*size_t(W),0);
         for(int f=0;f<6;f++)for(int Y=0;Y<W;Y++)for(int X=0;X<W;X++){uint32_t from=65535,to=0;
             if(!X||!Y||X==W-1||Y==W-1)from=0,to=65535;           // the next face lies beyond
@@ -519,12 +546,37 @@ struct Round {
     void readWeather(Mask m){
         // Bilinear reconstruction at the same four material cells for rain, sunlight and every camera.
         if(const Mask new_=m&~current){
-            for(int j=0;j<4;j++){
-                const I at=addi(cell,ivec((j&1)+(j&2?s.line():0)));
-                const I uv=_mm512_mask_i32gather_epi32(ivec(0),new_,at,s.weather.data(),4);
+            // The four columns of a patch form one 2 by 2 weather stencil.
+            // A packet often occupies only one patch. Send each distinct
+            // stencil to the atmospheric solver once, without changing its
+            // interpolation order or introducing view-dependent state.
+            const I conflicts=_mm512_conflict_epi32(cell);
+            const Mask owners=new_&~_mm512_test_epi32_mask(conflicts,ivec(int(new_)));
+            if(__builtin_popcount(owners)<=4){
+                const I id=_mm512_mask_compress_epi32(ivec(-1),owners,cell);
+                I positions=ivec(0);
+                for(int l=1;l<4;l++){
+                    const I other=_mm512_permutexvar_epi32(ivec(l),id);
+                    positions=_mm512_mask_mov_epi32(positions,_mm512_cmpeq_epi32_mask(cell,other),ivec(4*l));
+                }
+                const I roots=_mm512_permutexvar_epi32(_mm512_setr_epi32(0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3),id);
+                const int w=s.line();
+                const I index=addi(_mm512_max_epi32(roots,ivec(0)),_mm512_setr_epi32(0,1,w,w+1,0,1,w,w+1,0,1,w,w+1,0,1,w,w+1));
+                const I uv=_mm512_i32gather_epi32(index,s.weather.data(),4);
                 F low,high;condensed(uv,time,low,high);
-                moisture[0][j]=sel(new_,low,moisture[0][j]);
-                moisture[1][j]=sel(new_,high,moisture[1][j]);
+                for(int j=0;j<4;j++){
+                    const I at=addi(positions,ivec(j));
+                    moisture[0][j]=sel(new_,F(_mm512_permutexvar_ps(at,low.v)),moisture[0][j]);
+                    moisture[1][j]=sel(new_,F(_mm512_permutexvar_ps(at,high.v)),moisture[1][j]);
+                }
+            }else{
+                for(int j=0;j<4;j++){
+                    const I at=addi(cell,ivec((j&1)+(j&2?s.line():0)));
+                    const I uv=_mm512_mask_i32gather_epi32(ivec(0),new_,at,s.weather.data(),4);
+                    F low,high;condensed(uv,time,low,high);
+                    moisture[0][j]=sel(new_,low,moisture[0][j]);
+                    moisture[1][j]=sel(new_,high,moisture[1][j]);
+                }
             }
             current|=new_;
         }
@@ -777,10 +829,20 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
     const F high=height-sea,steep=absF(up)+.012f;out.thick=F(-1.e4f);out.rain=F(0);out.found=out.high=0;out.cell=F(1.f);
     // Sheets that overlap pass into one another: how much light all of them take, and their shares.
     F sheet[2]={F(0),F(0)},shares[2]={F(0),F(0)},most=F(-1.e4f),lid=F(1.f);                  // lid: height of the base of the high deck
+    Mask potential[2];
     {   // above or below all cloud round here: to the end of the square, or to the height of the clouds
-        const int W=s.head.weather/4;const F X=r.x*.25f,Y=r.y*.25f,fx=lo(hi(floorF(X),0.f),float(W-1)),fy=lo(hi(floorF(Y),0.f),float(W-1));const I q=_mm512_i32gather_epi32(addi(muli(addi(muli(r.face,W),toI(fy)),W),toI(fx)),s.room.data(),4);
+        const int W=s.head.weather/4;const F X=r.x*.25f,Y=r.y*.25f,fx=lo(hi(floorF(X),0.f),float(W-1)),fy=lo(hi(floorF(Y),0.f),float(W-1));const I block=addi(muli(addi(muli(r.face,W),toI(fy)),W),toI(fx));const I q=_mm512_i32gather_epi32(block,s.room.data(),4);
         const F over=high-toF(_mm512_srli_epi32(q,16))*4.e-6f,under=toF(band(q,ivec(65535)))*4.e-6f-high;const Mask out_=who&((over>0.f)|(under>0.f));
         const F side=.5f-hi(absF(X-fx-.5f),absF(Y-fy-.5f));out.free=sel(out_,lo(hi(side,0.f)*.05f+.01f,hi(over,under)/steep+.00004f),F(.0060f));who&=~out_;if(!who)return;
+        // A missing layer must not alter either the next integration
+        // distance or the optical veil over lower cloud. free never
+        // exceeds six kilometres inside the volume. The veil ramps over
+        // the last kilometre below the high base.
+        const I bounds=_mm512_i32gather_epi32(block,s.clearance.data(),4);
+        const F lowTop=toF(band(bounds,ivec(65535)))*4.e-6f;
+        const F highBottom=toF(_mm512_srli_epi32(bounds,16))*4.e-6f;
+        potential[0]=who&~(high-lowTop>.006f*steep);
+        potential[1]=who&~(highBottom-high>hi(.006f*steep,F(.001f)));
     }
     for(int k=0;k<4;k++){
         const F dx=u-float(k&1),dy=v-float(k>>1),off=hi(absF(dx),absF(dy))-.5f;const Mask near_=who&(off<widest);
@@ -788,7 +850,8 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
         // while another lane is still inside. The bank may extend that lane later.
         out.free=sel(who&~near_,lo(out.free,(off-widest)*.0125f+.0001f),out.free);if(!near_)continue;
         for(int deck=0;deck<2;deck++){
-            const auto& h=r.at(deck,k,near_);const F fade=pick(s.fade,h.kind);const Mask on=near_&h.there&(off<fade)&~(h.oneX&(absF(dx)>.5f))&~(h.oneY&(absF(dy)>.5f));if(!on)continue;
+            const Mask test=near_&potential[deck];if(!test)continue;
+            const auto& h=r.at(deck,k,test);const F fade=pick(s.fade,h.kind);const Mask on=test&h.there&(off<fade)&~(h.oneX&(absF(dx)>.5f))&~(h.oneY&(absF(dy)>.5f));if(!on)continue;
             if(deck)lid=sel(on,lo(lid,h.q[13]),lid);
             const F over=high-h.q[13],inside=pick(s.inside,h.kind);
             // Below the base the rain has the way to the ground that it had in the tile.
@@ -1013,52 +1076,130 @@ static inline Glow glow(const Sky& s,V pos,V sun,I kind,I turn,F x,F y,F z,Mask 
     if(raw)response=mergeGlow(native(raw),response,amt);
     return response;
 }
+// Each occupied endpoint has one incident-light query. Gather them in
+// small continuous stretches of the current ray packet and evaluate
+// dense packets of light independently of empty-space traversal. Keep
+// transport order, extinction and all observable prefix knots intact.
+template<bool wideRay>
+struct ScatterPool {
+    static constexpr int limit=8,count=16*limit;
+    struct Event {
+        F cosine,extra,white,dim,weight,phase;
+        Mask ask,high,some;
+    } events[limit];
+    static constexpr int stopLimit=16;
+    struct Stop { I where; F part; Mask active; int event; bool joining; } stops[stopLimit];
+    int level=0,used=0,markers=0;
+    void stop(I where,F part,Mask active,bool current){
+        stops[markers++]={where,part,active,level-1,current};
+    }
+    alignas(64) float px[count],py[count],pz[count],sx[count],sy[count],sz[count];
+    alignas(64) float x[count],y[count],z[count],rad[count],vertical[count],cone[count];
+    alignas(64) int kind[count],turn[count];
+    inline void add(Mask ask,Mask some,const Here& h,V pos,V sun,F size,F up,F aperture,F lit,F e){
+        auto& a=events[level++];a.ask=ask;a.some=some;a.high=h.high;
+        if(some){a.weight=lit;a.phase=e;}
+        if(!ask)return;
+        a.cosine=hi(dot(pos,sun)*.1f,0.f);a.extra=h.extra;a.white=h.white;a.dim=h.dim;
+        auto put=[&](float* dest,F in){_mm512_mask_compressstoreu_ps(dest+used,ask,in.v);};
+        put(px,pos.x);put(py,pos.y);put(pz,pos.z);put(sx,sun.x);put(sy,sun.y);put(sz,sun.z);
+        put(x,h.x);put(y,h.y);put(z,h.z);
+        if constexpr(wideRay){put(rad,size);put(vertical,up);put(cone,aperture);}
+        _mm512_mask_compressstoreu_epi32(kind+used,ask,h.kind);
+        _mm512_mask_compressstoreu_epi32(turn+used,ask,h.turn);
+        used+=__builtin_popcount(ask);
+    }
+    __attribute__((noinline)) void apply(const Sky& s,F* sum,F* prior,Glow& light,bool current,F* rows){
+        alignas(64) float straight[count],young[count],old[count],sky[count];
+        for(int i=0;i<used;i+=16){
+            const Mask active=(1u<<std::min(16,used-i))-1;
+            auto read=[&](const float* p){return F(_mm512_maskz_load_ps(active,p+i));};
+            const V pos(read(px),read(py),read(pz)),sun(read(sx),read(sy),read(sz));
+            const I k=_mm512_maskz_load_epi32(active,kind+i),a=_mm512_maskz_load_epi32(active,turn+i);
+            const Glow g=glow<false,wideRay>(s,pos,sun,k,a,read(x),read(y),read(z),active,
+                              wideRay?read(rad):F(0),wideRay?read(vertical):F(0),wideRay?read(cone):F(0));
+            _mm512_store_ps(straight+i,g.straight.v);_mm512_store_ps(young+i,g.young.v);
+            _mm512_store_ps(old+i,g.old.v);_mm512_store_ps(sky+i,g.sky.v);
+        }
+        int j=0,marker=0;
+        for(int i=0;i<level;i++){
+            const Event& q=events[i];const Mask ask=q.ask;Glow now=light;
+            if(ask){
+                auto expand=[&](const float* p){return F(_mm512_maskz_expandloadu_ps(ask,p+j));};
+                const Glow g{expand(straight),expand(young),expand(old),expand(sky)};
+                j+=__builtin_popcount(ask);
+                F direct=sq(sq(sq(lo(1.f,g.straight*1.02f))));
+                if(ask&(absF(q.extra)>0.f)){
+                    const F pass=daylight::transmission(absF(q.extra));
+                    direct=lo(F(1),direct*sel(q.extra>0.f,pass,2.f-pass));
+                }
+                const F lit=g.old+mask(q.cosine*2.f*q.white*mix(F(1),lo(1.7f,hi(.3f,g.young*3.f)),F(.4f)),q.high);
+                const F dim=sel(q.high,1.f,q.dim),most=dim*dim*dim;
+                now={sel(ask,direct*most,now.straight),sel(ask,g.young*most,now.young),sel(ask,lit*dim,now.old),sel(ask,g.sky*dim,now.sky)};
+            }
+            F before[4];for(int a=0;a<4;a++)before[a]=sum[a];
+            if(current&&i+1==level)for(int a=0;a<4;a++)prior[a]=sum[a];
+            if(q.some){
+                const F lit=q.weight,e=q.phase;
+                sum[0]=sum[0]+lit*mix(light.straight,now.straight,e);
+                sum[1]=sum[1]+lit*mix(light.young,now.young,e);
+                sum[2]=sum[2]+lit*mix(light.old,now.old,e);
+                sum[3]=sum[3]+lit*mix(light.sky,now.sky,e);
+            }
+            while(marker<markers&&stops[marker].event==i){
+                const auto& stop=stops[marker++];
+                for(int k=0;k<4;k++){
+                    const F answer=stop.joining?mix(before[k],sum[k],stop.part):sum[k];
+                    _mm512_mask_i32scatter_ps(rows,stop.active,addi(stop.where,ivec(16*k)),answer.v,4);
+                }
+            }
+            light=now;
+        }
+        level=used=markers=0;
+    }
+};
 template<bool wideRay>
 static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,F aperture){
     const Sky& s=sky();Round round(s,time);constexpr float R=10.f;
     const pelagic::Radial shell(R,_mm512_cvtss_f32(eyeHeight.v),-dot(eye,way));const V foot=eye+way*shell.pivot;const F impact=dot(foot,foot);const float top=sea+s.roof;
     const F crown=shell.root(top,impact),ground=shell.root(sea,impact);F t=hi(F(0),shell.enter(top,crown));const F end=lo(shell.exit(top,crown),sel((impact<sq(F(ball)))&(shell.pivot>0.f),shell.enter(sea,ground),F(1.e3f)));
     F sum[fields]={F(0),F(0),F(0),F(0),F(1),F(0)};const I lane=_mm512_setr_epi32(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);I next=ivec(0);F nextAt=at[0];
-    auto store=[&](Mask due,const F* v){const I base=addi(muli(next,16*fields),lane);for(int k=0;k<fields;k++)_mm512_mask_i32scatter_ps(rows,due,addi(base,ivec(16*k)),v[k].v,4);next=_mm512_mask_add_epi32(next,due,next,ivec(1));nextAt=sel(due,F(_mm512_i32gather_ps(addi(_mm512_slli_epi32(_mm512_min_epi32(next,ivec(to)),4),lane),reinterpret_cast<const float*>(at),4)),nextAt);};
     F was=F(-1.f),wasRain=0,wasAt=t;Glow light{F(0),F(0),F(0),F(0)};Mask live=(t<end)&(t<at[to])&(impact<sq(F(R+top)));
     Mask known=0,ice=0,once=0,twice=0;F veil=0;
+    ScatterPool<wideRay> pool;
     for(int n=0;n<1500&&live;n++){
         const V pos=eye+way*t;const F height=shell.height(pos,t),up=(t-shell.pivot)/(R+height),size=width*t;Here h;find<wideRay>(s,round,pos,height,up,way,size,live,h,aperture);
-        Mask cloud=h.found&((h.thick>0.f)|(h.rain>0.f));Glow now=light;
+        Mask cloud=h.found&((h.thick>0.f)|(h.rain>0.f));
         // A ray whose first place in a cloud lies deep in it goes back, twice at most: the outermost part of a cloud gives most of its light.
         const F first=hi(h.thick,0.f);const Mask back=live&cloud&~known&~twice&(first*first*(t-wasAt)>2.5f),all=live;twice=back&once;once=back;cloud&=~back;live&=~back;
         if(back){t=sel(back,wasAt+(t-wasAt)*.35f,t);if(!live){live=all;continue;}}
-        // Every scattering endpoint needs the incident field at that point.
-        // The first sample can be a sunlit wisp and the very next one a
-        // dark opaque core. Carrying the first light into that core draws
-        // bright stripes whose position depends on the ray step.
-        const Mask ask=cloud;
-        if(ask){
-            const Glow g=glow<false,wideRay>(s,pos,sun,h.kind,h.turn,h.x,h.y,h.z,ask,size,up,aperture);
-            // The atlas stores the unscattered solar beam in eighth-root space.
-            F straight=sq(sq(sq(lo(1.f,g.straight*1.02f))));
-            if(ask&(absF(h.extra)>0.f)){
-                const F pass=daylight::transmission(absF(h.extra));
-                straight=lo(F(1),straight*sel(h.extra>0.f,pass,2.f-pass));
-            }
-            // Ice is mostly thicker than that of its tile (depth .5): then it sends back what its place in the weather says.
-            const F old=g.old+mask(hi(dot(pos,sun)*(1/R),0.f)*2.f*h.white*mix(F(1),lo(1.7f,hi(.3f,g.young*3.f)),F(.4f)),h.high);
-            // Under a high deck: less light, and of what comes straight or nearly so least.
-            const F dim=sel(h.high,1.f,h.dim),most=dim*dim*dim;
-            now={sel(ask,straight*most,now.straight),sel(ask,g.young*most,now.young),sel(ask,old*dim,now.old),sel(ask,g.sky*dim,now.sky)};
-        }
         known=cloud;ice=(cloud&h.high)|(~cloud&ice);
         const F ds=t-wasAt,A=hi(was,0.f),B=hi(mask(h.thick,h.found),0.f),wet=mask(h.rain,h.found);F state=sel(h.found,h.thick,F(-1.f));
         const F both=A+B,loss=(sel((was*state<0.f),both*both*both/hi(1.e-9f,both-lo(was,state)),A*A+A*B+B*B)*(1/3.f)+.5f*(wet*wet+wasRain*wasRain))*ds;const Mask some=live&(loss>1.e-7f);
-        F old[fields];for(int k=0;k<fields;k++)old[k]=sum[k];
+        F old[fields];old[4]=sum[4];old[5]=sum[5];
+        F lit(0),e(0);
         if(some){
-            const F took=mask(sum[4]*(1.f-daylight::transmission(loss)),some),a=A*A+wasRain*wasRain,b=B*B+wet*wet,e=b/hi(1.e-9f,a+b);
-            // A veil of ice turns light forward and hardly takes any: bright cloud under it lights it from below.
-            const F lit_=took*(1.f+mask(veil*.8f/hi(.02f,1.f-veil)*sat((1.f-veil)*12.f-.1f),~ice));veil=veil+mask(took,ice);
-            sum[0]=sum[0]+lit_*mix(light.straight,now.straight,e);sum[1]=sum[1]+lit_*mix(light.young,now.young,e);sum[2]=sum[2]+lit_*mix(light.old,now.old,e);sum[3]=sum[3]+lit_*mix(light.sky,now.sky,e);sum[4]=sum[4]-took;sum[5]=sum[5]+took*(wasAt+.5f*ds);
+            const F took=mask(sum[4]*(1.f-daylight::transmission(loss)),some),a=A*A+wasRain*wasRain,b=B*B+wet*wet;
+            e=b/hi(1.e-9f,a+b);
+            lit=took*(1.f+mask(veil*.8f/hi(.02f,1.f-veil)*sat((1.f-veil)*12.f-.1f),~ice));veil=veil+mask(took,ice);
+            sum[4]=sum[4]-took;sum[5]=sum[5]+took*(wasAt+.5f*ds);
         }
-        for(Mask due;(due=live&~(nextAt>t)&_mm512_cmple_epi32_mask(next,ivec(to)));){const F x=sat((nextAt-wasAt)/hi(ds,1.e-9f));F v[fields];for(int k=0;k<fields;k++)v[k]=mix(old[k],sum[k],x);store(due,v);}
-        was=sel(live,state,was);wasRain=sel(live,wet,wasRain);wasAt=sel(live,t,wasAt);light.straight=sel(cloud,now.straight,light.straight);light.young=sel(cloud,now.young,light.young);light.old=sel(cloud,now.old,light.old);light.sky=sel(cloud,now.sky,light.sky);
+        const bool current=cloud||some;
+        if(current)pool.add(cloud,some,h,pos,sun,size,up,aperture,lit,e);
+        if(pool.level==pool.limit)pool.apply(s,sum,old,light,current,rows);
+        for(Mask due;(due=live&~(nextAt>t)&_mm512_cmple_epi32_mask(next,ivec(to)));){
+            if(pool.markers==pool.stopLimit)pool.apply(s,sum,old,light,current,rows);
+            const F x=sat((nextAt-wasAt)/hi(ds,1.e-9f));const I base=addi(muli(next,16*fields),lane);
+            if(pool.level)pool.stop(base,x,due,current);
+            else for(int k=0;k<4;k++){
+                const F answer=current?mix(old[k],sum[k],x):sum[k];
+                _mm512_mask_i32scatter_ps(rows,due,addi(base,ivec(16*k)),answer.v,4);
+            }
+            for(int k=4;k<fields;k++)_mm512_mask_i32scatter_ps(rows,due,addi(base,ivec(16*k)),mix(old[k],sum[k],x).v,4);
+            next=_mm512_mask_add_epi32(next,due,next,ivec(1));
+            nextAt=sel(due,F(_mm512_i32gather_ps(addi(_mm512_slli_epi32(_mm512_min_epi32(next,ivec(to)),4),lane),reinterpret_cast<const float*>(at),4)),nextAt);
+        }
+        was=sel(live,state,was);wasRain=sel(live,wet,wasRain);wasAt=sel(live,t,wasAt);
         // Interpolate the last stop on the same step as any earlier stop. Clamping
         // the step to the last requested row made a shared ray depend on request order.
         const Mask on=live&(t<end)&(sum[4]>.008f)&_mm512_cmple_epi32_mask(next,ivec(to));
@@ -1071,7 +1212,13 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
         const F stride=lo(t*.004f,.00005f/(absF(up)+.007f));
         const F go=lo(h.free,sel(h.found,hi(stride,h.cell*sel(h.high,1.f,.77f)),F(1.f)));t=sel(on,lo(end,t+hi(go,.00001f)),t);live=on|back;
     }
-    while(const Mask due=_mm512_cmple_epi32_mask(next,ivec(to)))store(due,sum);
+    if(pool.level)pool.apply(s,sum,nullptr,light,false,rows);
+    const int first=_mm512_reduce_min_epi32(next),last=_mm512_reduce_max_epi32(next);
+    for(int i=first;i<last;i++){
+        const Mask due=_mm512_cmple_epi32_mask(next,ivec(i));
+        for(int k=0;k<fields;k++)_mm512_mask_store_ps(rows+i*fields+k,due,sum[k].v);
+    }
+    for(int i=last;i<=to;i++)for(int k=0;k<fields;k++)rows[i*fields+k]=sum[k];
 }
 void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to){
     // The physical beam at the near edge of the cloud shell is the
