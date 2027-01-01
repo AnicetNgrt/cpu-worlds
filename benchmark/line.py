@@ -117,6 +117,12 @@ def database():
         create index if not exists unused_key on unused(key);
         create index if not exists unused_vm on unused(vm, how, at);
         create index if not exists unused_of on unused(language, how, n);
+        -- Check scheduling asks for the same tiny set of crashed
+        -- flights on every pickup. Index the exact predicate so that
+        -- failed run payloads stay off the serialized request path.
+        create index if not exists unused_core_crashes on unused(language,how,flight)
+            where language in ('cpp', 'check') and how in ('failed', 'died')
+            and json_extract(numbers, '$.error') like 'the player ended with -11%';
         create index if not exists handed_job on handed(job);
         create index if not exists handed_vm on handed(vm, at, flight);
         create index if not exists handed_run on handed(flight, language, n, at);
@@ -871,13 +877,15 @@ class Queue(http.server.BaseHTTPRequestHandler):
             return
         head, _, video = body.partition(b'\n')
         say = json.loads(head)
-        now = time.time()
+        # A burst of completed films can queue requests behind a
+        # transaction. Start a worker's lease when it is actually handed
+        # work. A delayed handler must never move its heartbeat backwards.
         next_ = tools().get('next')
-        if next_ and not NEXT and self.alone_with(lambda db: self.tries(db, next_, say, now)):
+        if next_ and not NEXT and self.alone_with(lambda db: self.tries(db, next_, say, time.time())):
             return self.hand_on(body)
         if self.path == '/pass':
-            return self.answer(self.giver(say, now))
-        self.answer(self.alone_with(lambda db: self.hear(db, say, video, len(body), now)))
+            return self.answer(self.giver(say, time.time()))
+        self.answer(self.alone_with(lambda db: self.hear(db, say, video, len(body), time.time())))
 
     def alone_with(self, do):
         with Queue.lock:

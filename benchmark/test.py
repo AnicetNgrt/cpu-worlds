@@ -85,6 +85,46 @@ db, queue = line.database(), line.Queue.__new__(line.Queue)
 queue.broken = lambda *a: None
 
 
+def delayed_request():
+    # A worker can sit behind a film upload longer than SILENT. Make
+    # time advance only when we acquire the lock, without sleeping.
+    import io
+    clock = [1000.]
+    client = line.Queue.__new__(line.Queue)
+    client.path = '/next'
+    client.headers = {'Content-Length': '2'}
+    client.rfile = io.BytesIO(b'{}')
+
+    def delayed_lock(op):
+        clock[0] += line.SILENT + 1
+        return op(db)
+
+    client.alone_with = delayed_lock
+    client.hear = lambda db, say, video, size, now: now
+    got = []
+    client.answer = got.append
+    original = line.time.time
+    try:
+        line.time.time = lambda: clock[0]
+        client.do_POST()
+        assert got == clock, 'give the VM a full lease at dispatch'
+    finally:
+        line.time.time = original
+
+
+delayed_request()
+db.execute("savepoint crash_priority")
+for lang, how, code in [('cpp', 'failed', -11), ('check', 'died', -11), ('cpp', 'failed', -1),
+                        ('check', 'stolen', -11), ('odin', 'failed', -11)]:
+    db.execute('insert into unused(flight,language,how,numbers) values(?,?,?,?)',
+               (lang, lang, how, line.json.dumps({'error': f'the player ended with {code} during setup'})))
+crashes = """select flight from unused where language in ('cpp', 'check') and how in ('failed', 'died')
+             and json_extract(numbers, '$.error') like 'the player ended with -11%'"""
+assert sorted(x[0] for x in db.execute(crashes.replace('from unused', 'from unused indexed by unused_core_crashes'))) == ['check', 'cpp']
+db.execute("rollback to crash_priority")
+db.execute("release crash_priority")
+
+
 def check(version, trial=False):
     line.check({'commit': version, 'committed': 1, 'code': version, 'program': sha(version), 'asked': time.time(), 'maps': [], 'against': 'none', 'trial': trial})
 
