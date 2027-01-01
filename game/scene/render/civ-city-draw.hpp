@@ -969,8 +969,16 @@ struct City {
         pack(r,d,depth*1.e6f+4000.f,width);std::memset(&held.h,0,sizeof held.h);const unsigned bits=held.bits=civcity::trace(*view,r,lanes,held.h);std::memcpy(held.far,r.far,sizeof(float)*lanes);held.made=true;if(!bits)return depth;
         alignas(64) float on[civcity::most]{};for(int i=0;i<lanes;++i)on[i]=bits>>i&1?1.f:0.f;
         const geo::Ray ray(f,d,pixel);const F down=0.f-ray.cosine;const geo::Frame& own=*homeGround;const V shift(homeShift[0],homeShift[1],homeShift[2]);
-        const auto over_=[&](const geo::Point& at,F wide){const V q=at.dp+shift;return F(homeAbove)+at.delta-geo::evaluate<false>(own,q,sqrtF(dot(q,q)+F(3.6e7f)),wide).bed;};F x=depth*1.e6f;geo::Point p=ray.at(x);F g=over_(p,ray.footprint(x));
-        const F use=sel((take(on)>.5f)&(down>.1f)&(x<1.e9f)&(g<1500.f)&(g>-1500.f),F(1),F(0));if(!any(use>.5f))return depth;
+        // A ray past the limb has no ground distance. Check it before
+        // forming the squared radial distance, even in a packet with
+        // other rays that did hit the town. Keep its original depth.
+        const F distance=depth*1.e6f;
+        const auto candidate=(take(on)>.5f)&(down>.1f)&(distance>0.f)&(distance<1.e9f);
+        if(!any(candidate))return depth;
+        F x=sel(candidate,distance,F(0.f));
+        const auto over_=[&](const geo::Point& at,F wide){const V q=at.dp+shift;return F(homeAbove)+at.delta-geo::evaluate<false>(own,q,sqrtF(dot(q,q)+F(3.6e7f)),wide).bed;};
+        geo::Point p=ray.at(x);F g=over_(p,ray.footprint(x));
+        const F use=sel(candidate&(g<1500.f)&(g>-1500.f),F(1),F(0));if(!any(use>.5f))return depth;
         F a=x,b=x,over=1.f,below=-1.f,hasOver=0.f,hasBelow=0.f,moving=use;const F slant=hi(.1f,down);
         for(int k=0;k<landSteps();++k){
             const F cell=ray.footprint(x);moving=sel(absF(g)<lo(F(.05f),cell*.1f),F(0),moving);if(!any(moving>.5f))break;

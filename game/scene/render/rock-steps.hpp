@@ -5,6 +5,7 @@
 // The land runs on unchanged round everything built (erosion::Origin::free) and at lakes and the sea. One function for ray, foot, root and shadow.
 #include "canyon-beds.hpp"
 #include "biome-suitability.hpp"
+#include "table-cell.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -38,13 +39,13 @@ struct Table {
 #endif
 };
 inline const Table& table(){static const Table t;return t;}
-inline F read(const float* p,F x){const F i=floorF(x),t=x-i;const I k=toI(lo(F(float(N-1)),hi(F(0.f),i)));
+inline F read(const float* p,TableCell x){const I k=toI(x.start);
 #ifdef __AVX512F__
     const F a=_mm512_i32gather_ps(k,p,4),b=_mm512_i32gather_ps(k,p+1,4);
 #else
     const F a=_mm512_i32gather_ps(p,k,4),b=_mm512_i32gather_ps(p+1,k,4);
 #endif
-    return a+(b-a)*t;}
+    return a+(b-a)*x.fraction;}
 // Smooth noise -1..1 with its slope, fixed to the planet: at = whole cells and rest of the origin in cells, p from the origin in metres.
 struct Cells {int whole[3];float rest[3];void init(double x,double y,double z,double metres){const double q[3]={x/metres,y/metres,z/metres};for(int k=0;k<3;k++){const double w=std::floor(q[k]);whole[k]=int(int64_t(w)&0xfffffff);rest[k]=float(q[k]-w);}}};
 inline F uneven(const Cells& c,V p,float metres,int salt,V& grad){
@@ -76,7 +77,8 @@ struct Climate {
 #endif
     void at(V n,F& dry_,F& sea_)const{
         const F s=F(1.f)/(absF(n.x)+absF(n.y)+absF(n.z)),z=n.z*s,f=hi(F(0.f),F(0.f)-z);F x=n.x*s,y=n.y*s;x=x+sel(x<0.f,f,F(0.f)-f);y=y+sel(y<0.f,f,F(0.f)-f);
-        const F u=(x+1.f)*(.5f*C),v=(y+1.f)*(.5f*C),i=lo(F(float(C-1)),hi(F(0.f),floorF(u))),j=lo(F(float(C-1)),hi(F(0.f),floorF(v))),a=u-i,b=v-j;const I k=toI(j*float(ROW)+i);
+        const auto u=TableCell::at<C>((x+1.f)*(.5f*C)),v=TableCell::at<C>((y+1.f)*(.5f*C));
+        const F i=u.start,j=v.start,a=u.fraction,b=v.fraction;const I k=toI(j*float(ROW)+i);
         // The rays of a packet nearly always lie in one square of the table: then its corners are read once, the sums stay the same.
         alignas(64) float i0[sizeof(F)/4],j0[sizeof(F)/4];__builtin_memcpy(i0,&i,sizeof i);__builtin_memcpy(j0,&j,sizeof j);const F ia(i0[0]),ja(j0[0]);
         if(!any((i<ia)|(i>ia)|(j<ja)|(j>ja))){
@@ -137,7 +139,8 @@ inline F rise(const Origin& o,V p,V guide,V up_,F dry,F sea,F footprint,F height
     const auto fold=[](F n){return sqrtF(n*n+.05f);};const F f1=fold(n1),f2=fold(n2),f3=fold(n3),f4=fold(n4),b1=27.f*s1,b2=11.f*s2,b3=5.f*s3,b4=1.7f*s4,bend=b1*(f1-.36f)+b2*(f2-.36f)+b3*(f3-.36f)+b4*(f4-.36f)-.44f*(27.f+11.f+5.f+1.7f);      // so far back that no edge stands out before the old one
     const V bendSlope=g1*(b1*n1/f1)+g2*(b2*n2/f2)+g3*(b3*n3/f3)+g4*(b4*n4/f4);n1=n1*s1;g1=g1*s1;
     const F q=sat(.66f+.62f*n0+.30f*n1),whole=.30f+.70f*q*q*(3.f-2.f*q),part=base_*whole;
-    const V dip=V(Vec{float(DIP[0]),float(DIP[1]),float(DIP[2])});const F z=((height-small)+bend+F(float(o.base))+dot(p,dip))*(1.f/PERIOD),x=(z-floorF(z))*float(N);
+    const V dip=V(Vec{float(DIP[0]),float(DIP[1]),float(DIP[2])});const F z=((height-small)+bend+F(float(o.base))+dot(p,dip))*(1.f/PERIOD);
+    const auto x=TableCell::at<N>((z-floorF(z))*float(N));
     const Table& t=table();const F up=read(t.rise,x)+bend,rate=read(t.rate,x)*smooth(160.f,40.f,footprint);if(rubble)*rubble=read(t.rubble,x)*part;if(cliff)*cliff={rate*part,read(t.above,x)*part,read(t.below,x)*part,read(t.rubble,x)*part};
     slope=((land-smallSlope)+dip+bendSlope)*(rate*part)+bendSlope*part+(g0*.62f+g1*.30f)*(.70f*6.f*q*(1.f-q)*mask(F(1.f),(q>0.f)&(q<1.f))*base_*up)+land*(up*w*hill*(6.f/90.f)*lift*(1.f-lift));
     return up*part;
