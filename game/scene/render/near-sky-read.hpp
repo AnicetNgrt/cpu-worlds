@@ -4,6 +4,7 @@
 // one after the other, the weakest first, while those of the next piece stand already. The same rule leaves as many
 // clouds as the weather has cover.
 namespace nearsky {
+#include "cloud-shadow.hpp"
 // The cube pushed onto a sphere, as in planets/state/sphere.hpp.
 namespace cube {
 struct D {double x,y,z;};
@@ -1468,16 +1469,8 @@ static inline F beamThrough(const Sky& s,V at,V sun,const Round::Held& q,F x,F y
         const F fx=floorF(X),fy=floorF(Y),u=X-fx,v=Y-fy;
         const I x0=band(toI(fx),wrap),x1=band(toI(fx+1.f),wrap);
         const I y0=_mm512_mullo_epi32(band(toI(fy),wrap),N),y1=_mm512_mullo_epi32(band(toI(fy+1.f),wrap),N);
-        F lost=0;
-        for(int k=0;k<8;k++){
-            const I cell=addi(addi(first,k&4?plane:ivec(0)),addi(k&2?y1:y0,k&1?x1:x0));
-            const I word=_mm512_mask_i32gather_epi32(ivec(0),under,addi(addi(start,muli(cell,77)),rays.offsets[j]),s.data,1);
-            // The archive stores the eighth root of transmission. Decode
-            // each sample before the spatial and angular reductions.
-            const F t=byte(word,0)*(1.f/255.f);
-            const F weight=(k&1?u:1.f-u)*(k&2?v:1.f-v)*(k&4?w:1.f-w);
-            lost=lost+weight*(1.f-sq(sq(sq(t))));
-        }
+        const I origin=addi(addi(start,rays.offsets[j]),muli(addi(first,addi(x0,y0)),77));
+        const F lost=shadowLoss(s.data,origin,_mm512_sub_epi32(x1,x0),_mm512_sub_epi32(y1,y0),plane,u,v,w,under);
         pass=pass+rays.weights[j]*sat(1.f-lost);
     }
     return pass;
@@ -1520,7 +1513,11 @@ F shade(V /*eye*/,V pos,F height,V sun,double time){
             const F y=dot(rel,q.side)+q.q[7]+q.q[9]*round.since;
             const F stay=gone<true>(s,round,deck,k,x,y,u,v,off,under);
             const F clear=sat(1.f+.5f*(z-4.f*toF(pick(s.M,q.kind))));
-            F flux=mix(mix(F(1),beamThrough(s,at,sun,q,x,y,z,under),stay),F(1),clear);
+            // Clear gaps still own their share of a sheet. Skip only
+            // the volume lookup when its interpolation weight is zero.
+            const Mask shaded=under&(stay>0.f)&(clear<1.f);
+            F flux=1;
+            if(shaded)flux=mix(mix(F(1),beamThrough(s,at,sun,q,x,y,z,shaded),stay),F(1),clear);
             if(deck){
                 // Ice changes extinction by the square of the amplitude
                 // used in find(). Apply it in optical depth.
