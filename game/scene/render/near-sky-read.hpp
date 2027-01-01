@@ -555,7 +555,13 @@ static inline Glow glow(const Sky& s,V pos,V sun,I kind,I turn,F x,F y,F z,Mask 
             o[2]=o[2]+g*byte(a,24)*.1f*sunUp;o[3]=o[3]+g*byte(a,16);
         }
     }
-    return {o[0]*(1/255.f),o[1]*.01f,o[2]*.01f,o[3]*.01f};
+    // The light samples are at the centres of four-voxel blocks.
+    // The sun sees no more cloud above the physical top. Complete the
+    // last half-block there in the same eighth-root transmission space,
+    // for both cloud scattering and the shadow on a receiving surface.
+    const F direct=o[0]*(1/255.f);
+    const F clear=sat(1.f+.5f*(z-4.f*toF(M)));
+    return {mix(direct,F(1),clear),o[1]*.01f,o[2]*.01f,o[3]*.01f};
 }
 void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to){
     const Sky& s=sky();Round round(s,time);constexpr float R=10.f;

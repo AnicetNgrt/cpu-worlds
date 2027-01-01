@@ -129,11 +129,54 @@ static bool cloudKnots(){
     std::printf("%d bad packets across %d cloud intervals\n",bad,walked);
     return !bad;
 }
+// A shadow on the ground and a ray in the cloud sample the same solar
+// transmission. Check both paths all the way from the last sample centre
+// to clear air, including the exact exit plane.
+static bool clearRoof(const nearsky::Sky& s){
+    int kinds=0,cases=0,broken=0,closed=0;
+    float worst=0,step=0;
+    for(int k=0;k<16;k++){
+        if(!s.head.kind[k].n)continue;
+        if(s.m[k]!=s.M[k]*4)return false;
+        kinds++;
+        for(int p=0;p<64;p++){
+            const I cloud=ivec(k),turn=ivec(p%16);
+            F x,y,a;
+            for(int i=0;i<16;i++){
+                x.v[i]=float(s.n[k])*std::fmod(.125+.8173*(i+16*p),1.);
+                y.v[i]=float(s.n[k])*std::fmod(.375+.3157*(i+16*p),1.);
+                a.v[i]=float((i+16*p)*.0785);
+            }
+            const V pos=norm(V(.21f,1.f,-.35f))*(10.f+.00779f);
+            const V sun=norm(V(float((p%7)-3),F(6.f)+a*.01f,float((p%9)-4)));
+            auto ray=[&](float at,bool beam){
+                const F z=float(s.m[k])-2.f+2.f*at;
+                return beam?nearsky::glow<true>(s,pos,sun,cloud,turn,x,y,z,0xffff).straight
+                           :nearsky::glow<false>(s,pos,sun,cloud,turn,x,y,z,0xffff).straight;
+            };
+            const F anchor=ray(0,true);
+            for(int i=0;i<16;i++)closed+=anchor.v[i]<.995f;
+            for(int t=0;t<=32;t++){
+                const float f=t/32.f;F direct=ray(f,true),full=ray(f,false);
+                for(int i=0;i<16;i++){
+                    const float expected=anchor.v[i]+f*(1.f-anchor.v[i]);
+                    const float error=std::abs(direct.v[i]-expected);
+                    cases++;worst=std::max(worst,error);
+                    if(t==32)step=std::max(step,std::abs(1.f-direct.v[i]));
+                    if(!std::isfinite(direct.v[i])||error>1.e-6f||direct.v[i]!=full.v[i])broken++;
+                }
+            }
+        }
+    }
+    std::printf("Kinds %d checks %d shaded anchors %d discrepancies %d max interpolation error %.9g max exit jump %.9g\n",kinds,cases,closed,broken,worst,step);
+    return closed&&cases&&!broken;
+}
 int main(){
     if(!cloudKnots())return 1;
     if(!projectedColumns()){std::fprintf(stderr,"Cloud slab projection changed\n");return 1;}
     if(!nearsky::there()){std::fprintf(stderr,"Set PERI_NEAR_SKY to a packed cloud atlas.\n");return 2;}
     if(!supportedBases(nearsky::sky()))return 1;
+    if(!clearRoof(nearsky::sky()))return 1;
     const double time=nearsky::sky().head.time;
     const V sun=norm(V(sunDir));
     constexpr int rows=airbank::cloudRows,fields=nearsky::fields;
