@@ -543,7 +543,10 @@ struct Round {
     } held[2][4];
     F thick[4]={F(0),F(0),F(0),F(0)},white[4]={F(0),F(0),F(0),F(0)},grey[4]={F(0),F(0),F(0),F(0)},under[4]={F(0),F(0),F(0),F(0)};Mask veiled=0;                          // the high deck over the four cells
     Mask current=0;F moisture[2][4]={};
-    void readWeather(Mask m){
+    __attribute__((always_inline)) inline void readWeather(Mask m){
+        if(m&~current)supply(m);
+    }
+    void supply(Mask m){
         // Bilinear reconstruction at the same four material cells for rain, sunlight and every camera.
         if(const Mask new_=m&~current){
             // The four columns of a patch form one 2 by 2 weather stencil.
@@ -595,7 +598,10 @@ struct Round {
 
     // The rank curve was measured from the columns of the finest tile. Apply it to the
     // requested cover after accounting for the liquid or ice that is actually in the air.
-    void ranks(int deck,int k,Mask who){
+    __attribute__((always_inline)) inline void ranks(int deck,int k,Mask who){
+        if(who&~held[deck][k].ranked)classify(deck,k,who);
+    }
+    void classify(int deck,int k,Mask who){
         Held& h=held[deck][k];const Mask m=who&~h.ranked;if(!m)return;
         readWeather(m);
         for(int j=0;j<4;j++){
@@ -608,7 +614,12 @@ struct Round {
         }
         h.ranked|=m;
     }
-    const Held& at(int deck,int k,Mask who){
+    __attribute__((always_inline)) inline const Held& at(int deck,int k,Mask who){
+        const auto& h=held[deck][k];
+        if(!(who&~h.known))return h;
+        return fetch(deck,k,who);
+    }
+    const Held& fetch(int deck,int k,Mask who){
         Held& h=held[deck][k];const Mask m=who&~h.known;if(!m)return h;
         const I id=addi(cell,ivec((k&1)+(k&2?s.line():0)));
         const Piece* pieces=s.pieces+size_t(deck)*size_t(s.count());
@@ -724,7 +735,7 @@ static inline F mixColumn(F a,F b,F fraction){
     const F margin=mix(lo(a,0.f),lo(b,0.f),fraction);
     return sqrtF(hi(depth,0.f))+margin;
 }
-static inline F cells(const Sky& s,I kind,I level,F x,F y,F z,Mask m,F& wet,I& brick,bool fine,F& variance){
+static inline __attribute__((always_inline)) F cells(const Sky& s,I kind,I level,F x,F y,F z,Mask m,F& wet,I& brick,bool fine,F& variance){
     const I kl=addi(_mm512_slli_epi32(kind,3),level),n=_mm512_srlv_epi32(pick(s.n,kind),level),deep=_mm512_srlv_epi32(addi(pick(s.m,kind),_mm512_sub_epi32(_mm512_sllv_epi32(ivec(1),level),ivec(1))),level);
     const F less=F(_mm512_castsi512_ps(_mm512_slli_epi32(_mm512_sub_epi32(ivec(127),level),23)));
     const I bz=_mm512_srli_epi32(addi(deep,ivec(7)),3);const F X=x*less-.5f,Y=y*less-.5f,Z=lo(hi(z*less-.5f,0.f),toF(_mm512_slli_epi32(bz,3))-.01f);
