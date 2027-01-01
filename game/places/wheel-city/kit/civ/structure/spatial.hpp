@@ -1,0 +1,301 @@
+#pragma once
+// Included inside namespace civ after Forest.
+#ifdef __AVX2__
+#if defined(__clang__)
+#pragma clang attribute push(__attribute__((target("avx512f,avx512bw,avx512vl,avx512dq"))),apply_to=function)
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC target("avx512f,avx512bw,avx512vl,avx512dq")
+#endif
+// A world-space index for the placed solids. The silhouettes, normals, texture coordinates
+// and material IDs still come from meet() in the original solid’s coordinate system.
+struct Spatial {
+    struct Ray { P o,d; double from,far; unsigned key; int part; bool any; };
+    struct alignas(64) Wide16{
+        float origin[3],step[3];unsigned count;alignas(16) uint8_t side[6][16];int child[16];
+    };
+    struct Transform {
+        P t,u,v,w;
+        P line(P p)const{return u*p.x+v*p.y+w*p.z;}
+        Transform child(const Copy& e)const{
+            return {t+line(e.at),line(e.u)*e.sx,line(e.v)*e.sy,line(e.w)*e.sz};
+        }
+    };
+    struct Path {int parent,which,index;};
+    struct Object {int path,solid;};
+    struct Bounds {
+        float a[3]{1e30f,1e30f,1e30f},b[3]{-1e30f,-1e30f,-1e30f};
+        void take(const Bounds& q){
+            for(int k=0;k<3;++k){a[k]=std::min(q.a[k],a[k]);b[k]=std::max(q.b[k],b[k]);}
+        }
+        float size()const{
+            float x=b[0]-a[0],y=b[1]-a[1],z=b[2]-a[2];return x*y+y*z+z*x;
+        }
+    };
+    struct Arm {
+        int begin=0,end=0;
+        Bounds box;
+        int n()const{return end-begin;}
+    };
+    struct Outline{Bounds box;Object id;};
+    std::vector<Path> paths;
+    std::vector<Object> refs;
+    std::vector<Wide16> nodes;
+    std::vector<Outline> tmp; // only during construction
+    int base,entry=-1;
+    bool valid=true;
+    void insert(int path,int index,P t,P u,P v,P w){
+        const auto ax=[](P q){return P{std::abs(q.x),std::abs(q.y),std::abs(q.z)};};
+        const P h=ax(u)+ax(v)+ax(w);
+        const P lo=t-h,hi=t+h;
+        // Round out, independent of the direction from which the ray arrives. Include
+        // the accumulated rounding of the transformed basis and the float conversion.
+        const double eps=.003+3.e-7*std::max({std::abs(t.x)+h.x,std::abs(t.y)+h.y,std::abs(t.z)+h.z});
+        Bounds box{{float(lo.x-eps),float(lo.y-eps),float(lo.z-eps)},{float(hi.x+eps),float(hi.y+eps),float(hi.z+eps)}};
+        tmp.push_back({box,{path,index}});
+    }
+    void list(const Forest& f,int parent,int id,int child,int level,const Transform& m){
+        if(!valid || level>31 || id<0 || size_t(id)>=f.part.size() || f.part[id].gone){valid=false;return;}
+        const int path=int(paths.size());
+        paths.push_back({parent,id,child});
+        const Part& part=f.part[id];
+        for(size_t i=0;i<part.solid.size();++i){
+            const auto& s=part.solid[i];
+            const P t=m.t+m.line(s.c),u=m.line(s.u)*s.h.x,v=m.line(s.v)*s.h.y,w=m.line(s.w)*s.h.z;
+            // Partition a full elliptical band along quadrant arcs.
+            if(s.kind==Arch&&std::max(s.h.x,s.h.y)>16&&s.s[2]>0&&s.s[3]>0&&s.s[2]<=s.s[6]&&s.s[3]<=s.s[7]&&s.s[0]==s.s[4]&&s.s[1]==s.s[5]){
+                // Inner and outer arcs share a centre. In one quadrant
+                // both normalized coordinates are bounded by endpoints.
+                const int N=4*std::clamp(int(std::max(s.h.x,s.h.y)/5.),4,256);
+                for(int j=0;j<N;++j){
+                    double x=1.,y=1.,X=-1.,Y=-1.;
+                    for(double h:{j*6.283185307179586/N,(j+1)*6.283185307179586/N})
+                    for(int i:{2,6}){
+                        const double m=s.s[0]+std::cos(h)*s.s[i],n=s.s[1]+std::sin(h)*s.s[i+1];
+                        x=std::min(x,m);X=std::max(X,m);y=std::min(y,n);Y=std::max(Y,n);
+                    }
+                    x=std::max(x,-1.);y=std::max(y,-1.);X=std::min(X,1.);Y=std::min(Y,1.);
+                    if(x>X+1e-12||y>Y+1e-12)continue;
+                    insert(path,int(i),t+u*(.5*(X+x))+v*(.5*(Y+y)),u*(.5*(X-x)),v*(.5*(Y-y)),w);
+                }
+            }else if(s.kind==Box&&std::max({s.h.x,s.h.y,s.h.z})>18&&std::min({s.h.x,s.h.y,s.h.z})<14){
+                const int a=1+int(s.h.x/18.),b=1+int(s.h.y/18.),c=1+int(s.h.z/18.);
+                const P h=u*(1./a),k=v*(1./b),l=w*(1./c);
+                for(int x=0;x<a;++x)for(int y=0;y<b;++y)for(int z=0;z<c;++z)
+                    insert(path,int(i),t+h*(2*x+1-a)+k*(2*y+1-b)+l*(2*z+1-c),h,k,l);
+            }else if(s.kind==Cylinder&&v.size()>24&&u.size()<1&&w.size()<1){
+                const int n=std::min(128,1+int(v.size()/10.));
+                for(int j=0;j<n;++j)insert(path,int(i),t+v*((2.*j+1-n)/n),u,v*(1./n),w);
+            }else insert(path,int(i),t,u,v,w);
+        }
+        for(size_t i=0;i<part.copy.size();++i){
+            const Copy& c=part.copy[i];list(f,path,c.part,int(i),level+1,m.child(c));
+        }
+    }
+    Arm split(Arm& a){
+        constexpr int N=12;
+        struct Bin{Bounds box;int n=0;void take(const Bounds& q,int count=1){box.take(q);n+=count;}};
+        Bin bins[3][N];Bounds c;
+        for(int i=a.begin;i<a.end;++i){
+            const auto& q=tmp[i].box;
+            for(int k=0;k<3;++k){
+                float x=q.a[k]+q.b[k];c.a[k]=std::min(c.a[k],x);c.b[k]=std::max(c.b[k],x);
+            }
+        }
+        const float sc[3]={N/std::max(1e-8f,c.b[0]-c.a[0]),N/std::max(1e-8f,c.b[1]-c.a[1]),N/std::max(1e-8f,c.b[2]-c.a[2])};
+        auto which=[&](const Bounds& q,int k){return std::min(N-1,int((q.a[k]+q.b[k]-c.a[k])*sc[k]));};
+        for(int i=a.begin;i<a.end;++i)for(int k=0;k<3;k++){
+            const auto& q=tmp[i].box;
+            bins[k][which(q,k)].take(q);
+        }
+        int axis=-1,stop=0;double best=1e290;
+        for(int k=0;k<3;++k){
+            Bin r,l;double right[N]={};
+            for(int j=N-1;j>0;--j){
+                if(bins[k][j].n)r.take(bins[k][j].box,bins[k][j].n);
+                right[j]=r.n==0?1e300:double(r.n)*r.box.size();
+            }
+            for(int j=0;j<N-1;++j){
+                if(!bins[k][j].n)continue;
+                l.take(bins[k][j].box,bins[k][j].n);
+                double cost=double(l.n)*l.box.size()+right[j+1];
+                if(cost<best){best=cost;axis=k;stop=j+1;}
+            }
+        }
+        int mid=(a.begin+a.end)/2;
+        if(axis>=0)mid=int(std::partition(tmp.begin()+a.begin,tmp.begin()+a.end,[&](const Outline& p){
+            return which(p.box,axis)<stop;})-tmp.begin());
+        if(mid<=a.begin||mid>=a.end)mid=(a.begin+a.end)/2;
+        Arm b{mid,a.end,{}};
+        a.end=mid;a.box=Bounds{};
+        for(int i=a.begin;i<mid;++i)a.box.take(tmp[i].box);
+        for(int i=mid;i<b.end;++i)b.box.take(tmp[i].box);
+        return b;
+    }
+    int build(Arm a,int level){
+        if(!valid || level*15+16>512){valid=false;return -1;}
+        if(a.n()==1){int i=int(refs.size());refs.push_back(tmp[a.begin].id);return ~i;}
+        Arm group[16];int count=1;group[0]=a;
+        while(count<16){
+            int at=-1;float best=-1;
+            for(int t=0;t<count;++t)if(group[t].n()>1){
+                float area=group[t].box.size();
+                if(area>best){best=area;at=t;}
+            }
+            if(at<0)break;
+            group[count++]=split(group[at]);
+        }
+        const int index=int(nodes.size());nodes.emplace_back();
+        Wide16 c{};
+        for(int j=0;j<3;++j){
+            c.origin[j]=a.box.a[j];
+            c.step[j]=std::max(1.e-7f,(a.box.b[j]-a.box.a[j])/254.f);
+        }
+        for(int i=0;i<count;++i){
+            for(int j=0;j<3;++j){
+                const auto& g=group[i].box;
+                const float o=c.origin[j],r=c.step[j];
+                int x=std::clamp(int((g.a[j]-o)/r),0,255),y=std::clamp(int((g.b[j]-o)/r),0,255);
+                while(x>0&&o+x*r>g.a[j])--x;
+                while(y<255&&o+y*r<g.b[j])++y;
+                if(!(o+x*r<=g.a[j]&&o+y*r>=g.b[j]))valid=false;
+                c.side[j][i]=uint8_t(x);c.side[j+3][i]=uint8_t(y);
+            }
+            c.child[i]=build(group[i],level+1);
+        }
+        c.count=unsigned(count);nodes[index]=c;
+        return index;
+    }
+    explicit Spatial(const Forest& f,int id):base(id){
+        // Keep the entire root transform outside the index. Cities can be placed
+        // far from the origin. A float box in planet coordinates would lose detail.
+        paths.push_back({-1,id,-1});
+        list(f,0,f.part[id].copy.front().part,0,1,{{0,0,0},{1,0,0},{0,1,0},{0,0,1}});
+        if(!valid||tmp.size()<2)return;
+        Arm a{0,int(tmp.size()),{}};
+        for(const auto& it:tmp)a.box.take(it.box);
+        nodes.reserve(tmp.size()/4);
+        refs.reserve(tmp.size());
+        entry=build(a,0);
+        std::vector<Outline>().swap(tmp);
+    }
+
+    size_t bytes()const{
+        return nodes.capacity()*sizeof(Wide16)+refs.capacity()*sizeof(Object)+paths.capacity()*sizeof(Path);
+    }
+
+    bool shoot(const Forest& f,const Ray& r,Found& h)const{
+        // Equal depths can belong to distinct copies. Only the original order of
+        // the part hierarchy decides those ties, so go back to it in that case.
+        const auto recover=[&](){const int id=h.id;h=Found{};h.t=r.far;h.id=id;return f.traceBase(r.part,r.o,r.d,r.from,h,r.any,r.key);};
+        const auto& loc=f.part[base].copy[0];
+        const P rel=r.o-loc.at;
+        auto proj=[&](P x){return P{x.dot(loc.u)/loc.sx,x.dot(loc.v)/loc.sy,x.dot(loc.w)/loc.sz};};
+        const P o=proj(rel),d=proj(r.d);
+        const double od[3]={o.x,o.y,o.z},dd[3]={d.x,d.y,d.z};
+        __m512 on[3],of[3],in[3];int near_[3];
+        for(int k=0;k<3;++k){
+            const double e=std::abs(dd[k])<1e-14?1e-14:dd[k],room=std::abs(od[k])*3e-7+1e-30;
+            const bool neg=e<0;near_[k]=neg?k+3:k;
+            in[k]=_mm512_set1_ps(float(1/e));
+            on[k]=_mm512_set1_ps(float(neg?od[k]-room:od[k]+room));
+            of[k]=_mm512_set1_ps(float(neg?od[k]+room:od[k]-room));
+        }
+        const __m512 least=_mm512_set1_ps(float(r.from)*.999999f),less=_mm512_set1_ps(.9999994f),more=_mm512_set1_ps(1.0000006f);
+        struct Pending{int i;float t;};
+        // At each level at most 15 siblings wait. The builder checks this bound.
+        Pending st[512];int n=0;bool found=false;
+        float far_=float(h.t)*1.0000002f;
+        st[n++]={entry,0};
+        int cached=-1,winning=-1;P s,v;int route[32];unsigned keys[32];int count=0;
+        while(n){
+            const Pending next=st[--n];if(next.t>far_)continue;
+            if(next.i>=0){
+                const auto& w=nodes[size_t(next.i)];
+                const auto read=[&](int k,int at){
+                    __m512 values=_mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)w.side[at])));
+                    return _mm512_add_ps(_mm512_set1_ps(w.origin[k]),_mm512_mul_ps(_mm512_set1_ps(w.step[k]),values));
+                };
+                const auto lo=[&](int k){return _mm512_mul_ps(_mm512_sub_ps(read(k,near_[k]),on[k]),in[k]);};
+                const auto hi=[&](int k){return _mm512_mul_ps(_mm512_sub_ps(read(k,near_[k]>2?near_[k]-3:near_[k]+3),of[k]),in[k]);};
+                const __m512 a=_mm512_max_ps(_mm512_mul_ps(_mm512_max_ps(_mm512_max_ps(lo(0),lo(1)),lo(2)),less),least);
+                const __m512 b=_mm512_min_ps(_mm512_mul_ps(_mm512_min_ps(_mm512_min_ps(hi(0),hi(1)),hi(2)),more),_mm512_set1_ps(far_));
+                unsigned mask=unsigned(_mm512_cmp_ps_mask(a,b,_CMP_LE_OQ))&((1u<<w.count)-1u);
+                if(!mask)continue;
+                const int start=n;
+                alignas(64) float at[16];_mm512_store_ps(at,a);
+                while(mask){
+                    const int k=__builtin_ctz(mask);mask&=mask-1;
+                    int i=n++;float t=at[k];
+                    while(i>start&&st[i-1].t<t){st[i]=st[i-1];--i;}
+                    st[i]={w.child[k],t};
+                }
+                continue;
+            }
+            const auto idx=refs[size_t(~next.i)];
+            if(cached!=idx.path){
+                cached=idx.path;count=0;
+                for(int b=cached;paths[b].parent!=-1;b=paths[b].parent){if(count>=31)return recover();route[count++]=b;}
+                unsigned k=r.key;keys[count]=k;
+                s=o;v=d;k=(k^loc.seed)*2654435761u+loc.name;keys[count-1]=k;for(int i=count-1;i-->0;){
+                    const auto x=paths[route[i]];const Copy& e=f.part[paths[x.parent].which].copy[x.index];const P r0=s-e.at;
+                    s={r0.dot(e.u)/e.sx,r0.dot(e.v)/e.sy,r0.dot(e.w)/e.sz};v={v.dot(e.u)/e.sx,v.dot(e.v)/e.sy,v.dot(e.w)/e.sz};
+                    k=(k^e.seed)*2654435761u+e.name;keys[i]=k;
+                }
+            }
+            const Solid& obj=f.part[paths[idx.path].which].solid[idx.solid];
+            double t;P m;
+            double far=h.t;if(!r.any){uint64_t u;std::memcpy(&u,&far,8);++u;std::memcpy(&far,&u,8);}
+            if(!meet(obj,s,v,r.from,far,t,m))continue;
+            if(r.any)return true; // callers of an occlusion query read only the boolean
+            if(t==h.t){
+                if(winning!=cached||h.what!=&obj)return recover();
+                continue;
+            }
+            if(t>=h.t)continue;
+            winning=cached;
+            unsigned key=keys[0];
+            h.t=t;h.n=m;h.mat=obj.mat;h.house=0;h.size=std::max({obj.h.x,obj.h.y,obj.h.z});
+            h.key=obj.mat==Sheet||obj.mat==Ashlar||obj.mat==Lime?key:key*31u+obj.name;
+            h.local=s+v*t;h.what=&obj;h.ld=v;h.owner=key;h.crew=0;h.ln=m;
+            h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};
+            for(int i=0;i<count;++i){
+                const auto x=paths[route[i]];const Part& q=f.part[paths[x.parent].which];const auto& e=q.copy[x.index];
+                for(P& a:h.ax)a=e.u*a.x+e.v*a.y+e.w*a.z;
+                h.n=(e.u*(h.n.x/e.sx)+e.v*(h.n.y/e.sy)+e.w*(h.n.z/e.sz)).unit();
+                if(e.dress)h.mat=dressed(e.dress,h.mat);
+                if(e.house)h.house=e.house;
+                if(keys[i+1]!=1&&q.copy.size()<=128&&h.owner==keys[i])h.crew=keys[i+1];
+            }
+            h.hit=found=true;
+            far_=float(h.t)*1.0000002f;
+        }
+        return found;
+    }
+
+};
+#if defined(__clang__)
+#pragma clang attribute pop
+#elif defined(__GNUC__)
+#pragma GCC pop_options
+#endif
+
+inline void Forest::compile(int which){
+    const Part& q=part.at(which);
+    if(q.copy.size()!=1||!q.solid.empty()||q.wide.empty()||q.gone)return;
+    if(!__builtin_cpu_supports("avx512f")||!__builtin_cpu_supports("avx512bw")||
+       !__builtin_cpu_supports("avx512vl")||!__builtin_cpu_supports("avx512dq"))return;
+    auto ready=std::make_shared<Spatial>(*this,which);
+    if(ready->valid&&ready->entry>=0){
+        spatial=std::move(ready);
+        compiled=which;
+    }
+}
+inline bool Forest::accelerate(int which,P o,P d,double from,Found& h,bool any,unsigned key)const{
+    return spatial->shoot(*this,{o,d,from,h.t,key,which,any},h);
+}
+inline size_t Forest::indexBytes()const{return spatial?spatial->bytes():0;}
+#else
+inline void Forest::compile(int){}
+inline size_t Forest::indexBytes()const{return 0;}
+#endif

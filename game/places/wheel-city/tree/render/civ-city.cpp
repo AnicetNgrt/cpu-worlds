@@ -513,7 +513,8 @@ struct Place {
                 if(give){std::vector<Solid>().swap(q.solid);std::vector<Copy>().swap(q.copy);std::vector<Part::Node>().swap(q.node);std::vector<Part::Wide>().swap(q.wide);std::vector<int>().swap(q.order);q.gone=true;}}
             if(give)malloc_trim(0);      // the many small pieces go back to the machine, not only to the heap
             std::fprintf(stderr,"PERI_CIV_UNUSED: %zu of %zu stored parts are used by nothing here, %.1f MB, %s\n",many,all.size(),idle/1e6,give?"given back":"kept");}
-        double bytes=0;for(const Part& q:kit.lib.f.part)bytes+=double(q.solid.size()*sizeof(Solid)+q.copy.size()*sizeof(Copy)+q.node.size()*sizeof(Part::Node)+q.wide.size()*sizeof(Part::Wide)+q.order.size()*4);
+        kit.lib.f.compile(root);
+        double bytes=double(kit.lib.f.indexBytes());for(const Part& q:kit.lib.f.part)bytes+=double(q.solid.size()*sizeof(Solid)+q.copy.size()*sizeof(Copy)+q.node.size()*sizeof(Part::Node)+q.wide.size()*sizeof(Part::Wide)+q.order.size()*4);
         std::fprintf(stderr,"PERI_CIV: %zu stored parts, %.1f MB, of these %.1f MB for the town's %zu copies; made in %.2f s\n",kit.lib.f.part.size(),bytes/1e6,kit.lib.f.part[root].copy.size()*sizeof(Copy)/1e6,kit.lib.f.part[root].copy.size(),std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count());
     }
 };
