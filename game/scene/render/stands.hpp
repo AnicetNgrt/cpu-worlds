@@ -1321,8 +1321,7 @@ struct TreeRange{
         // Match projected area across mature silhouettes. Slot order
         // follows Arboretum::choose. Coarse and voxel outlines use
         // the same isolated views of the explicit branch models.
-        static constexpr float outline[8]={1.011f,.965f,.951f,.977f,.918f,.921f,.998f,.909f};
-        float scaleModel=outline[species];
+        float scaleModel=CrownForms::outlines[species];
         float bound=0.f;
         float dist=std::sqrt(dist2);
         float show=detail(c,dist,q.height,scaleFactor);
@@ -1480,8 +1479,8 @@ struct TreeRange{
                     float redArea=.813f*r*r;
                     if(amberTransmission>0.f&&gain>0.f){
                         float a=redCos*redCos,b=std::max(0.f,1.f-a);
-                        float u=crownRadius*crownPopulation::topOpacity[species];
-                        float v=crownHeight*crownPopulation::edgeOpacity[species];
+                        float u=crownRadius*shape.topOpacity;
+                        float v=crownHeight*shape.edgeOpacity;
                         float ratio2=(a*u*u+b*v*v)/(a*r*r+b*l*l);
                         float area=r*crownRadius*std::sqrt(ratio2);
                         redArea+=gain*(area-redArea);
@@ -1620,18 +1619,14 @@ struct TreeRange{
         if(top>=bottom||left>=right)return;
         int id=int(list.size());
         float fade=std::max(0.f,(bySize>=0.f?bySize:smooth1((TreeRange::reach-filtered)/866.f))-show);
-        // Six angles with all branch variants, in the same
-        // area measure as the stand integrator. Each column
-        // uses the conditional light of the visible terminals.
-        static constexpr float topCover[8]={0.862866f,0.744829f,0.764524f,0.751695f,0.963677f,0.663182f,0.730560f,0.445991f};
-        static constexpr float edgeCover[8]={0.442549f,0.673056f,0.644455f,0.653727f,0.451800f,0.571425f,0.527811f,0.533380f};
+        // Integrate this seed's visible tissue in the same units as its stand.
         float projected=0.f;
         if(gain<1.f){
             // The blend changes the work envelope. Compare
             // projected areas in the actual view before mixing.
             float mu=dot3(q.axis,center);
             float a=std::min(1.f,mu*mu/std::max(.0001f,dot3(center,center)));
-            float v=crownRadius*topCover[species],h=crownHeight*edgeCover[species];
+            float v=crownRadius*shape.topOpacity,h=crownHeight*shape.edgeOpacity;
             float actual=r*std::sqrt(a*r*r+(1.f-a)*l*l);
             float wanted=crownRadius*std::sqrt(a*v*v+(1.f-a)*h*h);
             if(gain>0.f){

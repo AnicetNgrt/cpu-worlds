@@ -5501,7 +5501,7 @@ struct Garden {
                     const float n=dot3(normal,sun);
                     return scale(add(scale(rho,std::max(0.f,magnitude+n)),scale(tau,std::max(0.f,magnitude-n))),.5f*gain);
                 };
-                store.emit(center,q.axis,r,h,crownPopulation::edgeOpacity[k],crownPopulation::topOpacity[k],
+                store.emit(center,q.axis,r,h,shape.edgeOpacity,shape.topOpacity,
                            scale(add(rho,tau),leaf.sky),response(top),response(warm),fade,dot3(diff(center,base),q.up));
                 Vec bark{.049f,.032f,.018f};
                 store.emit(step(base,q.axis,.295f*q.height),q.axis,.77f*q.girth,.303f*q.height,
@@ -7289,6 +7289,36 @@ struct Garden {
 #endif
 };
 }
+#ifdef PART_TREES
+namespace peri::geo::crownPopulation {
+IN_TREES const Survey& survey(){
+    // Integrate all seeds in a fixed order. Averaging the areas before
+    // normalizing keeps a small sparse form from carrying the weight of
+    // a large dense one. The individual tree paths use the same moments.
+    static const Survey population=[](){
+        Survey result;
+        using Forms=Garden::CrownForms;
+        static_assert(Forms::kinds==sizeof(result.formArea)/sizeof(float));
+        for(int k=0;k<Forms::kinds;k++){
+            double top=0.,edge=0.,center=0.,covered=0.,profile=0.;
+            for(int i=0;i<Forms::perKind;i++){
+                const auto& m=Forms::moments(k,i);
+                const double a=double(m.r)*m.r,b=double(m.r)*m.h;
+                top+=a;edge+=b;center+=m.r*(m.y+Forms::rise(k));
+                covered+=a*m.topOpacity;profile+=b*m.edgeOpacity;
+            }
+            result.formArea[k]=float(top/Forms::perKind);
+            result.formSide[k]=float(edge/Forms::perKind);
+            result.formCenter[k]=float(center/Forms::perKind);
+            if(top>0.)result.topOpacity[k]=float(covered/top);
+            if(edge>0.)result.edgeOpacity[k]=float(profile/edge);
+        }
+        return result;
+    }();
+    return population;
+}
+}
+#endif
 #include "leaf-inventory.hpp"
 #ifdef PART_SPROUT
 namespace peri::bladeMeasure {

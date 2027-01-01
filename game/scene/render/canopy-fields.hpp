@@ -2,7 +2,11 @@
 // local frame. Distant forms keep the major forks and the open channels
 // between buds. The atlas carries opacity over the full ray circle.
 struct CrownForms {
-    static constexpr int kinds=8,perKind=48;
+    static constexpr int kinds=bladeBank::kinds,perKind=Scaffold::diversity;
+    static constexpr float outlines[kinds]={1.011f,.965f,.951f,.977f,.918f,.921f,.998f,.909f};
+    static constexpr float meanSpread=.955f;
+    static float radial(int form){return (form&3)==0?.884f:1.f;}
+    static float axial(int form){return (form&3)==0?.947f:1.f;}
     static constexpr int side=Sprays::side,plane=side*side;
     static constexpr float stepSize=Sprays::stepSize;
     static float offset(int form){return form==4?-.080f:0.f;}
@@ -89,8 +93,7 @@ struct CrownForms {
                (d(a.x,b.x,a.z,b.z,4.f)<<29);
     }
     // Both the angular field and the resolved cluster start with
-    // the same ordered terminal poses and parent joints, even when
-    // the former was loaded from the offline bank.
+    // the same ordered terminal poses and parent joints.
     struct Anatomy {
         static constexpr Vec up{0,1,0};
         Vec axis,north,east,center;
@@ -107,14 +110,13 @@ struct CrownForms {
         void grow(int form,uint32_t slot,uint8_t family=0){
             const auto& tree=Scaffold::model(form,slot,family);
             bool pine=(form&3)==0;
-            float spread=.955f*Scaffold::breadth(form,family);
+            float spread=meanSpread*Scaffold::breadth(form,family);
             float load=.12f;
             float span=spread*(1.f+(pine?-.157f:.183f)*load);
             constexpr Vec bend{1,0,0};
             axis=unit(step(up,bend,pine?.0141f:.1175f));
             north=unit(cross3(axis,bend));east=cross3(north,axis);
             center=scale(axis,CrownForms::rise(form)+offset(form));
-            static constexpr float outlines[8]={1.011f,.965f,.951f,.977f,.918f,.921f,.998f,.909f};
             width=spread*outlines[form]*CrownForms::width(form);
             height=outlines[form]*CrownForms::span(form);
             auto plant=[&](Vec v,Vec dir,float r,float l,uint32_t code,Vec heading,int tip,float hue){
@@ -146,6 +148,53 @@ struct CrownForms {
             plant(leader,up,spread*Arboretum::tuft(form),spread*Arboretum::plumb(form),slot^0x23711u,bend,tree.count,.5f);
         }
     };
+    // The projected area is an integral of the same translucent shoots
+    // encountered on the path through a crown. Accumulate clear fractions
+    // per column before integrating. Overlapping tips do not count twice.
+    template<int N> static double tissueArea(const Anatomy& frame,Vec x,Vec y,Vec d){
+        if(!frame.tips)return 0.;
+        struct Box {float left,right,bottom,top;};
+        Box bounds[sizeof(frame.atoms)/sizeof(*frame.atoms)];
+        float x0=1.e10f,y0=x0,x1=-x0,y1=-x0;
+        for(int k=0;k<frame.tips;k++){
+            const auto& a=frame.atoms[k];
+            const float u=dot3(a.center,x),v=dot3(a.center,y);
+            auto extent=[&](Vec n){
+                const float along=dot3(n,a.axis)*a.height;
+                return std::sqrt(std::max(0.f,a.radius*a.radius+
+                    (a.height*a.height-a.radius*a.radius)*along*along));
+            };
+            const float w=extent(x),h=extent(y);
+            bounds[k]={u-w,u+w,v-h,v+h};
+            x0=std::min(x0,u-w);x1=std::max(x1,u+w);
+            y0=std::min(y0,v-h);y1=std::max(y1,v+h);
+        }
+        if(!(x1>x0&&y1>y0))return 0.;
+        const float dx=(x1-x0)/N,dy=(y1-y0)/N;
+        alignas(64) float clear[N*N];
+        std::fill_n(clear,N*N,1.f);
+        for(int k=0;k<frame.tips;k++){
+            const auto& a=frame.atoms[k];const auto b=bounds[k];
+            const int left=std::max(0,int((b.left-x0)/dx)),right=std::min(N,int((b.right-x0)/dx)+1);
+            const int bottom=std::max(0,int((b.bottom-y0)/dy)),top=std::min(N,int((b.top-y0)/dy)+1);
+            for(int j=bottom;j<top;j++){
+                Vec row=diff(scale(y,y0+dy*(j+.5f)),a.center);
+                for(int i=left;i<right;i++){
+                    auto q=a.local(step(row,x,x0+dx*(i+.5f)));
+                    Encounter hit;
+                    clear[j*N+i]*=1.f-a.trace(q,d,hit);
+                }
+            }
+        }
+        double projected=0.;
+        for(auto t:clear)projected+=1.-t;
+        return projected*double(dx)*dy;
+    }
+    template<int N> static void aperture(const Anatomy& tree,double& zenith,double& lateral){
+        zenith=tissueArea<N>(tree,tree.east,tree.north,tree.axis);
+        lateral=.5*(tissueArea<N>(tree,tree.north,tree.axis,tree.east)+
+                    tissueArea<N>(tree,tree.east,tree.axis,tree.north));
+    }
     static void generate(Sprays::Brick& field,int form,uint32_t code,uint8_t family=0){
         uint32_t slot=code%perKind;
         field.memory.reset(new Sprays::Brick::Slab);
@@ -313,18 +362,13 @@ struct CrownForms {
         }
     }
     static const Sprays::Brick* pick(int species,uint32_t code,uint8_t family=0){
-        // Share exactly the same identity as the full scaffold. The
-        // packed bank has only the default form for each species.
+        // The voxel and the living crown must share the same terminals.
+        // Generated once from this build, including the individual growth seed.
         const int slot=Scaffold::modelIndex(species,code,family);
         static Sprays::Brick grid[Scaffold::models];
         static std::once_flag done[Scaffold::models];
-        static_assert(kinds==bladeBank::kinds&&perKind==bladeBank::models);
         std::call_once(done[slot],[&](){
-            auto& field=grid[slot];
-            if(slot<kinds*perKind&&!Scaffold::palm(species,code%perKind)){
-            field.values=bladeBank::lookup(bladeBank::shoots+slot);
-            field.directions=bladeBank::lookup(bladeBank::directional+bladeBank::shoots+slot);}
-            if(!field.values||!field.directions)generate(field,species,code,family);
+            generate(grid[slot],species,code%perKind,family);
         });
         return grid+slot;
     }
@@ -401,7 +445,20 @@ struct CrownForms {
             mean=extract(4);polar=extract(5);x=extract(6);y=extract(7);z=extract(8);
         }
     };
-    struct Mass { float x,y,z,r,h; SunStudy sky{}; };
+    struct Mass {
+        float x,y,z,r,h;
+        SunStudy sky{};
+        float topOpacity=0,edgeOpacity=0;
+        void project(const Anatomy& frame,int form,uint8_t family){
+            double top,edge;
+            aperture<64>(frame,top,edge);
+            constexpr double pi=3.141592653589793;
+            const double radius=meanSpread*Scaffold::breadth(form,family)*r*radial(form);
+            const double height=h*axial(form);
+            topOpacity=radius>0.?float(top/(pi*radius*radius)):0.f;
+            edgeOpacity=radius>0.&&height>0.?float(edge/(pi*radius*height)):0.f;
+        }
+    };
     static const Mass& moments(int species,uint32_t code,uint8_t family=0){
         int slot=Scaffold::modelIndex(species,code,family);
         static Mass groups[Scaffold::models];
@@ -427,6 +484,9 @@ struct CrownForms {
             float thick=std::sqrt(std::max(.003f,5.04f*(l2/all-y*y)));
             groups[slot]={x,y-rise(species),z,width,thick};
             groups[slot].sky.integrate(species,code,family);
+            Anatomy frame;
+            frame.grow(species,code%perKind,family);
+            groups[slot].project(frame,species,family);
         });
         return groups[slot];
     }

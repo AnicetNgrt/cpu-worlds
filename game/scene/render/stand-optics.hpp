@@ -189,14 +189,12 @@ struct StandOptics {
                     float v=float((anchor[b]+dim(p,b))*k-j*TreeRange::width);
                     float r=q.spread*shape.r*(q.pine?.884f:1.f);
                     float h=q.height*shape.h*(q.pine?.947f:1.f);
-                    // The same eight projected apertures are measured by
-                    // the compiled tree bank and the regional population.
-                    // Stretch radial and axial dimensions so the integral
-                    // of the individual smooth disc carries both moments.
+                    // Fit the smooth disc to both projections of this seed.
+                    if(!(shape.topOpacity>0.f&&shape.edgeOpacity>0.f))continue;
                     constexpr float prior=(1.136f-.5f)/.673f;
-                    float ratio=std::sqrt(crownPopulation::topOpacity[q.form]/prior);
+                    float ratio=std::sqrt(shape.topOpacity/prior);
                     r*=ratio;
-                    h*=crownPopulation::edgeOpacity[q.form]/(ratio*prior);
+                    h*=shape.edgeOpacity/(ratio*prior);
                     float level=dot3(diff(p,add(relative,q.base)),q.up);
                     int band=level<15.f?0:1;
                     // A low-angle ray reaches the same height displaced by

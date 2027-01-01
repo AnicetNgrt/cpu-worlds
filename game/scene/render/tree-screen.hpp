@@ -50,10 +50,11 @@ struct TreeScreen {
                     Vec c=Tree::step(base,b.axis,b.height*((b.pine?.639f:b.fan?.731f:.683f)+m.y));
                     c=Tree::step(c,b.bend,m.x*b.spread);
                     c=Tree::step(c,Tree::cross3(b.axis,b.bend),m.z*b.spread);
+                    if(!(m.topOpacity>0.f&&m.edgeOpacity>0.f))continue;
                     constexpr float prior=(1.136f-.5f)/.673f;
-                    float ratio=std::sqrt(geo::crownPopulation::topOpacity[b.form]/prior);
+                    float ratio=std::sqrt(m.topOpacity/prior);
                     float w=b.spread*m.r*(b.pine?.884f:1.f)*ratio;
-                    float h=b.height*m.h*(b.pine?.947f:1.f)*geo::crownPopulation::edgeOpacity[b.form]/(ratio*prior);
+                    float h=b.height*m.h*(b.pine?.947f:1.f)*m.edgeOpacity/(ratio*prior);
                     list.push_back({base,c,b.axis,w*w,h*h});
                 }
             }

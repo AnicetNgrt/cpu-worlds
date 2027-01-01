@@ -264,16 +264,13 @@ inline const auto& colors=table[0].color;
 inline const Palette colonists[families]={
     Palette(ecotype),Palette(ecotype+1),Palette(ecotype+2),Palette(ecotype+3),
     Palette(ecotype+4),Palette(ecotype+5),Palette(ecotype+6)};
-// Mean squared radial extent of CrownForms::moments over its 48 scaffold
-// seeds per form. lab/cover/groves.cpp checks this against the real buds.
-inline constexpr float formArea[8]={1.427759759f,1.974820f,1.648803f,1.740116f,1.630956518f,2.061315f,1.900826322f,1.048442f};
-inline constexpr float formSide[8]={0.370674461f,0.514845f,0.323005f,0.503194f,0.655052263f,0.475659f,0.215270488f,0.464004f};
-// E[r * y] and the integrated projected opacity divided by the area
-// of the enclosing moment ellipsoid at a 19 cm footprint. All eight
-// curves come from the same branch field. See lab/cover/profile.cpp.
-inline constexpr float formCenter[8]={0.836399595f,0.920873f,1.017278f,0.845498f,0.681989963f,0.926530f,1.154716114f,0.684942f};
-inline constexpr float topOpacity[8]={0.862865561f,0.776600f,0.751500f,0.774900f,0.963676982f,0.779000f,0.730559748f,0.926000f};
-inline constexpr float edgeOpacity[8]={0.442548560f,0.562700f,0.749800f,0.585100f,0.451800321f,0.602900f,0.527811235f,0.697000f};
+// A reduction of the actual canopy, built on first use and shared by
+// the projected ground, regional forest and seed dispersal integrators.
+struct Survey {
+    float formArea[8]{},formSide[8]{},formCenter[8]{};
+    float topOpacity[8]{},edgeOpacity[8]{};
+};
+IN_TREES const Survey& survey();
 struct Profile {
     F aspect=1.f,height=2.f,fill=1.f;
 };
@@ -294,6 +291,7 @@ struct Mixture {
         // including the soft edge, divided by pi.
         constexpr float prior=(1.136f-.5f)/.673f;
         F edge=0.f,center=0.f,top=0.f;
+        const auto& bank=survey();
         for(int k=0;k<8;k++){
             float span=(k&3)==0?1.f/(.178f*.884f):(k&3)==2?1.f/.371f:1.f/.307f;
             F lateral=cohort[k]*stretch;
@@ -301,11 +299,11 @@ struct Mixture {
             if(k==4)lateral=lateral-needles;
             if(k==1)lateral=lateral+forks;
             if(k==5)lateral=lateral-forks;
-            edge=edge+lateral*(formSide[k]*span*jitter*((k&3)==0?.947f:1.f)*edgeOpacity[k]);
-            top=top+cohort[k]*(formArea[k]*topOpacity[k]);
-            center=center+lateral*(formCenter[k]*span*jitter);
+            edge=edge+lateral*(bank.formSide[k]*span*jitter*((k&3)==0?.947f:1.f)*bank.edgeOpacity[k]);
+            top=top+cohort[k]*(bank.formArea[k]*bank.topOpacity[k]);
+            center=center+lateral*(bank.formCenter[k]*span*jitter);
         }
-        return {edge/top,center/area,top/(prior*area)};
+        return {edge/hi(1.e-10f,top),center/hi(1.e-10f,area),top/hi(1.e-10f,prior*area)};
     }
 };
 inline Mixture distribution(const ecology::Field& g,F latitude,F h,F exposure=0.f){
@@ -333,7 +331,8 @@ inline Mixture distribution(const ecology::Field& g,F latitude,F h,F exposure=0.
         fanArea*(1.f-sat(chance.fan)),rareArea*(1.f-chance.pendant),
         needleArea*sat(chance.pine),broadArea*chance.broad,fanArea*sat(chance.fan),rareArea*chance.pendant},0.f,0.f};
     F area=0.f;
-    for(int k=0;k<8;k++)area=area+census.cohort[k]*formArea[k];
+    const auto& bank=survey();
+    for(int k=0;k<8;k++)area=area+census.cohort[k]*bank.formArea[k];
     // pi times shell thickness / cell area times the independent radial
     // and height jitter second moments and the integral of the soft disc.
     constexpr float coefficient=.06643166823f;
@@ -361,10 +360,12 @@ inline void evergreen(Mixture& m,F c){
     }
     m.needles=m.needles+m.forks*(c*(.106f/.211f)*((span[0]*span[0])/(span[1]*span[1])));
     m.forks=m.forks*(1.f-c);
-    for(int k=0;k<8;k++)area=area+m.cohort[k]*formArea[k];
+    const auto& bank=survey();
+    for(int k=0;k<8;k++)area=area+m.cohort[k]*bank.formArea[k];
     m.section=m.section*(area/hi(1.e-6f,m.area));m.area=area;
 }
 inline Stand estimate(const ecology::Field& g,F latitude,F h,F climateDrought,bool regional=false,bool grouped=false,F needle=F(0.f)){
+    const auto& bank=survey();
     auto census=distribution(g,latitude,h);
     if(any(needle>0.f))evergreen(census,needle);
     F drought=(.329f*climateDrought+.671f*ecology::drought(g))*.84f;
@@ -381,18 +382,18 @@ inline Stand estimate(const ecology::Field& g,F latitude,F h,F climateDrought,bo
                 V family(0);
                 for(int j=0;j<families;j++)
                     family=family+colonists[j].color[k].at(drought)*p.weight[j];
-                power=power+family*((census.cohort[k]*formArea[k])/p.total());
+                power=power+family*((census.cohort[k]*bank.formArea[k])/p.total());
             }
         }else{
             for(int j=0;j<families;j++){
                 V family(0);
-                for(int k=0;k<8;k++)family=family+(census.cohort[k]*formArea[k])*table[j].color[k].at(drought);
+                for(int k=0;k<8;k++)family=family+(census.cohort[k]*bank.formArea[k])*table[j].color[k].at(drought);
                 power=power+family*pool.weight[j];
             }
             power=power*(1.f/pool.total());
         }
     }else{
-        for(int k=0;k<8;k++)power=power+(census.cohort[k]*formArea[k])*colors[k].at(drought);
+        for(int k=0;k<8;k++)power=power+(census.cohort[k]*bank.formArea[k])*colors[k].at(drought);
     }
     power=power*(1.f/census.area);
     return {{sqrtF(power.x),sqrtF(power.y),sqrtF(power.z)},census.section};

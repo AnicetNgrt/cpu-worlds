@@ -5,8 +5,8 @@ struct Sprays {
     // Square-root reflectance bounds for the same cuticle at two ages.
     inline static constexpr auto& dark=bladeSense::dark;
     inline static constexpr auto& bright=bladeSense::bright;
-    static constexpr int side=24,plane=side*side,count=side*plane;
-    static constexpr int variants=8;
+    static constexpr int side=bladeBank::side,plane=side*side,count=side*plane;
+    static constexpr int variants=bladeBank::variants;
     static constexpr float stepSize=2.f/(side-1);
     struct Bud {Vec p;float r;};
     struct Skeleton {
@@ -593,9 +593,7 @@ struct Sprays {
         }
     };
     struct Brick {
-        // The procedural backing exists only if a matching immutable
-        // record is absent. Shared bank pages remain read-only.
-        static_assert(count==bladeBank::words&&variants==bladeBank::variants);
+        // Generated once from the same ribbons as the resolved skeleton.
         struct alignas(64) Slab {uint32_t words[count];};
         std::unique_ptr<Slab> memory;
         const uint32_t* values=nullptr;
@@ -1410,11 +1408,7 @@ struct Sprays {
         static std::once_flag done[8*variants];
         int slot=species*variants+(index&(variants-1));
         std::call_once(done[slot],[&](){
-            auto& field=atlas[slot];
-            field.values=bladeBank::lookup(slot);
-            field.directions=bladeBank::lookup(bladeBank::directional+slot);
-            if(field.values&&field.directions)field.skeleton.generate(species,slot%variants);
-            else field.build(species,slot%variants);
+            atlas[slot].build(species,slot%variants);
         });
         return atlas+slot;
     }

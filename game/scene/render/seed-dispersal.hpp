@@ -201,13 +201,14 @@ inline V power(const Frame& f,V dp,F support,const Population& pool,const crownP
 
     Threshold rank(pressure,sqrtF(hi(.234f*.234f,1.f-sq(a)-sq(b))));
     // The two habits in each pair share the same family affinities.
+    const auto& bank=crownPopulation::survey();
     F mass[8],area=0.f,op=0,axis=0,base=0,linear=0,polar=0;
     for(int k=0;k<8;k++){
         constexpr float jitter=.955f/.92343333333f;
         const float span=(k&3)==0?.947f/(.178f*.884f):(k&3)==2?1.f/.371f:1.f/.307f;
         const F correction=k==0?mix.needles:k==4?-mix.needles:k==1?mix.forks:k==5?-mix.forks:F(0);
-        F top=mix.cohort[k]*(formArea[k]*topOpacity[k]);
-        F lateral=(mix.cohort[k]*mix.stretch+correction)*(formSide[k]*span*jitter*edgeOpacity[k]);
+        F top=mix.cohort[k]*(bank.formArea[k]*bank.topOpacity[k]);
+        F lateral=(mix.cohort[k]*mix.stretch+correction)*(bank.formSide[k]*span*jitter*bank.edgeOpacity[k]);
         mass[k]=sqrtF(sq(top)+sq(lateral)*slope2);
         auto& m=bladeSense::types[k];
         op=op+mass[k]*m.sky;axis=axis+mass[k]*m.pole;
@@ -216,6 +217,7 @@ inline V power(const Frame& f,V dp,F support,const Population& pool,const crownP
         polar=polar+mass[k]*(m.square*m.sky);
         area=area+mass[k];
     }
+    area=hi(area,1.e-14f);op=hi(op,1.e-14f);
     branch={op/area,axis/area,base/op,linear/op,polar/op};
     V sum(0),parent(0);
     for(int k=0;k<4;k++){
@@ -229,8 +231,8 @@ inline V power(const Frame& f,V dp,F support,const Population& pool,const crownP
                 // Same marginal as crownPopulation::estimate, before
                 // projected branch opacity and oblique side area.
                 fraction=p.weight[j]*scale;
-                parent=parent+fraction*(colonists[j].color[k].at(dry)*(mix.cohort[k]*formArea[k])+
-                                        colonists[j].color[k+4].at(dry)*(mix.cohort[k+4]*formArea[k+4]));
+                parent=parent+fraction*(colonists[j].color[k].at(dry)*(mix.cohort[k]*bank.formArea[k])+
+                                        colonists[j].color[k+4].at(dry)*(mix.cohort[k+4]*bank.formArea[k+4]));
             }
             sum=sum+fraction*(bladeSense::pigment[j].color[k].at(dry)*mass[k]+bladeSense::pigment[j].color[k+4].at(dry)*mass[k+4]);
             prev=next;
