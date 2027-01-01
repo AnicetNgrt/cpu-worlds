@@ -13,12 +13,82 @@ template<class T> constexpr T sum(T a,T b,T c,T d){
 template<class T> constexpr T mean(T a,T b,T c,T d){
     return sum(a,b,c,d)*.25f;
 }
+// Premultiplied linear radiance and the fraction of background light
+// transmitted along this ray. An empty child has zero power and unit
+// transmission. Do the depth ordering in the child, then reduce. Applying
+// mean transmission to the mean of a different layer loses their covariance.
+template<class Colour,class Scalar> struct Layer {
+    Colour power;
+    Scalar clear;
+    constexpr Colour apply(const Colour& below)const{return power+below*clear;}
+    constexpr Layer over(const Layer& below)const{return {apply(below.power),clear*below.clear};}
+    constexpr Layer operator+(const Layer& rhs)const{return {power+rhs.power,clear+rhs.clear};}
+    constexpr Layer weighted(Scalar area)const{return {power*area,clear*area};}
+    constexpr Layer operator*(Scalar area)const{return weighted(area);}
+};
+
+// Carry the area as well as the numerator across levels. For example, the
+// children of a perspective pixel or a cube face have unequal solid angles.
+// Empty or occluded detail still owns its share of the parent footprint.
+template<class T,class Scalar> struct Integral {
+    T total;
+    Scalar area;
+    constexpr Integral operator+(const Integral& rhs)const{return {total+rhs.total,area+rhs.area};}
+    constexpr T value()const{return total*(Scalar(1)/area);}
+};
+template<class T,class Scalar> constexpr Integral<T,Scalar> integrate(const T& value,Scalar area){
+    return {value*area,area};
+}
+
+// Pixel or material coordinates. The four children partition the parent's
+// exact support. Index order matches reduce(). Pass the same leaf evaluator
+// down the hierarchy so a new material never needs a companion far shader.
+template<class Scalar> struct Square {
+    Scalar x,y,side;
+    constexpr Square child(unsigned i)const{
+        const Scalar s=side*.5f;
+        return {x+s*((i&1)?.5f:-.5f),y+s*((i&2)?.5f:-.5f),s};
+    }
+    template<class Read> constexpr auto sumOf(Read&& read)const{
+        return sum(read(child(0)),read(child(1)),read(child(2)),read(child(3)));
+    }
+    template<class Read> constexpr auto meanOf(Read&& read)const{
+        return sumOf(read)*.25f;
+    }
+};
+
 // Row-major coordinates of all complete 2 by 2 boxes. The caller owns
 // the storage, including any pitch, boundary extension and packing.
 template<class Read,class Write> inline void reduce(int width,int height,Read read,Write write){
     for(int y=0;y<height;y+=2)for(int x=0;x<width;x+=2)
         write(x/2,y/2,mean(read(x,y),read(x+1,y),read(x,y+1),read(x+1,y+1)));
 }
+
+// A complete dyadic hierarchy. There is intentionally no callback for
+// shading a parent. The source supplies only unit cells of the current
+// world. Every generated level consumes the previous one, with no
+// quantisation between reductions. The output excludes the source level.
+// The caller owns the backing array, e.g. one for each immutable snapshot.
+template<unsigned Width> struct Parents {
+    static_assert(Width>=2 && !(Width&(Width-1)));
+    static constexpr int levels=__builtin_ctz(Width);
+    static constexpr size_t count=(size_t(Width)*Width-1)/3;
+    // A level number is the log2 of the support in unit cells.
+    static constexpr size_t offset(int level){
+        const size_t n=Width>>(level-1);
+        return (size_t(Width)*Width-n*n)/3;
+    }
+    template<class T,class Leaf> static void build(T* out,Leaf leaf){
+        reduce(Width,Width,leaf,[&](int x,int y,const T& a){out[y*(Width/2)+x]=a;});
+        for(int level=1;level<levels;level++){
+            const int n=Width>>level;
+            const auto* children=out+offset(level);
+            auto* parents=out+offset(level+1);
+            reduce(n,n,[&](int x,int y){return children[y*n+x];},
+                       [&](int x,int y,const T& a){parents[y*(n/2)+x]=a;});
+        }
+    }
+};
 
 // Exact areas of four byte fields on a 2:1 grid. Channel 0 has twice
 // the resolution along each axis. A word at the first level still fits
