@@ -78,6 +78,16 @@ struct Horizon {
 #include "../scene/render/polar-detail.hpp"
 };
 using Fine=Horizon::Fine;
+static std::vector<Fine::Knot> unpack(const Fine::Strip& strip){
+    std::vector<Fine::Knot> out;
+    auto& p=strip.points;
+    for(size_t i=p.size();i>0;){
+        out.push_back(Fine::End::read(&p[i-1]));
+        i-=p[i-1].starts()?3u:1u;
+    }
+    std::reverse(out.begin(),out.end());
+    return out;
+}
 static bool same(const Fine::Knot& a,const Fine::Knot& b){
     return a.t0==b.t0&&a.t1==b.t1&&a.y0==b.y0&&a.y1==b.y1;
 }
@@ -106,7 +116,7 @@ struct Rail {
             assert(std::equal(first.begin(),first.end(),h.samples.get()));
         }
         for(int lane=0;lane<16;lane++)for(int part=0;part<h.levels;part++){
-            auto& v=guide.spine[part][lane].knots;
+            const auto v=unpack(guide.spine[part][lane]);
             path[lane].insert(path[lane].end(),v.begin(),v.end());
         }
     }
@@ -144,7 +154,7 @@ static void compare(const Rail& a,const Rail& b){
             auto p=a.guide.rise(a.h,lane,0,y),q=b.guide.rise(b.h,lane,0,y);
             assert(p.spoke==q.spoke&&p.lower==q.lower);
             assert((p.mark==nullptr)==(q.mark==nullptr));
-            if(p.mark)assert(same(*p.mark,*q.mark));
+            if(p.mark)assert(same(Fine::End::read(p.mark),Fine::End::read(q.mark)));
         };
         for(int j=0;j<=41;j++)check(-1.f+float(j)*.05f);
         for(const auto& item:A){check(item.y0);check(item.y1);}

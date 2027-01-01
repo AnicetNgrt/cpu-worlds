@@ -6,8 +6,37 @@ struct Fine {
     const float ascent=fineRidges()?3.f:.75f; // steepest rise a crest between two samples may have
     static constexpr int parts=4096;
     struct Knot{float y0,y1,t0,t1;};
+    // Each continuation inherits its exact start from the preceding
+    // endpoint. At a break, two records carry the original start and
+    // repeat the preceding skyline height. The ordered lookup skips
+    // both records, even on a ray exactly at that height.
+    struct End{
+        float y1,signedRange;
+        float range()const{return std::abs(signedRange);}
+        bool starts()const{return std::signbit(signedRange);}
+        static Knot read(const End* p){
+            if(p->starts())return {p[-2].signedRange,p->y1,p[-1].signedRange,-p->signedRange};
+            return {p[-1].y1,p->y1,p[-1].range(),p->signedRange};
+        }
+    };
     struct Strip{
-        std::vector<Knot> knots;
+        std::vector<End> points;
+        Knot back()const{return End::read(&points.back());}
+        void append(Knot k){
+            bool start=points.empty()||points.back().range()!=k.t0||
+                       std::memcmp(&k.y0,&points.back().y1,sizeof(float))!=0;
+            if(start){
+                const float lower=points.empty()?-2.f:points.back().y1;
+                points.push_back({lower,k.y0});
+                points.push_back({lower,k.t0});
+            }
+            points.push_back({k.y1,start?-k.t1:k.t1});
+        }
+        void pop(){
+            bool start=points.back().starts();
+            points.pop_back();
+            if(start){points.pop_back();points.pop_back();}
+        }
         float low=0,high=0;
         // An angular error bound alone says little near a grazing ray.
         // On a rise of height g spanning radius d, a straight segment
@@ -24,12 +53,13 @@ struct Fine {
         // a small fraction of a detector pixel at every old endpoint.
         // Never bridge a gap between disjoint visible pieces.
         inline void save(Knot mark,float tolerance,bool bounded=true){
-            if(!knots.empty()&&knots.back().t1==mark.t0&&knots.back().y1==mark.y0){
-                auto& prev=knots.back();
+            if(!points.empty()&&points.back().range()==mark.t0&&points.back().y1==mark.y0){
+                const auto prev=back();
                 float d=mark.t1-prev.t0,g=mark.y1-prev.y0;
                 if(d>0&&g>=low*d&&g<=high*d){
-                    prev.t1=mark.t1;
-                    prev.y1=mark.y1;
+                    auto& tail=points.back();
+                    tail.signedRange=tail.starts()?-mark.t1:mark.t1;
+                    tail.y1=mark.y1;
                     low=std::max(low,(g-tolerance)/d);
                     high=std::min(high,(g+tolerance)/d);
                     if(bounded)constrain(g,d,mark.t1,tolerance);
@@ -40,7 +70,7 @@ struct Fine {
             low=(g-tolerance)*d;
             high=(g+tolerance)*d;
             if(bounded)constrain(g,mark.t1-mark.t0,mark.t1,tolerance);
-            knots.push_back(mark);
+            append(mark);
         }
     };
     // Each strip has a single publisher. Separate tiers keep earlier
@@ -250,9 +280,10 @@ struct Fine {
     // visible knot even after the profile clears the detector.
     bool sealed(const Horizon& h,Strip* strips,int group,int row,F radius,float ceiling)const{
         for(int lane=0;lane<lanes;lane++){
-            const auto& marks=strips[lane].knots;
+            const auto& marks=strips[lane].points;
             if(marks.empty()||marks.back().y1<=ceiling)return false;
-            if(marks.back().y0<=ceiling&&marks.back().t1>=radius.v[lane])return false;
+            const Knot last=strips[lane].back();
+            if(last.y0<=ceiling&&last.t1>=radius.v[lane])return false;
         }
         return over(h,group-1,row,lanes-1,ceiling)&&over(h,group+1,row,0,ceiling);
     }
@@ -305,11 +336,11 @@ struct Fine {
             // asks for the next tier through rise(), in the usual way.
             for(int j=0;j<lanes;j++){
                 auto& from=next[j];
-                if(from.knots.empty())continue;
+                if(from.points.empty())continue;
                 auto& to=spine[part+1][group*lanes+j];
-                to.knots.push_back(from.knots.back());
+                to.append(from.back());
                 to.low=from.low;to.high=from.high;
-                from.knots.pop_back();
+                from.pop();
             }
         }
     }
@@ -320,7 +351,7 @@ struct Fine {
     struct Crossing {
         int spoke=-1;
         float lower=0.f;
-        const Knot* mark=nullptr;
+        const End* mark=nullptr;
         bool covers(int index,float y)const{
             return spoke==index&&y>=lower&&(!mark||y<mark->y1);
         }
@@ -329,22 +360,22 @@ struct Fine {
         float lower=-2.f;
         for(int i=0;i<h.levels;++i){
             if(i>part)h.ready(index/lanes,i);
-            const auto& row=spine[i][index].knots;
+            const auto& row=spine[i][index].points;
             if(row.empty())continue;
             if(row.back().y1<=y){
                 lower=std::max(lower,row.back().y1);
                 continue;
             }
-            const auto* start=row.data();
-            auto* p=std::upper_bound(start,start+row.size(),y,[](float a,const Knot& b){return a<b.y1;});
+            const auto* start=row.data()+2;
+            auto* p=std::upper_bound(start,row.data()+row.size(),y,[](float a,const End& b){return a<b.y1;});
             if(p>start)lower=std::max(lower,p[-1].y1);
             return {index,lower,p};
         }
         return {index,lower,nullptr};
     }
-    inline const Knot* rim(int index,int last)const{
+    inline const End* rim(int index,int last)const{
         for(int i=last;i>=0;--i){
-            const auto& strip=spine[i][index].knots;
+            const auto& strip=spine[i][index].points;
             if(!strip.empty())return &strip.back();
         }
         return nullptr;
@@ -387,12 +418,13 @@ struct Fine {
             if(!a)a=b;
             if(!b)b=a;
 #ifdef __AVX512F__
-            first[i]=*a;
-            second[i]=*b;
+            first[i]=End::read(a);
+            second[i]=End::read(b);
             touched|=1u<<i;
 #else
-            p.v[i]=a->t0;q.v[i]=a->t1;u.v[i]=a->y0;v.v[i]=a->y1;
-            p1.v[i]=b->t0;q1.v[i]=b->t1;u1.v[i]=b->y0;v1.v[i]=b->y1;
+            const Knot A=End::read(a),B=End::read(b);
+            p.v[i]=A.t0;q.v[i]=A.t1;u.v[i]=A.y0;v.v[i]=A.y1;
+            p1.v[i]=B.t0;q1.v[i]=B.t1;u1.v[i]=B.y0;v1.v[i]=B.y1;
             live.v[i]=1;
 #endif
         }

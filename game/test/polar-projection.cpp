@@ -64,6 +64,60 @@ struct Horizon {
 #include "../scene/render/polar-detail.hpp"
 };
 using Fine=Horizon::Fine;
+static std::vector<Fine::Knot> unpack(const Fine::Strip& strip){
+    std::vector<Fine::Knot> out;
+    auto& p=strip.points;
+    for(size_t i=p.size();i>0;){
+        out.push_back(Fine::End::read(&p[i-1]));
+        i-=p[i-1].starts()?3u:1u;
+    }
+    std::reverse(out.begin(),out.end());
+    return out;
+}
+static void testEndpoints(){
+    Horizon h;
+    Fine data(16,false);
+    auto& strip=data.spine[0][0];
+    // Zero distance still needs a restart marker. Otherwise the next
+    // pop would strand the two auxiliary entries in an empty strip.
+    strip.append({-.25f,.125f,0.f,0.f});
+    assert(strip.back().y0==-.25f&&strip.back().t1==0.f);
+    strip.pop();
+    assert(strip.points.empty());
+    std::vector<Fine::Knot> input;
+    float t=.1f,y=-.82f;
+    for(int k=0;k<8192;++k){
+        float x=t+(k%53==0?1.f:0.f),v=y-(k%37==0?.01f:0.f);
+        Fine::Knot point{v,y+.00015f,x,x+.03125f};
+        input.push_back(point);strip.append(point);
+        y=point.y1;t=point.t1;
+    }
+    assert(strip.points.size()*sizeof(Fine::End)<input.size()*sizeof(Fine::Knot)*.56);
+    auto copy=unpack(strip);
+    assert(copy.size()==input.size());
+    assert(!std::memcmp(copy.data(),input.data(),copy.size()*sizeof(Fine::Knot)));
+    for(size_t k=0;k<input.size();++k)for(float at:{input[k].y1,std::nextafter(input[k].y1,-1.f)}){
+        auto strike=data.rise(h,0,0,at);
+        size_t expected=k+(at==input[k].y1);
+        assert(strike.lower==(expected?input[expected-1].y1:-2.f));
+        if(expected==input.size()){assert(!strike.mark);continue;}
+        assert(strike.mark);
+        auto line=Fine::End::read(strike.mark);
+        assert(!std::memcmp(&line,&input[expected],sizeof(line)));
+    }
+    for(size_t i=input.size();i>0;--i){
+        auto line=strip.back();
+        assert(!std::memcmp(&line,&input[i-1],sizeof(line)));
+        strip.pop();
+    }
+    assert(strip.points.empty());
+    // Simulate a handoff and a subsequent extension of its first chord.
+    strip.append({.25f,.5f,6.f,10.f});
+    strip.low=0;strip.high=1;
+    strip.save({.5f,.75f,10.f,14.f},.001f);
+    assert(strip.points.size()==3&&strip.back().t0==6.f&&strip.back().t1==14.f);
+    std::printf("Matched %zu ordered contacts, restart boundaries and exact endpoints\n",input.size()*2);
+}
 static void checkArc(int form,double r,double h,float pitch,int n){
     Fine::Strip strip;
     std::vector<Fine::Knot> source;
@@ -88,10 +142,10 @@ static void checkArc(int form,double r,double h,float pitch,int n){
         }else ++gaps;
         y0=y1;t0=t1;
     }
-    assert(gaps>0&&strip.knots.size()<source.size());
+    auto knots=unpack(strip);assert(gaps>0&&knots.size()<source.size());
     const double eps=std::numeric_limits<float>::epsilon();
     size_t i=0;
-    for(auto line:strip.knots){
+    for(auto line:knots){
         assert(i<source.size());
         assert(source[i].y0==line.y0&&source[i].t0==line.t0);
         const double d=double(line.t1)-line.t0,g=double(line.y1)-line.y0;
@@ -117,7 +171,8 @@ static void crossing(){
     h.key.projection=.00252f;
     Fine data(16,false);
     auto side=[&](int i,float x){
-        data.spine[0][i].knots={{-.01f,.01f,x-1.f,x+1.f}};
+        data.spine[0][i].points.clear();
+        data.spine[0][i].append({-.01f,.01f,x-1.f,x+1.f});
     };
     auto guessAt=[&](F w){
         F a=990.f,b=1010.f,x=1000.f,fall=.4f,rank=.5f;
@@ -149,6 +204,7 @@ static void crossing(){
 }
 int main(){
     peri::crossing();
+    peri::testEndpoints();
     for(int form=0;form<3;++form)
         for(double r:{1737400.,6371000.,71492000.})
             for(double h:{2.,137.,4096.})
