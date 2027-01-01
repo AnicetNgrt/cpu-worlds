@@ -171,6 +171,7 @@
 "kit-mlq1/civ/worlds/engine/wood.hpp": "places/ships/kit/civ/worlds/engine/wood.hpp",
 "kit-mlq1/civ/worlds/n2/script.hpp": "cable/src/civ-cable-script.hpp",
 "src-mlq1/civ-piece.hpp": "scene/render/civ-piece.hpp",
+"src-mlq1/civ-extent.hpp": "scene/render/civ-extent.hpp",
 "src-mlq1/civ-scatter.hpp": "scene/render/civ-scatter.hpp",
 "src-mlq1/civ-footprint.hpp": "scene/render/civ-footprint.hpp",
 "src-mlq1/civ-ahead.hpp": "places/ships/tree/render/civ-ahead.hpp",

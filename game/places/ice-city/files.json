@@ -94,6 +94,7 @@
 "kit/civ/worlds/n2/script.hpp": "cable/src/civ-cable-script.hpp",
 "tree/core.h": "scene/core.h",
 "tree/render/civ-piece.hpp": "scene/render/civ-piece.hpp",
+"tree/render/civ-extent.hpp": "scene/render/civ-extent.hpp",
 "tree/render/civ-scatter.hpp": "scene/render/civ-scatter.hpp",
 "tree/render/civ-footprint.hpp": "scene/render/civ-footprint.hpp",
 "tree/render/civ-radiance.hpp": "scene/render/civ-radiance.hpp",

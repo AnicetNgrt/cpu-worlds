@@ -158,6 +158,7 @@
 "light/civ-sky.hpp": "places/ships/sky-1/civ-sky.hpp",
 "light/civ-skybake.hpp": "places/ships/sky-1/civ-skybake.hpp",
 "src/civ-piece.hpp": "scene/render/civ-piece.hpp",
+"src/civ-extent.hpp": "scene/render/civ-extent.hpp",
 "src/civ-scatter.hpp": "scene/render/civ-scatter.hpp",
 "src/civ-footprint.hpp": "scene/render/civ-footprint.hpp",
 "src/civ-ahead.hpp": "places/ships/tree/render/civ-ahead.hpp",

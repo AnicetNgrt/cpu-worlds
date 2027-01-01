@@ -9,6 +9,7 @@
 #include <cstdint>
 #include "civ-piece.hpp"
 #include "civ-scatter.hpp"
+#include "civ-extent.hpp"
 #include "civ-footprint.hpp"
 #include "civ-city.hpp"
 #include "civ-fair.hpp"
@@ -552,6 +553,7 @@ struct View {const Place& at;P eye,sun[2];double radius[2];int open,rays;double 
 #endif
     std::shared_ptr<void> user;      // PERI_CIV_LETGO: this strip counts among the users of `kept` until its view goes
     SolarDisc<P> disc[2];
+    ::civ::extent::Cone limit{};
     int cellOf(P d)const{const double z=d.dot(ahead);if(z<=0)return 0;const int x=int(std::floor(d.dot(right)/z*scale+w*.5)),y=int(std::floor(d.dot(over)/z*scale+h*.5));return (x&3)|(y&3)<<2;}};      // place of a pixel in its 4 x 4 block
 // place: only where it is and how it faces are wanted, not its light.
 static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best,bool place=false){
@@ -788,6 +790,7 @@ std::shared_ptr<const View> prepare(const Camera& c,const float a[3],const float
             if(number("PERI_CIV_CHECK",0))std::fprintf(stderr,"PERI_CIV: %zu lamps from forms near this eye, %zu from the place\n",all->size()-was,was);last=std::move(all);of=made->forms.get();eye=made->eye;}
         made->lit=last;}
     if(made->kept&&number("PERI_CIV_STORE",0)){where.view=made.get();std::call_once(made->kept->baked,[&]{std::lock_guard<std::mutex> hold(gate);posingFor(where.time,hour_);Posing& q=posing();q.sun[0]=suns_[0];q.sun[1]=suns_[1];q.hour=hour_;ahead(where);});}      // as in delivery A: only the stored sky is left to make here, and under the lock
+    ::civ::extent::prepare(made->limit,*made,made->at.clear,int(made->forms->all.size()));
     return made;
 }
 static bool blocked(const View& v,P o,P d,double far){
@@ -945,6 +948,7 @@ static Gathered evened(const View& v,P d,P p,P flat){
     if(!(all>0))return gather(v,p,flat,place);const double u=1/all;sum.seen*=u;sum.around=sum.around*u;sum.aroundLand=sum.aroundLand*u;sum.toward=sum.toward*u;for(int q=0;q<2;++q)sum.back[q]=sum.back[q]*u;return sum;
 }
 unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
+    if(!r_.moved&&v.limit.misses(r_,lanes))return 0;
     // Our great bodies ask for the sun after the loop, all lanes together: one direction, neighbouring points. a, b: which point stands for the hit itself and for what is outside its group, -1: turned away.
     struct Waits {int lane;double groups,lit;int a,b;};const bool wide8=sun8On()&&v.rays==1&&!v.list;Waits waits[2][most];P sunAt[2][2*most];int waitN[2]={0,0},sunN[2]={0,0};
     unsigned all=0;const Forest& f=v.at.kit.lib.f;Rays bare;if(v.test&2){bare=r_;for(int i=0;i<lanes;++i)if(bare.far[i]>.05f)bare.far[i]=1e6f;}const Rays& r=v.test&2?bare:r_;      // test 2: as if the engine's land were not there

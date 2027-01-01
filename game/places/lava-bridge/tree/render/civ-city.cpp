@@ -5,6 +5,7 @@
 //   PERI_CIV_PROBE=f appends where the engine's land was hit (metres from the planet's centre), to compare heights
 #include "civ-piece.hpp"
 #include "civ-scatter.hpp"
+#include "civ-extent.hpp"
 #include "civ-footprint.hpp"
 #include "civ-radiance.hpp"
 #include "civ-city.hpp"
@@ -388,6 +389,7 @@ struct Kept {
 };
 extern "C" __attribute__((weak)) int civSunGives(int,const double*,double,double);
 struct View {const Place& at;P eye,sun[2];double radius[2];int open,rays;double reach;std::FILE* probe;std::shared_ptr<const Crowd> forms;double hour;int more;bool turn;P ahead,right,over;double scale;int w,h;std::shared_ptr<Kept> kept;int test=0,gives=-1;bool gone(int k)const{return gives>=0&&!(gives>>k&1);}std::shared_ptr<const sunlist::Picture<Crowd>> list,shut;
+    ::civ::extent::Cone limit{};
     int cellOf(P d)const{const double z=d.dot(ahead);if(z<=0)return 0;const int x=int(std::floor(d.dot(right)/z*scale+w*.5)),y=int(std::floor(d.dot(over)/z*scale+h*.5));return (x&3)|(y&3)<<2;}};      // place of a pixel in its 4 x 4 block
 static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best){
     bool any=false;
@@ -556,6 +558,7 @@ std::shared_ptr<const View> prepare(const Camera& c,const float a[3],const float
     if(static const int ask_=number("PERI_CIV_SUNGIVES",0);ask_&&civSunGives){const P o_=p.origin,size_=p.box.hi-p.box.lo;const double R=o_.size(),half=.5*std::hypot(size_.x,size_.z)+std::hypot(.5*(p.box.hi.x+p.box.lo.x),.5*(p.box.hi.z+p.box.lo.z))+500,up_[3]={o_.x/R,o_.y/R,o_.z/R};made->gives=civSunGives(c.nearBody,up_,p.zero+std::max(0.,p.box.hi.y)+300+half*half/(2*R),half/R);
         if(static const bool say_=number("PERI_CIV_SUNGIVESSAY",0)!=0;say_)std::fprintf(stderr,"SUNGIVES %.0f: suns %.2f %.2f degrees, gives %d\n",c.preciseTime(),std::asin(made->sun[0].y)*57.2957795,std::asin(made->sun[1].y)*57.2957795,made->gives);}
     if(made->kept&&number("PERI_CIV_STORE",0)){where.view=made.get();std::call_once(made->kept->baked,[&]{std::lock_guard<std::mutex> hold(gate);ahead(where);});}      // only the stored sky is left to make here. Without the lock a picture of another moment could make the shared forms anew at the same time: a crash
+    ::civ::extent::prepare(made->limit,*made,-1,int(made->forms->all.size()));
     return made;
 }
 static bool blocked(const View& v,P o,P d,double far){
@@ -803,6 +806,7 @@ static P lavaOn(const View& v,P at,P flat){
 }
 static double bodyShare(double wide,double far,double pixel){if(pointing()==3)return 0;const double x=std::clamp(2*wide/(far*pixel)-1.5,0.,1.);return x*x*(3-2*x);}      // how much of a lamp is drawn as a body: 0 under 1.5 pixels, 1 over 2.5
 unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
+    if(v.limit.misses(r_,lanes))return 0;
     unsigned all=0;const Forest& f=v.at.kit.lib.f;Rays bare;if(v.test&2){bare=r_;for(int i=0;i<lanes;++i)if(bare.far[i]>.05f)bare.far[i]=1e6f;}const Rays& r=v.test&2?bare:r_;      // test 2: as if the engine's land were not there
     const peri::civ::SkyStore* store=v.kept?v.kept->store.get():nullptr;unsigned later=0;alignas(64) float at[3][most]{},up[3][most]{},away_[most]{};
     for(int i=0;i<lanes;++i){

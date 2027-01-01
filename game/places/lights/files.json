@@ -1,6 +1,7 @@
 {
 "core.h": "scene/core.h",
 "host-src/civ-piece.hpp": "scene/render/civ-piece.hpp",
+"host-src/civ-extent.hpp": "scene/render/civ-extent.hpp",
 "host-src/civ-scatter.hpp": "scene/render/civ-scatter.hpp",
 "host-src/civ-footprint.hpp": "scene/render/civ-footprint.hpp",
 "host-src/civ-ahead.hpp": "places/ships/tree/render/civ-ahead.hpp",

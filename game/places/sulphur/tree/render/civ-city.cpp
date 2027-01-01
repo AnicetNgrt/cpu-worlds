@@ -5,6 +5,7 @@
 //   PERI_CIV_PROBE=f appends where the engine's land was hit (metres from the planet's centre), to compare heights
 #include "civ-piece.hpp"
 #include "civ-scatter.hpp"
+#include "civ-extent.hpp"
 #include "civ-footprint.hpp"
 #include "civ-radiance.hpp"
 #include "civ-city.hpp"
@@ -377,6 +378,7 @@ struct Kept {
     ~Kept(){if(eyed)for(size_t i=0;i<count;++i)delete eyed[i].load(std::memory_order_relaxed);}
 };
 struct View {const Place& at;P eye,sun[2];double radius[2];int open,rays;double reach;std::FILE* probe;std::shared_ptr<const Crowd> forms;double hour;int more;bool turn;P ahead,right,over;double scale;int w,h;std::shared_ptr<Kept> kept;int test=0;std::shared_ptr<const sunlist::Picture<Crowd>> list,shut;
+    ::civ::extent::Cone limit{};
     int cellOf(P d)const{const double z=d.dot(ahead);if(z<=0)return 0;const int x=int(std::floor(d.dot(right)/z*scale+w*.5)),y=int(std::floor(d.dot(over)/z*scale+h*.5));return (x&3)|(y&3)<<2;}};      // place of a pixel in its 4 x 4 block
 static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best){
     bool any=false;
@@ -542,6 +544,7 @@ std::shared_ptr<const View> prepare(const Camera& c,const float a[3],const float
     if(p.shut.way&&p.hollows.empty())made->shut=std::make_shared<sunlist::Picture<Crowd>>(p.kit.lib.f,p.shut.root,made->forms,made->sun,made->radius,made->eye,1/made->scale,made->reach,p.shut.boxes(p.kit.lib.f),p.shut.end(p.kit.lib.f));
     if(number("PERI_CIV_TEST",0))made->test=int((c.preciseTime()-std::floor(c.preciseTime()))*64+.5);      // 64ths of the engine's time choose the test: several in one run
     if(made->kept&&number("PERI_CIV_STORE",0)){where.view=made.get();std::call_once(made->kept->baked,[&]{std::lock_guard<std::mutex> hold(gate);ahead(where);});}      // only the stored sky is left to make here. Without the lock a picture of another moment could make the shared forms anew at the same time: a crash
+    ::civ::extent::prepare(made->limit,*made,-1,int(made->forms->all.size()));
     return made;
 }
 static bool blocked(const View& v,P o,P d,double far){
@@ -809,6 +812,7 @@ static P lavaOn(const View& v,P at,P flat){
     return sum;
 }
 unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
+    if(v.limit.misses(r_,lanes))return 0;
     unsigned all=0;const Forest& f=v.at.kit.lib.f;Rays bare;if(v.test&2){bare=r_;for(int i=0;i<lanes;++i)if(bare.far[i]>.05f)bare.far[i]=1e6f;}const Rays& r=v.test&2?bare:r_;      // test 2: as if the engine's land were not there
     const peri::civ::SkyStore* store=v.kept?v.kept->store.get():nullptr;unsigned later=0;alignas(64) float at[3][most]{},up[3][most]{},away_[most]{};
     for(int i=0;i<lanes;++i){

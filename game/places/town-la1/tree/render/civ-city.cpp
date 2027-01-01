@@ -7,6 +7,7 @@
 //   PERI_CIV_PROBE=f appends where the engine's land was hit (metres from the planet's centre), to compare heights
 #include "civ-piece.hpp"
 #include "civ-scatter.hpp"
+#include "civ-extent.hpp"
 #include "civ-footprint.hpp"
 #include "civ-city.hpp"
 #include "civ-cutgrid.hpp"
@@ -571,6 +572,7 @@ struct View {const Place& at;P eye,sun[2];double radius[2];int open,rays;double 
 #ifdef CIV_GLOW
     std::shared_ptr<const glow::Airy> shine;                            // what shines in the air, sorted by direction from this eye
 #endif
+    ::civ::extent::Cone limit{};
     int cellOf(P d)const{const double z=d.dot(ahead);if(z<=0)return 0;const int x=int(std::floor(d.dot(right)/z*scale+w*.5)),y=int(std::floor(d.dot(over)/z*scale+h*.5));return skySets()==64?(x&7)|(y&7)<<3:(x&3)|(y&3)<<2;}};      // place of a pixel in its 4 x 4 block
 static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best){
     bool any=false;
@@ -793,6 +795,7 @@ std::shared_ptr<const View> prepare(const Camera& c,const float a[3],const float
 #endif
     if(number("PERI_CIV_TEST",0))made->test=int((c.preciseTime()-std::floor(c.preciseTime()))*64+.5);      // 64ths of the engine's time choose the test: several in one run
     if(made->kept&&number("PERI_CIV_STORE",0)){where.view=made.get();std::call_once(made->kept->baked,[&]{std::lock_guard<std::mutex> hold(gate);posingFor(where.time,hour_);Posing& q=posing();q.sun[0]=suns_[0];q.sun[1]=suns_[1];q.hour=hour_;ahead(where);});}      // only the stored sky is left to make here. Without the lock a picture of another moment could make the shared forms anew at the same time: a crash
+    ::civ::extent::prepare(made->limit,*made,made->at.clear,int(made->forms->all.size()));
     return made;
 }
 static double bodyShare(double wide,double far,double pixel){if(pointing()==3)return 0;const double x=std::clamp(2*wide/(far*pixel)-1.5,0.,1.);return x*x*(3-2*x);}      // how much of a lamp is drawn as a body: 0 under 1.5 pixels, 1 over 2.5
@@ -953,6 +956,7 @@ static Gathered evened(const View& v,P d,P p,P flat,bool soft=false){
     if(!(all>0))return gather(v,p,flat,place);const double u=1/all;sum.seen*=u;sum.around=sum.around*u;sum.aroundLand=sum.aroundLand*u;sum.toward=sum.toward*u;for(int q=0;q<2;++q)sum.back[q]=sum.back[q]*u;return sum;
 }
 unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
+    if(!r_.moved&&v.limit.misses(r_,lanes))return 0;
     unsigned all=0;const Forest& f=v.at.kit.lib.f;Rays bare;if(v.test&2){bare=r_;for(int i=0;i<lanes;++i)if(bare.far[i]>.05f)bare.far[i]=1e6f;}const Rays& r=v.test&2?bare:r_;      // test 2: as if the engine's land were not there
     const peri::civ::SkyStore* store=v.kept?v.kept->store.get():nullptr;unsigned later=0;alignas(64) float at[3][most]{},up[3][most]{},away_[most]{};
     for(int i=0;i<lanes;++i){
