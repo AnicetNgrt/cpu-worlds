@@ -5,16 +5,24 @@
 namespace landFloor {
 constexpr int side=16384,lanes=int(sizeof(F)/sizeof(float));
 template<class B>inline V sel3(B b,V p,V q){return V(sel(b,p.x,q.x),sel(b,p.y,q.y),sel(b,p.z,q.z));}
-inline V at(V n,V fixed){       // for the points themselves: the land's colour at the fixed brightness
+inline V at(V n,V fixed,F& air){       // for the points themselves: the land's colour at the fixed brightness
     const auto c=terrestrial::sample(n);const V leaf=c.foliage*c.foliage;V q=foliage::positive(mix(terrestrial::floorPower(c),leaf,sat(c.crowns)));
+    // Only the snow sitting on a living canopy can change this
+    // tint during the year. No new sample is needed anywhere else.
+    air=sel((c.white>0.f)&(c.crowns>0.f)&(c.elevation>0.f),air,F(-2.f));
     q=sel3(c.elevation>0.f,q,V(.076f,.096f,.106f));
     const auto weight=[](V v){return v.x*.2126f+v.y*.7152f+v.z*.0722f;};const F y=weight(q);const auto good=y>1.e-5f;const V to=q*(weight(fixed)/hi(1.e-5f,y)),out(sel(good,to.x,fixed.x),sel(good,to.y,fixed.y),sel(good,to.z,fixed.z));
     return out;
 }
-struct Kept {int64_t name=-1;float c[3];};
+struct Kept {
+    int64_t name=-1;
+    float c[3],air=-2.f;      // in the original alignment padding
+    bool has(int64_t id,float now)const{return name==id&&(air==now||air== -2.f);}
+};
 IN_FRAME V colour(V n,V fixed)
 #ifdef PART_FRAME
 {
+    const float now=landplants::yearly(landplants::date.load(std::memory_order_relaxed));
     static thread_local std::vector<Kept> kept(1<<14);int64_t name[4][lanes];float part[4][lanes],c[4][lanes][3];int ask[4*lanes],asks=0;
 #ifdef __AVX512F__
     // Retain the scalar face convention (first axis wins ties) and
@@ -70,7 +78,7 @@ IN_FRAME V colour(V n,V fixed)
         for(;k<4;++k){
             const int64_t name=root+cornerOffsets[k];
             const Kept& point=kept[size_t(uint64_t(name)*0x9e3779b97f4a7c15ull>>50)];
-            if(point.name!=name)break;
+            if(!point.has(name,now))break;
             out=out+V(point.c[0],point.c[1],point.c[2])*weights[k];
         }
         if(k==4)return out;
@@ -83,7 +91,7 @@ IN_FRAME V colour(V n,V fixed)
             name[k][i]=w;
             part[k][i]=weights[k].v[i];
             const Kept& q=kept[size_t(uint64_t(w)*0x9e3779b97f4a7c15ull>>50)];
-            if(q.name==w){for(int j=0;j<3;++j)c[k][i][j]=q.c[j];}
+            if(q.has(w,now)){for(int j=0;j<3;++j)c[k][i][j]=q.c[j];}
             else ask[asks++]=k*lanes+i;
         }
     }
@@ -94,16 +102,16 @@ IN_FRAME V colour(V n,V fixed)
         const double u=(d[(a+1)%3]/big+1)*.5*side,v=(d[(a+2)%3]/big+1)*.5*side;const int x=std::min(side-1,std::max(0,int(u))),y=std::min(side-1,std::max(0,int(v)));const float s=float(u-x),t=float(v-y);const int64_t face=a*2+(d[a]<0);
         for(int k=0;k<4;++k){
             const int64_t w=(face<<40)|(int64_t(y+(k>>1))<<20)|int64_t(x+(k&1));name[k][i]=w;part[k][i]=(k&1?s:1-s)*(k>>1?t:1-t);
-            const Kept& q=kept[size_t(uint64_t(w)*0x9e3779b97f4a7c15ull>>50)];if(q.name==w){for(int j=0;j<3;++j)c[k][i][j]=q.c[j];}else ask[asks++]=k*lanes+i;}}
+            const Kept& q=kept[size_t(uint64_t(w)*0x9e3779b97f4a7c15ull>>50)];if(q.has(w,now)){for(int j=0;j<3;++j)c[k][i][j]=q.c[j];}else ask[asks++]=k*lanes+i;}}
 #endif
     for(int from=0;from<asks;){      // every point once, a vector at a time
         int64_t todo[lanes];int many=0,to=from;
         for(;to<asks;++to){const int64_t w=name[ask[to]/lanes][ask[to]%lanes];int k=0;while(k<many&&todo[k]!=w)++k;if(k==many){if(many==lanes)break;todo[many++]=w;}}
         V p(0.f,1.f,0.f);for(int k=0;k<lanes;++k){const int64_t w=todo[k<many?k:0];const int a=int(w>>41),s=int(w>>40&1);double d[3];d[a]=s?-1:1;d[(a+1)%3]=double(w&0xfffff)*2/side-1;d[(a+2)%3]=double(w>>20&0xfffff)*2/side-1;
             const double l=1/std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);p.x.v[k]=float(d[0]*l);p.y.v[k]=float(d[1]*l);p.z.v[k]=float(d[2]*l);}
-        const V r=at(p,fixed);const bool keep=ecology::ready();
+        F air=now;const V r=at(p,fixed,air);const bool keep=ecology::ready();
         for(int q=from;q<to;++q){const int k=ask[q]/lanes,i=ask[q]%lanes;int m=0;while(todo[m]!=name[k][i])++m;c[k][i][0]=r.x.v[m];c[k][i][1]=r.y.v[m];c[k][i][2]=r.z.v[m];}
-        if(keep)for(int m=0;m<many;++m){Kept& q=kept[size_t(uint64_t(todo[m])*0x9e3779b97f4a7c15ull>>50)];q.name=todo[m];q.c[0]=r.x.v[m];q.c[1]=r.y.v[m];q.c[2]=r.z.v[m];}
+        if(keep)for(int m=0;m<many;++m){Kept& q=kept[size_t(uint64_t(todo[m])*0x9e3779b97f4a7c15ull>>50)];q.name=todo[m];q.air=air.v[m];q.c[0]=r.x.v[m];q.c[1]=r.y.v[m];q.c[2]=r.z.v[m];}
         from=to;}
     V out=fixed;for(int i=0;i<lanes;++i){if(name[0][i]<0)continue;float s[3]={0,0,0};for(int k=0;k<4;++k)for(int j=0;j<3;++j)s[j]+=part[k][i]*c[k][i][j];out.x.v[i]=s[0];out.y.v[i]=s[1];out.z.v[i]=s[2];}
     return out;
