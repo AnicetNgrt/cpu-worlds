@@ -97,6 +97,7 @@
 "tree/render/civ-piece.hpp": "scene/render/civ-piece.hpp",
 "tree/render/civ-scatter.hpp": "scene/render/civ-scatter.hpp",
 "tree/render/civ-footprint.hpp": "scene/render/civ-footprint.hpp",
+"tree/render/civ-radiance.hpp": "scene/render/civ-radiance.hpp",
 "tree/render/civ-ahead.hpp": "places/ice-city/tree/render/civ-ahead.hpp",
 "tree/render/civ-airtable.hpp": "places/ice-city/tree/render/civ-airtable.hpp",
 "tree/render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",

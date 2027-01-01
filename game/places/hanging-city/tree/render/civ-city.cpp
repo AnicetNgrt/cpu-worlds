@@ -9,6 +9,7 @@
 #include "civ-piece.hpp"
 #include "civ-scatter.hpp"
 #include "civ-footprint.hpp"
+#include "civ-radiance.hpp"
 #include "civ-city.hpp"
 #include "civ-rays.hpp"
 #include "house_at.hpp"
@@ -486,20 +487,10 @@ struct Dots {                                                    // PERI_CIV_POI
     struct Dot {int bulb;float x,y,far,peak,flux,reach;P way;};std::vector<Dot> dot;std::vector<int> first,list;int nx=0,ny=0;std::unique_ptr<std::atomic<float>[]> seen;      // seen: visible area in m2, under 0: not asked yet
 };
 static int skySets(){static const int n=number("PERI_CIV_SKYSETS",64)==64?64:16;return n;}      // different sets of sky directions among neighbouring pixels
-// PERI_CIV_SKYSETS=64: the sky light of a picture, one record per pixel and one half smoothed row, in pages made where they are needed. Every field of Gathered is in here (sky64.py reads them from it).
-struct Wide {
-    static constexpr int N=23,cw=32,ch=16;
+struct Wide : civ::radiance::Field<23> {
+    using Field::Field;
     static void keep(const Gathered& g,float* v){const float f[N]={float(g.up[0]),float(g.up[1]),float(g.down[0]),float(g.down[1]),float(g.seen),float(g.around.x),float(g.around.y),float(g.around.z),float(g.aroundLand.x),float(g.aroundLand.y),float(g.aroundLand.z),float(g.back[0].x),float(g.back[0].y),float(g.back[0].z),float(g.back[1].x),float(g.back[1].y),float(g.back[1].z),float(g.toward.x),float(g.toward.y),float(g.toward.z),float(g.burn.x),float(g.burn.y),float(g.burn.z)};std::copy(f,f+N,v);}
     static void read(const double* q,double u,Gathered& g){g.up[0]=q[0]*u;g.up[1]=q[1]*u;g.down[0]=q[2]*u;g.down[1]=q[3]*u;g.seen=q[4]*u;g.around.x=q[5]*u;g.around.y=q[6]*u;g.around.z=q[7]*u;g.aroundLand.x=q[8]*u;g.aroundLand.y=q[9]*u;g.aroundLand.z=q[10]*u;g.back[0].x=q[11]*u;g.back[0].y=q[12]*u;g.back[0].z=q[13]*u;g.back[1].x=q[14]*u;g.back[1].y=q[15]*u;g.back[1].z=q[16]*u;g.toward.x=q[17]*u;g.toward.y=q[18]*u;g.toward.z=q[19]*u;g.burn.x=q[20]*u;g.burn.y=q[21]*u;g.burn.z=q[22]*u;}
-    struct Small {float p[3]{},flat[3]{},v[N]{};bool any=false;};      // p from the eye
-    struct Row {float v[N],all;};
-    template<class T> struct Page {T value[cw*ch];std::atomic<unsigned char> state[cw*ch];Page(){for(auto& x:state)x.store(0,std::memory_order_relaxed);}};
-    int w,h,across;size_t count;std::unique_ptr<std::atomic<Page<Small>*>[]> smalls;std::unique_ptr<std::atomic<Page<Row>*>[]> rows;
-    Wide(int w_,int h_):w(w_),h(h_),across((w_+cw-1)/cw),count(size_t(across)*((h_+ch-1)/ch)),smalls(new std::atomic<Page<Small>*>[count]),rows(new std::atomic<Page<Row>*>[count]){for(size_t i=0;i<count;++i){smalls[i].store(nullptr,std::memory_order_relaxed);rows[i].store(nullptr,std::memory_order_relaxed);}}
-    ~Wide(){for(size_t i=0;i<count;++i){delete smalls[i].load(std::memory_order_relaxed);delete rows[i].load(std::memory_order_relaxed);}}
-    Wide(const Wide&)=delete;Wide& operator=(const Wide&)=delete;
-    template<class T> Page<T>& page(std::unique_ptr<std::atomic<Page<T>*>[]>& all,int x,int y){auto& slot=all[size_t(y/ch)*across+x/cw];Page<T>* p=slot.load(std::memory_order_acquire);if(!p){std::unique_ptr<Page<T>> fresh(new Page<T>);if(slot.compare_exchange_strong(p,fresh.get(),std::memory_order_acq_rel,std::memory_order_acquire))p=fresh.release();}return *p;}
-    static int at(int x,int y){return (y%ch)*cw+x%cw;}
 };
 struct Kept {
     std::once_flag widened;std::unique_ptr<Wide> wide_;Wide& wide(){std::call_once(widened,[&]{wide_=std::make_unique<Wide>(w,h);});return *wide_;}
@@ -904,35 +895,21 @@ static void bake(const View& v){
 }
 // The pixel's own light, evened out over the 5 x 5 pixels around it, outer ones half: every one of the 16 sets then counts the same.
 // One pixel's own light, seen through its middle, so that it does not matter who asks first; the maker never waits for anybody.
-static const Wide::Small& smallAt(const View& v,int i,int j){
-    Wide& wide=v.kept->wide();auto& page=wide.page(wide.smalls,i,j);auto& entry=page.value[Wide::at(i,j)];auto& state=page.state[Wide::at(i,j)];
-    unsigned char none=state.load(std::memory_order_acquire);if(none==2)return entry;
-    if(none==0&&state.compare_exchange_strong(none,1,std::memory_order_acq_rel,std::memory_order_acquire)){
-        Gathered g;
+static const Wide::Small& smallAt(const View& v,Wide& k,int i,int j){
+    return civ::radiance::sample(k,i,j,[&](Wide::Small& entry){
         const P way=(v.ahead+v.right*((i+.5-v.w*.5)/v.scale)+v.over*((j+.5-v.h*.5)/v.scale)).unit();Found h;h.t=longest();FormHit form;bool found=v.at.kit.lib.f.trace(v.at.root,v.eye,way,.02,h);P n=h.n;double t=h.t;
-            if(!v.forms->empty()&&meet(v,v.eye,way,.02,found?h.t:longest(),1/v.scale,form)){found=true;n=form.flat;t=form.t;}
-            if(found){if(n.dot(way)>0)n=n*-1.;g=gather(v,v.eye+way*t,n,64|(i&7)|(j&7)<<3);}
-        if(g.any){const P o=g.p-v.eye;entry.p[0]=float(o.x);entry.p[1]=float(o.y);entry.p[2]=float(o.z);entry.flat[0]=float(g.flat.x);entry.flat[1]=float(g.flat.y);entry.flat[2]=float(g.flat.z);Wide::keep(g,entry.v);entry.any=true;}
-        state.store(2,std::memory_order_release);
-    }else while(state.load(std::memory_order_acquire)!=2)std::this_thread::yield();
-    return entry;
+        if(!v.forms->empty()&&meet(v,v.eye,way,.02,found?h.t:longest(),1/v.scale,form)){found=true;n=form.flat;t=form.t;}
+        if(!found)return;
+        if(n.dot(way)>0)n=n*-1.;
+        entry.hit(v.eye,v.eye+way*t,n);
+    });
 }
-static bool sameFace(const Wide::Small& g,P p,P flat,double foot){if(!g.any||P{g.flat[0],g.flat[1],g.flat[2]}.dot(flat)<.92)return false;const P off=P{g.p[0],g.p[1],g.p[2]}-p;return std::abs(off.dot(flat))<=.2*off.size()+.05*foot+1e-3;}
-// The tent over 15 x 15 pixels, first along the row, then down the column.
 static Gathered evenedWide(const View& v,int x,int y,P p,P flat){
-    constexpr int wide=8;Wide& k=v.kept->wide();
-    const auto row=[&](int i,int j)->const Wide::Row*{
-        const Wide::Small& own=smallAt(v,i,j);if(!own.any)return nullptr;const P ownP{own.p[0],own.p[1],own.p[2]},ownFlat{own.flat[0],own.flat[1],own.flat[2]};auto& page=k.page(k.rows,i,j);auto& entry=page.value[Wide::at(i,j)];auto& state=page.state[Wide::at(i,j)];
-        unsigned char none=state.load(std::memory_order_acquire);if(none==2)return &entry;
-        if(none==0&&state.compare_exchange_strong(none,1,std::memory_order_acq_rel,std::memory_order_acquire)){
-            double q[Wide::N]{},all=0;const double foot=ownP.size()/v.scale;
-            for(int a=1-wide;a<wide;++a){if(i+a<0||i+a>=k.w)continue;const Wide::Small& g=smallAt(v,i+a,j);if(!sameFace(g,ownP,ownFlat,foot))continue;const double w=double(wide-std::abs(a))/wide;all+=w;for(int c=0;c<Wide::N;++c)q[c]+=g.v[c]*w;}
-            for(int c=0;c<Wide::N;++c)entry.v[c]=float(q[c]);entry.all=float(all);state.store(2,std::memory_order_release);
-        }else while(state.load(std::memory_order_acquire)!=2)std::this_thread::yield();      // its maker waits only for makers of single pixels, and those wait for nobody
-        return &entry;
-    };
-    double q[Wide::N]{},all=0;const double foot=(p-v.eye).size()/v.scale;
-    for(int b=1-wide;b<wide;++b){if(y+b<0||y+b>=k.h||!sameFace(smallAt(v,x,y+b),p-v.eye,flat,foot))continue;const Wide::Row* r=row(x,y+b);if(!r)continue;const double w=double(wide-std::abs(b))/wide;all+=r->all*w;for(int c=0;c<Wide::N;++c)q[c]+=r->v[c]*w;}
+    Wide& k=v.kept->wide();
+    double q[Wide::N]{};
+    double all=civ::radiance::filter<8>(k,x,y,p-v.eye,flat,v.scale,q,
+        [&](int i,int j)->const Wide::Small&{return smallAt(v,k,i,j);},
+        [&](P a,P n,int cell,float* out){Wide::keep(gather(v,a,n,cell),out);});
     if(!(all>0))return gather(v,p,flat,64|(x&7)|(y&7)<<3);Gathered g;g.p=p;g.flat=flat;g.any=true;Wide::read(q,1/all,g);return g;
 }
 static Gathered evened(const View& v,P d,P p,P flat){
