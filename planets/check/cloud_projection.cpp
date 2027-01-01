@@ -293,10 +293,50 @@ static bool proveLightPackets(const nearsky::Sky& s){
     return bad==0;
 }
 
+// Sweep the two signed codes independently, including clear air, rain
+// and the old failure where an infinitesimal wet neighbour erased all
+// of one level's dry margin. Check the actual vector path at both ends.
+static bool proveScale(){
+    using namespace nearsky;
+    alignas(64) float lanes[16],got[16];
+    const float near=std::nextafter(1.f,2.f)-1.f;
+    const float fractions[]={0.f,near,.00390625f,.0625f,.2f,.5f,.8f,.9375f,.99609375f,1.f-near,1.f};
+    int bad=0,trials=0;
+    double worst=0,limit=0;
+    for(int a=-128;a<=127;a++)for(int j=-128;j<=127;j+=16){
+        for(int i=0;i<16;++i)lanes[i]=float(j+i);
+        const F b(_mm512_load_ps(lanes));
+        for(float t:fractions){
+            _mm512_store_ps(got,mixColumn(F(float(a)),b,F(t)).v);
+            for(int i=0;i<16;++i){
+                const int v=j+i;
+                const auto power=[](int code){return double(std::max(code,0)*std::max(code,0));};
+                const double dry=(1.-t)*std::min(a,0)+double(t)*std::min(v,0);
+                const double want=std::sqrt((1.-t)*power(a)+double(t)*power(v))+dry;
+                const double err=std::abs(got[i]-want);
+                worst=std::max(worst,err);
+                bool ok=std::isfinite(got[i])&&err<.00015;
+                if(t==0||t==1)ok&=got[i]==(t?float(v):float(a));
+                if(t==near||t==1.f-near){
+                    const double diff=std::abs(got[i]-(t<.5f?a:v));
+                    limit=std::max(limit,diff);
+                    // The largest possible change of the square root is
+                    // bounded by 128 sqrt(epsilon), plus the dry term.
+                    ok&=diff<=128.*(std::sqrt(double(near))+near)+.0001;
+                }
+                bad+=!ok;++trials;
+            }
+        }
+    }
+    std::printf("Scale checks %d, largest error %.9g, endpoint change %.9g density codes, bad %d\n",trials,worst,limit,bad);
+    return bad==0;
+}
+
 int main(){
     if(!nearsky::there()){std::fprintf(stderr,"Set PERI_NEAR_SKY to a packed cloud atlas.\n");return 2;}
     const auto& volume=nearsky::sky();
-    bool ok=proveRank(volume);
+    bool ok=proveScale();
+    ok=proveRank(volume)&&ok;
     ok=proveSun(volume)&&ok;
     ok=provePackets(volume)&&ok;
     ok=proveLightPackets(volume)&&ok;

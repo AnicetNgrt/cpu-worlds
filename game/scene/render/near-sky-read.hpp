@@ -659,6 +659,16 @@ static inline F projected(const Sky& s,I kind,F x,F y,F z,F rank,F fit,Mask who)
     if(!more)return a;
     return sel(more,mix(a,atLevel(_mm512_min_epi32(addi(level,ivec(1)),top),more),part),a);
 }
+// The volume stores a positive square root of extinction inside a
+// cloud and a negative saturation deficit outside it. Both approach
+// zero at the same surface. Keep their two moments separate until
+// after scaling. A trace of cloud in one level must not erase the dry
+// margin in the other one before applying the weather correction.
+static inline F mixColumn(F a,F b,F fraction){
+    const F depth=mix(sq(hi(a,0.f)),sq(hi(b,0.f)),fraction);
+    const F margin=mix(lo(a,0.f),lo(b,0.f),fraction);
+    return sqrtF(hi(depth,0.f))+margin;
+}
 static inline F cells(const Sky& s,I kind,I level,F x,F y,F z,Mask m,F& wet,I& brick,bool fine,F& variance){
     const I kl=addi(_mm512_slli_epi32(kind,3),level),n=_mm512_srlv_epi32(pick(s.n,kind),level),deep=_mm512_srlv_epi32(addi(pick(s.m,kind),_mm512_sub_epi32(_mm512_sllv_epi32(ivec(1),level),ivec(1))),level);
     const F less=F(_mm512_castsi512_ps(_mm512_slli_epi32(_mm512_sub_epi32(ivec(127),level),23)));
@@ -834,11 +844,8 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
                 if(const Mask two=in&(next>0.f)&_mm512_cmpge_epi32_mask(brick,ivec(-1))&_mm512_cmplt_epi32_mask(level,deepest)){
                     I b2;F w2,s2;const F t2=cells(s,h.kind,addi(level,ivec(1)),x,y,z,two,w2,b2,false,s2);
                     full|=two&_mm512_cmpge_epi32_mask(b2,ivec(0));
-                    const auto average=[&](F a,F b){
-                        const F depth=mix(sq(hi(a,0.f)),sq(hi(b,0.f)),next);
-                        return sel(two,sel(depth>0.f,sqrtF(depth),mix(a,b,next)),a);
-                    };
-                    t=average(t,t2);wet=average(wet,w2);
+                    t=sel(two,mixColumn(t,t2,next),t);
+                    wet=sel(two,mixColumn(wet,w2,next),wet);
                 }
                 const Mask clear=in&~full;
                 const F scale=F(_mm512_castsi512_ps(_mm512_slli_epi32(addi(level,ivec(127)),23)));
