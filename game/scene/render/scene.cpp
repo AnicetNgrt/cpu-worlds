@@ -390,13 +390,9 @@ inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,
                 receipt->area=mask(receipt->area,(trans*alpha)>.999999f);
             }
         }
-        {   // civ sea: the older settlements' far light
-            const V far=metropolis::unresolved(id,contact.up,pixel*surface*1.e6f,c,d,surface*1.e6f);
-            static const auto sea=[]{struct{float x,y,z,r2;}q{0,0,0,-1};const char* a="1";const char* b="1";if(a&&b&&std::atoi(a)==1&&std::atoi(b)==1){const double o[3]={5617736.046661,6085880.717216,-5617736.046661},l=std::sqrt(o[0]*o[0]+o[1]*o[1]+o[2]*o[2]),r=225000/l;q.x=float(o[0]/l);q.y=float(o[1]/l);q.z=float(o[2]/l);q.r2=float(r*r);}return q;}();
-            F keep(0);if(sea.r2>0&&id==0){const V away=contact.up-V(sea.x,sea.y,sea.z);keep=sel(dot(away,away)<sea.r2,F(1),keep);}
-            for(const auto& z:civold_ground::zones())if(z.body==id){const V away=contact.up-V(float(z.u[0]),float(z.u[1]),float(z.u[2]));const float r=float((z.r+32400.)/(world[id].radius*1.e6));keep=sel(dot(away,away)<r*r,F(1),keep);}
-            c=sel(keep>0.f,c,far);
-        }
+        // A replaced town contributes neither buildings nor light, at any
+        // distance. Test ownership at the source, before reducing the footprint.
+        c=metropolis::unresolved(id,contact.up,pixel*surface*1.e6f,c,d,surface*1.e6f);
         if(aperture){
             if(id!=0||foliage::Layers::skyline())aperture->cut(c,surface,trans,alpha);
             else{

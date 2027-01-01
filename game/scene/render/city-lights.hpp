@@ -265,7 +265,8 @@ inline std::array<double,3> cityLights(int id,double x,double y,double z,double 
         double* coverage=nullptr,double cosine=1.){
     if(id<0||id>2||!Watch::active())return {};
     const Pt up=cityZenith(id),n{x,y,z};
-    if(id!=1&&Municipal::enabled()&&!retiredCapital(id)){
+    if(id!=1&&Municipal::enabled()&&!retiredCapital(id)&&
+       !civold_ground::cleared(id,Municipal::pole(id),32400.)){
         const Pt d=(n-Municipal::pole(id))*(id?spindle::moon:spindle::sea);
         const double cap=32256.+footprint*2.;
         if(d.dp(d)<cap*cap){
@@ -302,7 +303,7 @@ inline std::array<double,3> cityLights(int id,double x,double y,double z,double 
         }
     }
     // The municipal return above is independent of the three older ports.
-    if(retirement::portsClosed())return {};
+    if(retirement::portsClosed()||civold_ground::cleared(id,up,8200.))return {};
     const double r=world[id].radius*1.e6;
     const Pt delta=(n-up)*r;
     const double cap=8192.+footprint*2;

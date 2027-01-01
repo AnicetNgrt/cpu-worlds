@@ -1,5 +1,6 @@
 #pragma once
 #include "city-census.hpp"
+#include "civ-old.hpp"
 #include "habitat-watch.hpp"
 
 namespace peri::metropolis::conurbation {
@@ -405,6 +406,9 @@ struct Directory {
             Pt delta=(n-t.up)*(radius+t.ground);
             double range=t.power.extent+4.8*footprint;
             if(!(delta.dp(delta)<=range*range&&n.dp(t.up)>0.))continue;
+            // Match skyline ownership before accumulating any parcel. Another
+            // settlement in this same pixel may still be visible.
+            if(civold_ground::cleared(body,t.up,t.power.extent))continue;
             Point q{delta.dp(t.east),delta.dp(t.south)};
             // Project the pixel into this district's tangent plane.
             // Retain directional stretch and the Jacobian 1/cos(theta)
