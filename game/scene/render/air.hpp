@@ -1,4 +1,5 @@
 #pragma once
+#include "aperture-cone.hpp"
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -156,7 +157,7 @@ static inline V nightLight(const pelagic::Medium& air,V n,V d,F height,F rise){
 }
 // The same from the simulated skies of near-sky.hpp, with the light where the ray's cloud lies: both stars through the
 // air above it, and the sky.
-void Weather::nearRows(const pelagic::Medium& air,V d,F width,const F* at,F* rows,int to)const{
+void Weather::nearRows(const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const{
     // Clip each shared ray at its own exit. The requested range can
     // grow as further rows are published, so the exit must be found
     // independently of the current stopping distance.
@@ -171,7 +172,9 @@ void Weather::nearRows(const pelagic::Medium& air,V d,F width,const F* at,F* row
         indoors.clip(d,begin,far);
         begin=mask(begin,begin>entry);
     }
-    F seen[(airbank::cloudRows+1)*nearsky::fields];nearsky::look(air.p,F(air.eyeHeight),d,air.light,width,air.seconds,at,seen,to,begin);
+    const footprint::Cone cone(lens,d,width);
+    F seen[(airbank::cloudRows+1)*nearsky::fields];
+    nearsky::sensor(air.p,F(air.eyeHeight),d,air.light,width,air.seconds,at,seen,to,begin,&cone.right,&cone.up);
     // A row depends only on the material up to that row. A longer request may arrive
     // after the first one or before it, including when two cameras share this process.
     const auto incident=air.incident(d);auto* path=radiometry::AtmosphereTransit::get(air.seconds);
@@ -198,9 +201,9 @@ void Weather::nearRows(const pelagic::Medium& air,V d,F width,const F* at,F* row
     }
 }
 // Clouds and rain along the rays of one block, front to back.
-void Weather::cloudRows(const pelagic::Medium& air,V d,F width,const F* at,F* rows,int to)const{
+void Weather::cloudRows(const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const{
     using Medium=pelagic::Medium;
-    if(nearsky::there()){nearRows(air,d,width,at,rows,to);return;}
+    if(nearsky::there()){nearRows(air,lens,d,width,at,rows,to);return;}
     const pelagic::Radial shell(air.R,air.eyeHeight,-dot(air.p,d));
     const auto lamp=air.incident(d);const auto flow=air.motion(norm(air.p));
     const V foot=p+d*shell.pivot;const F impact=dot(foot,foot);
@@ -447,11 +450,11 @@ pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,co
         }else for(int i=0;i<=b;i++){at[i]=stand(reach,levels,shell,impact,first+i);if(i)at[i]=hi(at[i],at[i-1]);}
         // For simulated clouds use the common beam width at every depth.
         const F width=nearsky::there()?r.pixel:r.pixel*spacing;
-        if(!a){cloudRows(air,r.d,width,at,rows,b);return;}
+        if(!a){cloudRows(air,bank.clouds,r.d,width,at,rows,b);return;}
         // Rows through a have been published and may already be in use by other tiles.
         // Integrate from the origin in private storage and append only the new rows.
         F more[5*(airbank::cloudRows+1)];
-        cloudRows(air,r.d,width,at,more,b);
+        cloudRows(air,bank.clouds,r.d,width,at,more,b);
         for(int i=5*(a+1);i<5*(b+1);i++)rows[i]=more[i];
     };
     if(!any(alone<1.f))rest=0;
@@ -493,7 +496,7 @@ pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,co
     if(any(who)){
         // It counts two parts of three beside the light of the four shared rays round it, so that an edge has the share that it covers.
         F mine[10];const F at[2]={F(0),sel(who,s,F(0))};
-        cloudRows(air,d,(2.f*c.tanHalf/c.h)*dot(d,V(c.forward)),at,mine,1);
+        cloudRows(air,c,d,(2.f*c.tanHalf/c.h)*dot(d,V(c.forward)),at,mine,1);
         const F part=sel(alone>0.f,own,own*.667f);for(int f=0;f<5;f++)q[f]=sel(who,mix(q[f],mine[5+f],part),q[f]);
     }
     return {V(q[0],q[1],q[2]),q[3],q[4]};

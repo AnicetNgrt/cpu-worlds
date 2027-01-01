@@ -7,6 +7,24 @@
 // extinction, or mass. Classify a surface before integrating, and divide
 // by covered area only after retrieval. No level has a second source.
 namespace peri::footprint {
+// The interpolation parameter of a dyadic (or gapped) pair is fixed by
+// the second moment of the requested footprint. Widths are relative to
+// one source cell. Interpolating log(width) instead overweights the large
+// kernel. Clamp only at the two ends of the interval, never by distance.
+template<unsigned Small=1,unsigned Large=2,class T>
+constexpr T phase(T squareWidth){
+    static_assert(Small>0&&Small<Large);
+    return (squareWidth-float(Small*Small))*(1.f/float(Large*Large-Small*Small));
+}
+
+// A box of n equally spaced samples adds (n²-1)/12 to the variance of a
+// single sample. Bilinear reconstruction between adjacent boxes contributes
+// n²/6 more, on average over the sample phase. Relative to the reconstructed
+// leaf, matching a squared support W² therefore requires 3(n²-1)=W²-1.
+template<class T> constexpr T bilinearSupport(T squareWidth){
+    return 1.f+(squareWidth-1.f)*(1.f/3.f);
+}
+
 template<class T> constexpr T sum(T a,T b,T c,T d){
     return (a+b)+(c+d);
 }

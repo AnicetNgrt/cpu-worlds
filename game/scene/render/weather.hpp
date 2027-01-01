@@ -674,8 +674,8 @@ struct Weather {
     // Filling and reading the shared rays: air.hpp.
     void gasRows(const airbank::Rays& ray,F* rows,int from,int to)const;
     template<class At> void gasAlong(V d,F t,F r2,const At& at,F* rows,int from,int to,int parts)const;
-    void cloudRows(const pelagic::Medium& air,V d,F width,const F* at,F* rows,int to)const;
-    void nearRows(const pelagic::Medium& air,V d,F width,const F* at,F* rows,int to)const;
+    void cloudRows(const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const;
+    void nearRows(const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const;
     pelagic::Flux cloudAt(airbank::Bank& bank,const pelagic::Medium& air,const Camera& c,const airbank::Spot& spot,V d,F s,F alone,F begin=F(0))const;
     void fromBank(airbank::Bank& bank,const Camera& c,V d,F depth,F t,F in,F out,F start,F finish,F cut,V& color,const daylight::LandSample* land,F r2)const;
     // Clear air of the shared rays over a pixel, with its clouds between. own: how much of the air the pixel gathers itself.

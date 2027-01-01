@@ -84,7 +84,7 @@ public:
         V result=fine(u,v);
         for(int k=1;k<=Tree::levels&&any(ratio>1.f);k++){
             const V q=coarse(k,u,v);
-            result=sel(~(ratio<4.f),q,mix(result,q,sat((ratio-1.f)*(1.f/3))));
+            result=sel(~(ratio<4.f),q,mix(result,q,sat(phase(ratio))));
             ratio=ratio*.25f;
         }
         return result*(1.f/(255.f*255.f));

@@ -395,6 +395,88 @@ struct Interior {
         return partial;
     }
 };
+// Spectrum of a ray's native vertical coverage at saturation.  The
+// derivatives span both air boundaries of a column, including gaps
+// between sparse bricks. Read only the simulation's base voxels.
+struct Spectrum {
+    double mass=0.,gradient=0.,curvature=0.;
+    float offset=0;
+    void measure(const Kind& q,const uint8_t* file){
+        if(!q.n||!q.m)return;
+        const int n=q.n,w=n/8;
+        const auto* bricks=reinterpret_cast<const int32_t*>(file+q.bricks[0]);
+        const auto* voxels=reinterpret_cast<const int8_t*>(file+q.cells[0]);
+        const double base=-q.floor/q.step;
+        const double gain=q.most*q.step/(127.*127.);
+        // Use the loss of transmission across one cell. Opaque
+        // columns contribute their saturated optical response.
+        std::vector<float> lookup(65536);
+        for(int i=0;i<65536;i++){
+            const double t=std::max(0,int(int8_t(i&255))),rain=int8_t(i>>8)*.1;
+            const double a=t+std::min(16.,4.*t);
+            const double wet=q.cover>=1.f?std::min(1.,t*.05):1.;
+            lookup[i]=float(-std::expm1(-gain*(a*a*wet+rain*rain)));
+        }
+        double total=0,moment=0,E=0,C=0,D=0;
+        for(int z=0;z<q.m;z++){
+            uint64_t layer=0;
+            for(int y=0;y<n;y++)for(int x=0;x<n;x+=8){
+                const int id=bricks[(z/8*w+y/8)*w+x/8];if(id<0)continue;
+                const auto* row=voxels+1458*id+2*((z%8)*9+y%8)*9;
+                const int other=(z+1==q.m)?-1:(z%8==7?bricks[((z+1)/8*w+y/8)*w+x/8]:id);
+                const auto* above=other>=0?voxels+1458*other+2*(((z+1)%8)*9+y%8)*9:nullptr;
+                const int next=(z+2>=q.m)?-1:(z%8>=6?bricks[((z+2)/8*w+y/8)*w+x/8]:id);
+                const auto* beyond=next>=0?voxels+1458*next+2*(((z+2)%8)*9+y%8)*9:nullptr;
+                for(int j=0;j<8;j++){
+                    int t=std::max(0,int(row[2*j]));t+=std::min(4*t,16);
+                    layer+=t*t;
+                    auto density=[&](const int8_t* p){
+                        uint16_t code=0;
+                        if(p)std::memcpy(&code,p+2*j,2);
+                        return double(lookup[code]);
+                    };
+                    const double a=density(row),b=density(above);
+                    E+=a*a; C+=a*b; D+=a*density(beyond);
+                }
+            }
+            if(z+.5>=base){total+=layer;moment+=layer*(z+.5-base);}
+        }
+        offset=total?float(moment/total):0.f;
+        mass=E/(n*n); gradient=2.*(E-C)/(n*n);
+        // Sum the squared second difference with clear air outside
+        // both ends. D is the autocorrelation at a lag of two cells.
+        curvature=std::max(0.,6.*E-8.*C+2.*D)/(n*n);
+    }
+};
+
+// Integrated squared opacity and its first two vertical differences.
+// The energy has one factor of length. Each squared derivative removes
+// two such factors. Apply the physical stretch before reducing the
+// profiles in map order, independent of the loader thread count.
+struct Bandwidth {
+    double mass=0.,gradient=0.,curvature=0.;
+    float top=0.f;
+    void include(const Spectrum& s,float thickness,float height,int coverage){
+        top=std::max(top,height);
+        if(coverage&&thickness>0.f){
+            mass+=coverage*s.mass*thickness;
+            gradient+=coverage*s.gradient/thickness;
+            curvature+=coverage*s.curvature/(double(thickness)*thickness*thickness);
+        }
+    }
+    void add(const Bandwidth& b){
+        mass+=b.mass;gradient+=b.gradient;curvature+=b.curvature;
+        top=std::max(top,b.top);
+    }
+    // RMS angular frequency divided by pi gives half-periods per
+    // megametre. For a tangent ray use the spectrum of the edge itself.
+    float edgeRate()const{
+        return gradient>0.?float(1.e6*std::sqrt(curvature/gradient)/M_PI):0.f;
+    }
+    float rate()const{
+        return mass>0.?float(1.e6*std::sqrt(std::max(gradient,0.)/mass)/M_PI):0.f;
+    }
+};
 struct Sky {
     Interior inner_;
     alignas(64) int firstBrick[16]={};
@@ -458,7 +540,7 @@ struct Sky {
     Projection columns_;
     const uint8_t* data=nullptr;Head head{};size_t bytes=0;
     alignas(64) int bricks[128]={},cells[128]={},n[16]={},m[16]={},N[16]={},M[16]={},columns[16]={},deepest[16]={};
-    alignas(64) float gain[16]={},fade[16]={},low[16]={},reach[16]={},inside[16]={},wide[16]={},step[16]={},soft[16]={},most[16]={},first[16]={};float roof=0;std::vector<uint32_t> room,veil,weather,clearance;
+    alignas(64) float gain[16]={},fade[16]={},low[16]={},reach[16]={},inside[16]={},wide[16]={},step[16]={},soft[16]={},most[16]={},first[16]={};float roof=0;std::vector<uint32_t> room,veil,weather,clearance,stencil;
     alignas(64) float rank[16*256+1]={};
     // A uniform marker with no column displacement denotes an unbroken
     // deck. Its rank table is a continuous humidity response measured
@@ -497,28 +579,8 @@ struct Sky {
     // First vertical moment of resolved extinction above the cloud base.
     // Tile heights are converted through each location's actual vertical stretch.
     alignas(64) float massCentre[16]={};
-    static float massOffset(const Kind& q,const uint8_t* file){
-        if(!q.n)return 0.f;
-        const int n=q.n,w=n/8;
-        const auto* bricks=reinterpret_cast<const int32_t*>(file+q.bricks[0]);
-        const auto* voxels=reinterpret_cast<const int8_t*>(file+q.cells[0]);
-        const double base=-q.floor/q.step;
-        double total=0,moment=0;
-        for(int z=0;z<q.m;z++)if(z+.5>=base){
-            uint64_t layer=0;
-            for(int y=0;y<n;y++)for(int x=0;x<n;x+=8){
-                const int id=bricks[(z/8*w+y/8)*w+x/8];if(id<0)continue;
-                const auto* row=voxels+1458*id+2*((z%8)*9+y%8)*9;
-                for(int j=0;j<8;j++){
-                    int t=std::max(0,int(row[2*j]));t+=std::min(4*t,16);
-                    layer+=t*t;
-                }
-            }
-            total+=layer;moment+=layer*(z+.5-base);
-        }
-        return total?float(moment/total):0.f;
-    }
-
+    float radialFrequency=0.f,edgeFrequency=0.f;
+    float envelope=0.f;
     // A vertical beam traverses a fixed column of the finest voxels. Multiply
     // within that column before averaging equal areas: averaging slabs first
     // would let a beam change columns between them. Quantise only for reading.
@@ -610,6 +672,7 @@ struct Sky {
         reserveSpans(head);
         columns_.reserve(head);inner_.reserve(head);
         sunlight_.reserve(head);
+        Spectrum spectrum[16];
         unsigned highKinds=0;
         const auto* map=reinterpret_cast<const Place*>(static_cast<const uint8_t*>(all)+head.map);
         for(size_t i=0;i<6*size_t(head.weather)*head.weather;i++)highKinds|=1u<<(map[i].kind>>4);
@@ -625,7 +688,8 @@ struct Sky {
             invert(k,q,fine);
             columns_.build(k,q,fine);
             sunlight_.build(k,q,static_cast<const uint8_t*>(all));
-            massCentre[k]=massOffset(q,static_cast<const uint8_t*>(all));
+            spectrum[k].measure(q,static_cast<const uint8_t*>(all));
+            massCentre[k]=spectrum[k].offset;
             light[k]=int(q.light);if(!columns_.enabled[k])filter(q,static_cast<uint8_t*>(all));
             // How far nine tenths of the clouds of a kind reach from their middles, in cells of the weather; and how much of the sky all of them cover.
             int far=0;{const int8_t* way=reinterpret_cast<const int8_t*>(all)+q.columns;int many[128]={},sum=0;for(int c=0;c<q.N*q.N;c++)many[std::min(127,std::max(std::abs(int(way[4*c])),std::abs(int(way[4*c+1]))))]++;while(far<127&&(sum+=many[far])<q.N*q.N*9/10)far++;}
@@ -647,6 +711,8 @@ struct Sky {
         // volume. Its original local base and stretch need not enclose
         // this profile. Bound what the renderer actually samples, then
         // expand spatially for weather interpolation and air traversal.
+        std::vector<Bandwidth> spectrumRows(6*w);
+        std::vector<uint32_t> bands(own.size());
         // Give every face row one owner, including on backends that
         // lower a single work-sharing loop.
         const int rows=6*w;
@@ -655,6 +721,7 @@ struct Sky {
             const int f=row/w,y=row%w;
             for(int x=0;x<w;x++){
                 const Place& q=place(f,x,y);float from=1e6,to=0;
+                uint32_t lower=0u,upper=65535u;
                 for(int deck=0;deck<2;deck++){
                     const int k=deck?q.kind>>4:q.kind&15;
                     if(k==15||!head.kind[k].n)continue;
@@ -666,16 +733,31 @@ struct Sky {
                         ?(deck?base-(inside[k]-first[k])*step:base*std::max(first[k],0.f)/inside[k])
                         :base;
                     from=std::min(from,bottom);
-                    to=std::max(to,base+(float(head.kind[k].m)-inside[k])*step);
+                    const float end=base+(float(head.kind[k].m)-inside[k])*step;
+                    to=std::max(to,end);
+                    spectrumRows[f*w+y].include(spectrum[k],step,end,deck?q.highCover:q.cover);
+                    if(deck)upper=uint32_t(std::clamp(std::min(base,bottom)*.25f-2.f,0.f,65535.f));
+                    else lower=uint32_t(std::clamp(end*.25f+2.f,0.f,65535.f));
                 }
-                own[(size_t(f)*size_t(w)+size_t(y))*size_t(w)+size_t(x)]=uint32_t(std::clamp(from*.25f-30,0.f,65535.f))|uint32_t(std::min(to>0?to*.25f+60:0.f,65535.f))<<16;
+                const size_t cell=(size_t(f)*size_t(w)+size_t(y))*size_t(w)+size_t(x);
+                bands[cell]=lower|(upper<<16);
+                own[cell]=uint32_t(std::clamp(from*.25f-30,0.f,65535.f))|uint32_t(std::min(to>0?to*.25f+60:0.f,65535.f))<<16;
             }
         }
+        Bandwidth integrated;
+        for(const auto& row:spectrumRows)integrated.add(row);
+        radialFrequency=integrated.rate();
+        edgeFrequency=integrated.edgeRate();
+        envelope=integrated.top*1.e-6f;
+        roof=std::max(roof,envelope);
         // Over each cell and those beyond the edges: how thick the high deck is, and how much of the light on it such a deck sends back,
         // with what comes up through it from the low clouds, the ground and the sea; then what it lets through downward, and how much of the light
         // of an open sky the low clouds under it have, holes counted. Ice of all shapes turns three quarters of its light on ahead.
         veil.resize(size_t(count()));weather.resize(size_t(count()));
+        stencil.resize(size_t(count()));
+        #pragma omp parallel for schedule(static)
         for(int id=0;id<count();id++){
+            stencil[id]=support(id);
             const int row=line(),f=id/(row*row),y=id/row%row,x=id%row;const auto up=cube::direction(f,(2*x-1)/double(w)-1,(2*y-1)/double(w)-1);const auto o=cube::locate(up);
             // Put this corner on the live weather grid once. The result is a pair of angular coordinates, not weather saved from an old frame.
             const cube::D p=to_game(up);
@@ -684,38 +766,72 @@ struct Sky {
             const Place& q=place(o.face,int((o.a+1)*.5*w),int((o.b+1)*.5*w));const float depth=.5f*std::exp2((float(q.highThick)-128)*(1/32.f)),turned=.1875f*depth,own=turned/(1+turned),under=.08f+.5f*float(q.cover)*(1/255.f);
             const float all=own+under*std::max(0.f,(1-own)*(1-own)/(1-own*under)-std::exp(-2*depth));veil[size_t(id)]=uint32_t(q.highThick)|uint32_t(std::lround(255*std::min(all,1.f)))<<8|uint32_t(std::lround(255*(1-own)/(1-own*under)*(1-std::exp(-2*turned))))<<16|uint32_t(std::lround(255*(1-float(q.highCover)*(1/255.f)*(1-(1-own)/(1-own*under)))))<<24;
         }
-        // Support of the lower and upper material can be disjoint even
-        // inside a weather block. Include the complete neighbourhood of
-        // every profile that may affect any corner, before averaging the
-        // bases and the stretch. Leave cube edges on the full path.
-        clearance.assign(6*size_t(W)*size_t(W),65535u);
-        int radius=2;
-        for(const auto& k:head.kind)radius=std::max(radius,k.span+1);
+        // A shared profile can span many weather cells. Bound that
+        // actual profile in every owner first. Only the interpolation
+        // halo is needed when combining adjacent owners. Retain all
+        // heights at cube edges since the chart across the edge differs.
+        room.resize(6*size_t(W)*size_t(W));
+        clearance.resize(room.size());
         #pragma omp parallel for schedule(static)
         for(int i=0;i<6*W*W;i++){
-            const int f=i/(W*W),y=(i/W%W)*4,x=i%W*4;
-            if(x<radius||y<radius||x+radius+4>w||y+radius+4>w)continue;
-            float top=0,bottom=260000.f;
-            for(int j=y-radius;j<y+4+radius;j++)for(int l=x-radius;l<x+4+radius;l++){
-                const auto& q=place(f,l,j);const int low=q.kind&15,high=q.kind>>4;
-                if(low!=15){
-                    const Kind& a=head.kind[low];
-                    const float height=std::max(40.f,q.base*40.f),stretch=std::max(.1f,q.stretch*(1.f/64));
-                    top=std::max(top,height+(float(a.m)-inside[low])*a.step*stretch);
-                }
-                if(high!=15){
-                    const Kind& a=head.kind[high];
-                    bottom=std::min(bottom,q.highBase*80.f-std::max(0.f,inside[high]-first[high])*a.step);
-                }
+            const int f=i/(W*W),Y=i/W%W,X=i%W;
+            if(!X||!Y||X==W-1||Y==W-1){
+                room[i]=65535u<<16;
+                clearance[i]=65535u;
+                continue;
             }
-            const uint32_t low=uint32_t(std::min(65535.f,top*.25f+2.f)),high=uint32_t(std::max(0.f,bottom*.25f-2.f));
+            uint32_t from=65535,to=0,low=0,high=65535;
+            for(int y=Y*4-2;y<Y*4+6;y++)for(int x=X*4-2;x<X*4+6;x++){
+                const size_t cell=(size_t(f)*size_t(w)+size_t(y))*size_t(w)+size_t(x);
+                const uint32_t q=own[cell],b=bands[cell];
+                from=std::min(from,q&65535u);to=std::max(to,q>>16);
+                low=std::max(low,b&65535u);high=std::min(high,b>>16);
+            }
+            room[i]=from|(to<<16);
             clearance[i]=low|(high<<16);
         }
-        room.assign(6*size_t(W)*size_t(W),0);
-        for(int f=0;f<6;f++)for(int Y=0;Y<W;Y++)for(int X=0;X<W;X++){uint32_t from=65535,to=0;
-            if(!X||!Y||X==W-1||Y==W-1)from=0,to=65535;           // the next face lies beyond
-            else for(int y=Y*4-2;y<Y*4+6;y++)for(int x=X*4-2;x<X*4+6;x++){const uint32_t q=own[(size_t(f)*size_t(w)+size_t(y))*size_t(w)+size_t(x)];from=std::min(from,q&0xffff);to=std::max(to,q>>16);}
-            room[(size_t(f)*size_t(W)+size_t(Y))*size_t(W)+size_t(X)]=from|to<<16;}
+    }
+    // Resolve only the topology of a four-corner weather stencil.
+    // The rank, physical position and wind still belong to this ray.
+    // Keep face crossings on the ordinary path.
+    uint32_t support(int id)const{
+        const int row=line(),f=id/(row*row),y=id/row%row-1,x=id%row-1,w=head.weather;
+        if(x<0||y<0||x+1>=w||y+1>=w)return 255u;
+        uint32_t result=0;
+        for(int deck=0;deck<2;deck++){
+            int kind[4],span[4];
+            for(int k=0;k<4;k++){
+                const auto& q=place(f,x+(k&1),y+(k>>1));
+                kind[k]=deck?q.kind>>4:q.kind&15;
+                span[k]=std::max(head.kind[kind[k]].span,1);
+            }
+            auto same=[&](int a,int b){
+                if(kind[a]!=kind[b])return false;
+                const int size=span[a];
+                return (x+(a&1))/size==(x+(b&1))/size&&(y+(a>>1))/size==(y+(b>>1))/size;
+            };
+            const int m=kind[0];
+            // Every corner denotes the same physical volume. The set
+            // of moisture inputs is unchanged: classify() addresses
+            // the four weather knots relative to the chosen owner.
+            if(m!=15&&head.kind[m].n&&(deck||stratum[m])&&
+               same(0,1)&&same(0,2)&&same(0,3)){
+                result|=(1u<<(deck*4))|(1u<<(24+deck));
+                continue;
+            }
+            for(int k=0;k<4;k++){
+                if(kind[k]==15||!head.kind[kind[k]].n)continue;
+                const uint32_t active=1u<<(deck*4+k);
+                result|=active;
+                // Match TileSupport::fold, including an L-shaped
+                // stencil whose separate vertical edge must survive.
+                const bool horizontal=same(k,k^1);
+                const bool vertical=same(k,k^2)&&horizontal==same(k,k^3);
+                if(horizontal)result|=active<<8;
+                if(vertical)result|=active<<16;
+            }
+        }
+        return result;
     }
     int line()const{return head.weather+2;}
     int count()const{return 6*line()*line();}
@@ -1052,7 +1168,7 @@ static inline F projected(const Sky& s,I kind,F x,F y,F z,F rank,F fit,Mask who)
         return mix(mix(q[0],q[1],u),mix(q[2],q[3],u),v);
     };
     const F a=atLevel(level,who);
-    const F part=F(_mm512_getmant_ps(ratio.v,_MM_MANT_NORM_1_2,_MM_MANT_SIGN_zero))-1.f;
+    const F part=footprint::phase(sq(F(_mm512_getmant_ps(ratio.v,_MM_MANT_NORM_1_2,_MM_MANT_SIGN_zero))));
     const Mask more=who&_mm512_cmplt_epi32_mask(level,top)&(part>0.f);
     if(!more)return a;
     return sel(more,mix(a,atLevel(_mm512_min_epi32(addi(level,ivec(1)),top),more),part),a);
@@ -1099,8 +1215,8 @@ static inline F footprint(const Sky& s,I kind,F x,F y,F z,F rank,F fit,Mask who)
     if(narrow)small=interior(s,kind,x,y,z,rank,narrow,false);
     if(middle)medium=interior(s,kind,x,y,z,rank,middle,true);
     if(broad)large=projected(s,kind,x,y,z,rank,hi(16.f,fit),broad);
-    const F between=mix(small,medium,sat(.25f*fit-1.f));
-    return sel(intermediate,sel(narrow,between,mix(medium,large,sat(.125f*fit-1.f))),large);
+    const F between=mix(small,medium,sat(footprint::phase<4,8>(sq(fit))));
+    return sel(intermediate,sel(narrow,between,mix(medium,large,sat(footprint::phase<8,16>(sq(fit))))),large);
 }
 // The volume stores a positive square root of extinction inside a
 // cloud and a negative saturation deficit outside it. Both approach
@@ -1253,11 +1369,16 @@ static inline ChartSlope chartSlope(const Sky& s,I face,V pos,V way){
     return {slope(p.x,d.x),slope(p.y,d.y)};
 }
 static inline F projectedSize(F size,F up,F wide,F step,Mask live){
-    const F r=size*(1.4f)/wide;
-    if(!(live&(r>1.f)))return F(1.f);
+    const F r=size/wide;
+    if(!(live&(r>lo(F(1),step/wide))))return F(1.f);
     const F a=lo(1.f,absF(up));
-    const F ratio=sq(a)/hi(1.e-9f,sq(a)+sq(step/wide)*hi(0.f,1.f-sq(a)));
-    return hi(F(1),r*sqrtF(.5f+.5f*ratio));
+    // Project the physical cell onto the plane normal to the ray.
+    // The projected axes are wide and hypot(wide*cos,step*sin).
+    // Compare the detector and cell by projected area even when
+    // the vertical and horizontal sampling pitches are very different.
+    const F ratio=1.f/hi(F(1.e-9f),sq(a)+sq(step/wide)*hi(0.f,1.f-sq(a)));
+    const F target=sq(r)*sqrtF(ratio);
+    return sqrtF(footprint::bilinearSupport(hi(1.f,target)));
 }
 template<bool wideRay=false>
 static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,Mask who,Here& out,F aperture=0,F before=0,F after=0,V residual=V(0),F stop=F(1.e3f),Blend* incident=nullptr){
@@ -1289,14 +1410,28 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
         potential[0]=who&~(high-lowTop>.006f*steep);
         potential[1]=who&~(highBottom-high>hi(.006f*steep,F(.001f)));
     }
+    const I desc=_mm512_mask_i32gather_epi32(ivec(0),who,r.cell,s.stencil.data(),4);
+    const I removedX=band(_mm512_srli_epi32(desc,8),_mm512_mask_blend_epi32(u>.5f,ivec(170),ivec(85)));
+    const I removedY=band(_mm512_srli_epi32(desc,16),_mm512_mask_blend_epi32(v>.5f,ivec(204),ivec(51)));
+    I visible=_mm512_andnot_si512(_mm512_or_si512(removedX,removedY),desc);
+    // Keep the relative order of the two decks when both can
+    // contribute and they do not have the same owning corner.
+    // Equal extinction can otherwise attach rain to a dry surface.
+    const Mask both=_mm512_test_epi32_mask(desc,ivec(1<<24))&_mm512_test_epi32_mask(desc,ivec(1<<25));
+    const Mask overlap=potential[0]&potential[1]&~both;
+    visible=_mm512_mask_mov_epi32(visible,overlap,ivec(255));
     for(int k=0;k<4;k++){
         const F dx=u-float(k&1),dy=v-float(k>>1),off=hi(absF(dx),absF(dy))-.5f;const Mask near_=who&(off<widest);
         // A ray already outside the cloud layers must keep its own safe step even
         // while another lane is still inside. The bank may extend that lane later.
-        out.free=sel(who&~near_,lo(out.free,(off-widest)*.0125f),out.free);if(!near_)continue;
+        out.free=sel(who&~near_,lo(out.free,(off-widest)*.0125f),out.free);if(k&&!near_)continue;
         for(int deck=0;deck<2;deck++){
-            const Mask test=near_&potential[deck];if(!test)continue;
-            const auto& h=r.at(deck,k,test);const F fade=pick(s.fade,h.kind);const Mask on=test&h.there&(off<fade)&~h.duplicate(k,u,v);if(!on)continue;
+            const Mask folded=k?0:_mm512_test_epi32_mask(visible,ivec(1<<(24+deck)));
+            const Mask test=(near_|folded)&potential[deck]&_mm512_test_epi32_mask(visible,ivec(1<<(4*deck+k)));
+            if(!test)continue;
+            const auto& h=r.at(deck,k,test);const F fade=pick(s.fade,h.kind);
+            const Mask on=test&h.there&(folded|((off<fade)&~h.duplicate(k,u,v)));
+            if(!on)continue;
             if(deck)lid=sel(on,lo(lid,h.q[13]),lid);
             const F over=high-h.q[13],inside=pick(s.inside,h.kind);
             // Below the base the rain has the way to the ground that it had in the tile.
@@ -1320,13 +1455,12 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
             // During the handoff evaluate both footprints in the same ray.
             // Their optical depths are blended before applying Beer's law.
             Mask wide_=0,full=0;
-            F fraction=0,broad=0,centre=z,measure=1,covered=1;
+            F fraction=0,broad=0,centre=z,covered=1,below=mask(F(1),over<0.f);
             constexpr float start=1.f;
             if(intersects&(ratio>start)){
-                // A vertical projected column represents an oblique ray only
-                // where the cone covers the lateral displacement over a slab.
-                // Keep narrow and grazing rays on the original fine volume.
-                const F amt=smooth(start,4.f,ratio);
+                // Both footprints are measured on the same material.
+                // The angular support changes their weights continuously.
+                const F amt=sat(footprint::phase<1,4>(sq(ratio)));
                 wide_=intersects&(amt>0.f)&_mm512_cmpneq_epi32_mask(pick(s.columns_.enabled,h.kind),ivec(0));
                 if(wide_){
                     // A filtered sample at one depth says nothing about the
@@ -1365,10 +1499,15 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
                             sat(1.f-absent/hi(1.e-10f,extent)),mask(F(1),in));
                         covered=sel(integrated,inSlab,1.f);
                         centre=sel(integrated,(a+b)*.5f,z);
-                        // Ice keeps its actual path length. For low cloud
-                        // use the occupied length in material coordinates,
-                        // even across changes of scale below the base.
-                        measure=deck?covered:absF(a-b)*pick(s.step,h.kind)/hi(1.e-10f,halfSpan);
+                        // Cloud and falling water can have different vertical
+                        // scales. A knot that crosses the base owns their two
+                        // disjoint intervals, with the same clipping as above.
+                        if(!deck){
+                            const F firstFace=hi(bottom,over+lo(from,to));
+                            const F lastFace=lo(F(0),over+hi(from,to));
+                            below=sel(integrated&(extent>1.e-10f),
+                                lo(covered,hi(F(0),lastFace-firstFace)/hi(1.e-10f,extent)),below*covered);
+                        }
                     }
                     broad=footprint(s,h.kind,x,y,centre,c,ratio,wide_);
                     fraction=mask(amt,wide_);
@@ -1606,15 +1745,20 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
                 }
             }
             if(wide_){
-                // Low cloud columns approach a mixture of opaque cloud
-                // and holes. The projected fraction then measures area,
-                // independent of the vertical stretching of a column.
-                // Thin ice still follows its real optical path length.
-                const F normal=hi(F(1.f/120.f),absF(up)*pick(s.step,h.kind)*sel(over<0.f,inside/h.q[13],h.q[14]));
-                const F angular=smooth(.05f,.5f,absF(up));
-                // A grazing ray cannot receive an entire slab of
-                // extinction after just touching its upper face.
-                const F length=mix(covered,sel(integrated,measure,deck?F(1):normal),angular);
+                // The integrated coefficients are per metre of material,
+                // not per metre of altitude. The horizontal displacement
+                // is unchanged in the chart. Only the vertical component
+                // changes with the profile. Preserve their Euclidean length
+                // at every angle, including a horizontal, vertical or clipped
+                // path and the two different stretches across the base.
+                F length=covered;
+                if(!deck){
+                    const F tangent=hi(F(0),1.f-sq(up));
+                    const F unit=up*pick(s.step,h.kind);
+                    const F cloud=sqrtF(tangent+sq(unit*h.q[14]));
+                    const F rain=sqrtF(tangent+sq(unit*h.rain));
+                    length=(covered-below)*cloud+below*rain;
+                }
                 const F filtered=hi(F(0),broad)*(deck?much*much*length:length);
                 const F weight=sel(pick(s.soft,h.kind)<widest,1.f,support);
                 const F old=mask(sq(hi(F(0),state))*weight,full);
@@ -1629,7 +1773,14 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
                 wet=sel(wide_,wet*sqrtF(hi(F(0),1.f-fraction)),wet);
                 full|=wide_&(state>0.f);
             }
-            if(wide_)hitZ=sel(wide_,mix(hitZ,centre,fraction),hitZ);
+            if(wide_){
+                // The fine integral can illuminate a point displaced on
+                // all three axes. Its entire displacement must disappear
+                // as the projected footprint acquires its final share.
+                hitX=sel(wide_,mix(hitX,x,fraction),hitX);
+                hitY=sel(wide_,mix(hitY,y,fraction),hitY);
+                hitZ=sel(wide_,mix(hitZ,centre,fraction),hitZ);
+            }
             const Mask flat=full&~(pick(s.soft,h.kind)<widest);
 
             F weighed=state;
@@ -1762,7 +1913,7 @@ static inline Glow glow(const Sky& s,V pos,V sun,I kind,I turn,F x,F y,F z,Mask 
     // are parameterized by the same world-space cone as extinction.
     const F fit=projectedSize(size,upRay,pick(s.wide,kind),pick(s.step,kind),m);
     if(!(m&(fit>4.f)))return native(m);
-    const F amt=mask(smooth(4.f,float(Projection::width),fit),_mm512_cmpneq_epi32_mask(pick(s.columns_.enabled,kind),ivec(0)));
+    const F amt=mask(sat(footprint::phase<4,Projection::width>(sq(fit))),_mm512_cmpneq_epi32_mask(pick(s.columns_.enabled,kind),ivec(0)));
     const Mask raw=m&(amt<1.f),wide=m&(amt>0.f);
     if(!wide)return native(m);
     const F ratio=hi(1.f,fit*(1.f/Projection::width));
@@ -1778,7 +1929,7 @@ static inline Glow glow(const Sky& s,V pos,V sun,I kind,I turn,F x,F y,F z,Mask 
         return Glow{mix(a.straight,b.straight,t),mix(a.young,b.young,t),mix(a.old,b.old,t),mix(a.sky,b.sky,t)};
     };
     Glow response=filtered(level,wide);
-    const F part=F(_mm512_getmant_ps(ratio.v,_MM_MANT_NORM_1_2,_MM_MANT_SIGN_zero))-1.f;
+    const F part=footprint::phase(sq(F(_mm512_getmant_ps(ratio.v,_MM_MANT_NORM_1_2,_MM_MANT_SIGN_zero))));
     const Mask more=wide&_mm512_cmplt_epi32_mask(level,top)&(part>0.f);
     if(more)response=mergeGlow(response,filtered(_mm512_min_epi32(addi(level,ivec(1)),top),more),mask(part,more));
     if(raw)response=mergeGlow(native(raw),response,amt);
@@ -1888,44 +2039,82 @@ struct ScatterPool {
         level=used=markers=pending=0;
     }
 };
+// Every angular child starts from the same unrounded chord. Compute
+// the change in the squared half chord from the change in the pivot,
+// before adding it to a radius of several thousand kilometres.
+struct Chord {
+    F pivot,crown,ground;
+    Chord(V eye,float height,V axis,float top):pivot(-dot(eye,axis)){
+        const pelagic::Radial shell(10.f,height,pivot);
+        const V foot=eye+axis*pivot;
+        const F impact=dot(foot,foot);
+        auto squared=[&](float level){
+            const F sphere=sq(F(10.f+level))-impact;
+            if(!(shell.weight>0.f))return sphere;
+            const F local=pelagic::Radial::add(pivot,pivot,shell.difference(level));
+            return shell.weight>=1.f?local:mix(sphere,local,shell.weight);
+        };
+        crown=squared(top);ground=squared(sea);
+    }
+};
 template<bool wideRay>
-static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,F aperture,Mask lanes,F begin){
+static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,F aperture,Mask lanes,F begin,
+                 const Chord& axis,V angular){
     const Sky& s=sky();Round round(s,time);constexpr float R=10.f;
-    const pelagic::Radial shell(R,_mm512_cvtss_f32(eyeHeight.v),-dot(eye,way));const V foot=eye+way*shell.pivot;const F impact=dot(foot,foot);const float top=sea+s.roof;
-    const F crown=shell.root(top,impact),ground=shell.root(sea,impact);F t=hi(F(0),shell.enter(top,crown));const F end=lo(shell.exit(top,crown),sel((ground>0.f)&(shell.pivot>0.f),shell.enter(sea,ground),F(1.e3f)));
+    const float top=sea+s.roof;
+    const F shift=-dot(eye,angular);
+    const F change=shift*(2.f*axis.pivot+shift);
+    const pelagic::Radial shell(R,_mm512_cvtss_f32(eyeHeight.v),axis.pivot+shift);
+    const F crown=sqrtF(hi(0.f,axis.crown+change)),ground=sqrtF(hi(0.f,axis.ground+change));
+    F t=hi(F(0),shell.enter(top,crown));
+    const F end=lo(shell.exit(top,crown),sel((ground>0.f)&(shell.pivot>0.f),shell.enter(sea,ground),F(1.e3f)));
+    const V centre=way;
+    way=way+angular;
+    const V low=angular-(way-centre);
     F sum[fields]={F(0),F(0),F(0),F(0),F(1),F(0)};const I lane=_mm512_setr_epi32(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);I next=ivec(0);F nextAt=at[0];
-    F wasAt=t;Glow light{F(0),F(0),F(0),F(0)};Mask live=lanes&(t<end)&(t<at[to])&(impact<sq(F(R+top)));
+    F wasAt=t;Glow light{F(0),F(0),F(0),F(0)};Mask live=lanes&(t<end)&(t<at[to])&(crown>0.f);
     Mask ice=0;F veil=0;
     ScatterPool<wideRay> pool;
     const F start=t;
+    // At a grazing shell, subtracting two radii near ten megametres
+    // discards almost a metre. Measure depth from the nearer crossing
+    // of the top of the atmosphere. If the chord half-length is c
+    // and distance from that crossing is x, r² = rTop² + x(x−2c).
+    const F enter=shell.enter(top,crown),leave=shell.exit(top,crown);
+    const float topRadius=R+top;
+    auto radial=[&](F distance){
+        const F d=lo(distance-enter,leave-distance);
+        const F a=d*(d-2.f*crown);
+        return top+a/(topRadius+sqrtF(hi(F(0),F(topRadius*topRadius)+a)));
+    };
     // In a nearby shell, extending a ray out of clear air as far as
     // the eye avoids moving every integration point by the motion of
     // the shell entry. Farther away only the material gets sampled.
     const F offset=t*(1.f-smooth(.03f,.12f,t));
     const F origin=t-offset;
-    const F growth=lo(width*2.4f,.00175f);
-    const F cadence=1.f+11.0000f*(1.f-smooth(0.f,Projection::layerTop,origin));
-    const F spacing=F(100e-6f)*cadence;
-    const F lateral=F(Projection::end*1.6f);
-    const F maximum=cadence*lo(lateral+hi(F(0),F(Projection::end)-origin*width),(130e-6f+lo(F(425e-6f),origin*width*.90f))/(crown*(1.f/ball)+.012f));
-    const F pitch=lo(maximum,spacing+growth*origin);
-    // The positions of all integration nodes depend only on an
-    // integer index, the eye, the ray and the detector. A dry-space
-    // accelerator may omit nodes but never change their coordinates.
-    // Grow the step continuously until the ray reaches the
-    // resolution of a physical layer. At that point continue on
-    // the tangent, preserving spacing and the previous node locations.
-    // A zoom cannot move the quadrature nodes along a resolved
-    // path. In the near field the physical grid grows independently of
-    // aperture. The angular footprint still filters the sampled volume.
-    // Blend back into the orbital schedule beyond the near shell.
-    const F rate=mix(F(.00175f*.32f),hi(F(1.e-10f),growth*.32f),
-                     smooth(0.f,Projection::layerTop,origin));
+    // Anchor every integration interval to the shell geometry.
+    // Zoom changes the covered area at a knot, never which segment of
+    // the same column it integrates. In particular a grazing ray can
+    // cross hundreds of kilometres of air without accumulating a shift
+    // in the integration phase as its footprint narrows.
+    const F far=smooth(0.f,Projection::layerTop,origin);
+    const F cadence=1.f+11.f*(1.f-far);
+    const F spacing=100e-6f*cadence;
+    const F support=Projection::end*far;
+    // A distant interval traverses the actual fine cells along its
+    // length. Broaden the spacing of the outer integration knots while
+    // preserving the near cadence and the bottom-layer refinement.
+    const F stretch=1.f+far;
+    const F horizontal=Projection::end*1.6f*stretch+(Projection::end-support);
+    const F vertical=(130e-6f+lo(F(425e-6f),support*.90f))/(crown*(1.f/ball)+.012f);
+    const F maximum=cadence*lo(horizontal,vertical);
+    const F pitch=lo(maximum,stretch*(spacing+.00175f*origin));
+    const F rate=F(.00175f*.32f);
     // x(i) = i*p/(1-r*i), x'(i) = (p+r*x)^2/p. The tangent at
     // x' = maximum has a closed-form inverse for sparse traversal.
     const F turnDistance=hi(F(0),sqrtF(pitch*maximum)-pitch)/rate;
     const F turnIndex=turnDistance/(pitch+rate*turnDistance);
-    const F footprint=smooth(15e-6f,65e-6f,width*start);
+    const F footprint=smooth(0.f,Projection::layerTop,start);
     F tie=0,bend=0;
     if constexpr(wideRay){
         // Resolve the low, thin layers even when a detector covers
@@ -1997,7 +2186,7 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
     // Every active lane advances its index, even beside much longer
     // rays. No fixed step budget can truncate a traversed layer.
     while(live){
-        const V pos=eye+way*t;const F height=shell.height(pos,t),up=(t-shell.pivot)/(R+height),size=width*t;
+        const V pos=eye+way*t;const F height=radial(t),up=(t-shell.pivot)/(R+height),size=width*t;
         F following=knot(index+1.f);
         // The large world coordinates round a near displacement by up
         // to a metre. Recover the low part of eye + way * t, then add
@@ -2006,7 +2195,7 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
             const F recovered=p-e;
             return (e-(p-recovered))+F(_mm512_fmsub_ps(d.v,t.v,recovered.v));
         };
-        const V residual(tail(pos.x,eye.x,way.x),tail(pos.y,eye.y,way.y),tail(pos.z,eye.z,way.z));
+        const V residual=low*t+V(tail(pos.x,eye.x,way.x),tail(pos.y,eye.y,way.y),tail(pos.z,eye.z,way.z));
         Here h;Blend mixLight;
         find<wideRay>(s,round,pos,height,up,way,size,live,h,aperture,t-wasAt,following-t,residual,nextAt-t,&mixLight);
         Mask cloud=h.found&((h.thick>0.f)|(h.rain>0.f));
@@ -2075,7 +2264,11 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
         wasAt=sel(live,t,wasAt);
         // Interpolate the last stop on the same step as any earlier stop. Clamping
         // the step to the last requested row made a shared ray depend on request order.
-        const Mask on=live&(t<end)&(sum[4]>.008f)&_mm512_cmple_epi32_mask(next,ivec(to));
+        // At one half of a code step in the integrated optical
+        // coefficients, even a fully opaque continuation changes T
+        // by less than the uncertainty in a single packed interval.
+        constexpr float least=float(.5/Projection::scale);
+        const Mask on=live&(t<end)&(sum[4]>least)&_mm512_cmple_epi32_mask(next,ivec(to));
         F cursor=index;
         const Mask vacant=on&~h.found&(h.free>pitch);
         if(vacant){
@@ -2102,42 +2295,200 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
     }
     for(int i=last;i<=to;i++)for(int k=0;k<fields;k++)rows[i*fields+k]=sum[k];
 }
-static void bundle(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,Mask live,F begin){
-    // The physical beam at the near edge of the cloud shell is the
-    // smallest sample this ray needs. Decide once, before the march.
-    const pelagic::Radial shell(10.f,_mm512_cvtss_f32(eyeHeight.v),-dot(eye,way));
-    const V foot=eye+way*shell.pivot;
-    const F impact=dot(foot,foot);
-    const F front=shell.enter(Projection::layerTop,shell.root(Projection::layerTop,impact));
-    const F cone=width*hi(0.f,front);
-    const F aperture=smooth(Projection::startBlend,Projection::endBlend,cone);
-    if(any(cone>15e-6f))walk<true>(eye,eyeHeight,way,sun,width,time,at,rows,to,aperture,live,begin);
-    else walk<false>(eye,eyeHeight,way,sun,width,time,at,rows,to,F(0),live,begin);
+static void bundle(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,Mask live,F begin,
+                   const Chord& axis,V angular){
+    walk<true>(eye,eyeHeight,way,sun,width,time,at,rows,to,F(0),live,begin,axis,angular);
 }
-void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,F begin){
-    // The sea horizon cuts the projected footprint into a near path
-    // ending at water and a sky path through the far atmosphere. Both
-    // follow the actual volume, with their own geometric endpoints.
+// Unit square after orienting the two camera differentials along
+// increasing altitude. Its projection onto the radius has the law of
+// u + slope*v, u and v independent on [-1/2,1/2]. The density is a
+// trapezoid, including a uniform interval and a triangle as limits.
+struct AngularPoint {
+    F x,y;
+    AngularPoint operator+(AngularPoint b)const{return {x+b.x,y+b.y};}
+    AngularPoint operator-(AngularPoint b)const{return {x-b.x,y-b.y};}
+    AngularPoint operator*(F f)const{return {x*f,y*f};}
+};
+struct AngularMoment {
+    F xx,xy,yy;
+    AngularMoment operator-(AngularMoment b)const{return {xx-b.xx,xy-b.xy,yy-b.yy};}
+    AngularMoment operator+(AngularMoment b)const{return {xx+b.xx,xy+b.xy,yy+b.yy};}
+    AngularMoment operator*(F f)const{return {xx*f,xy*f,yy*f};}
+    static AngularMoment square(AngularPoint b){return {sq(b.x),b.x*b.y,sq(b.y)};}
+    F along(F a,F b)const{return hi(0.f,sq(a)*xx+2.f*a*b*xy+sq(b)*yy);}
+};
+struct AngularLaw {
+    F slope;
+    F fraction(F radial)const{
+        const F d=absF(radial);
+        const F shoulder=hi(0.f,.5f*(1.f+slope)-d);
+        const F q=sel(shoulder<slope,.5f*sq(shoulder)/hi(slope,1.e-20f),hi(0.f,.5f-d));
+        return sel(radial>0.f,1.f-q,q);
+    }
+    // Integrals over the fraction q below the dividing line. In a
+    // shoulder the region is a right triangle. Otherwise its two
+    // parallel edges bound a trapezoid. Complement by central symmetry.
+    AngularPoint first(F q)const{
+        const F t=lo(q,1.f-q),u=sqrtF(2.f*slope*t);
+        const Mask end=2.f*t<slope;
+        return {sel(end,t*(u*(1.f/3.f)-.5f),
+                     sq(slope)*(1.f/24.f)-.5f*t*(1.f-t)),
+                sel(end,t*(u*(1.f/3.f)/hi(slope,1.e-20f)-.5f),
+                     slope*(-1.f/12.f))};
+    }
+    AngularMoment second(F q)const{
+        const F t=lo(q,1.f-q),u=sqrtF(2.f*slope*t),v=u/hi(slope,1.e-20f);
+        const Mask end=2.f*t<slope;
+        const F b=t-.5f;
+        auto unit=[&](F a){return t*(.25f+(a-2.f)*a*(1.f/6.f));};
+        const F xx=sel(end,unit(u),(.125f+b*b*b)*(1.f/3.f)+b*sq(slope)*(1.f/12.f));
+        const F yy=sel(end,unit(v),t*(1.f/12.f));
+        const F xy=sel(end,t*(.25f-(u+v)*(1.f/6.f)+u*v*(1.f/12.f)),b*slope*(-1.f/12.f));
+        return {sel(q>.5f,1.f/12.f-xx,xx),sel(q>.5f,0.f-xy,xy),sel(q>.5f,1.f/12.f-yy,yy)};
+    }
+};
+struct Detector {
+    V a,b;
+    F major,minor,sideA,sideB;
+    AngularLaw law;
+    Detector(V way,V normal,V right,V up){
+        const F x=dot(normal,right),y=dot(normal,up);
+        const V p=sel(x<0.f,-right,right),q=sel(y<0.f,-up,up);
+        const Mask first=~(absF(x)<absF(y));
+        a=sel(first,p,q);b=sel(first,q,p);
+        major=hi(absF(x),absF(y));minor=lo(absF(x),absF(y));
+        law.slope=minor/hi(1.e-20f,major);
+        const V side=cross(normal,way);
+        sideA=dot(side,a);sideB=dot(side,b);
+    }
+    // tan of the angular distance to the tangent of a spherical shell.
+    // Factor the numerator so that subtracting two long distances
+    // happens only once, before multiplication by the radius.
+    F below(F eye,float radius,F pivot,F tangent)const{
+        const F r=F(radius);
+        const F p=lo(eye,hi(F(0),pivot));
+        const F foot=sqrtF(hi(0.f,(eye-p)*(eye+p)));
+        const F a=hi(1.e-20f,p*r+tangent*foot);
+        const F b=hi(1.e-20f,p*tangent+r*foot);
+        const F scale=sel(a>1.e-15f,(p+tangent)*sq(eye)/(a*b),1.f/r);
+        return law.fraction((pivot-tangent)*scale/hi(1.e-20f,major));
+    }
+    V change(V way,AngularPoint p)const{
+        const V delta=a*p.x+b*p.y;
+        const F area=dot(delta,delta),scale=sqrtF(1.f+area);
+        // Keep the low part of 1−1/sqrt(1+area), even at high zoom.
+        return delta-(way+delta)*(area/(scale*(1.f+scale)));
+    }
+};
+
+static void sensor(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,
+                   int to,F begin,const V* right,const V* upper){
+    const Sky& s=sky();
     const float h=_mm512_cvtss_f32(eyeHeight.v);
-    const F pivot=0.f-dot(eye,way);
-    const F margin=sqrtF(F(std::max(0.f,(h-sea)*(20.f+h+sea))))-pivot;
-    const F diameter=width*ball;
-    const Mask across=h>=sea?(absF(margin)<diameter*.5f):Mask(0);
-    if(!across){bundle(eye,eyeHeight,way,sun,width,time,at,rows,to,0xffff,begin);return;}
-    const F skyShare=mask(sat(.5f+margin/hi(1.e-12f,diameter)),across);
-    const V up=norm(eye+way*pivot);
-    const V outer=sel(across,norm(way+up*(width*.5f*(1.f-skyShare))),way);
-    const V inner=sel(across,norm(way-up*(width*.5f*skyShare)),way);
-    bundle(eye,eyeHeight,outer,sun,width,time,at,rows,to,0xffff,begin);
+    const Chord axis(eye,h,way,sea+s.roof);
+    const F pivot=axis.pivot;
+    const F foot=eyeHeight+10.f;
+    const F near=sqrtF(F(std::max(0.f,(h-sea)*(20.f+h+sea))));
+    const float top=sea+s.envelope;
+    const F far=sqrtF(F(std::max(0.f,(h-top)*(20.f+h+top))));
+    const V tangent=cross(way,cross(eye,way));
+    const V orthogonal=sel(absF(way.x)<.75f,V(1.f,0.f,0.f),V(0.f,1.f,0.f));
+    const V normal=norm(sel(dot(tangent,tangent)>1.e-14f,tangent,cross(orthogonal,way)));
+    const Detector film(way,normal,right?*right:normal*width,
+                        upper?*upper:cross(normal,way)*width);
+    const F below=h>=sea?film.below(foot,ball,pivot,near):F(0);
+    const F upperCut=h>top?hi(below,film.below(foot,10.f+top,pivot,far)):F(1);
+    const F open=1.f-below,span=upperCut-below;
+    const Mask across=(below>0.f)&(below<1.f);
+    const Mask above=(upperCut<1.f)&(span>0.f);
+    const F side=sq(film.sideA)+sq(film.sideB),radial=sq(film.major)+sq(film.minor);
+    const F baseWidth=sqrtF(hi(1.e-28f,.5f*(side+radial)));
+    const F aperture=sqrtF(radial);
+    // A downward footprint translates across each projected layer.
+    // Its area integral already covers that translation. Bound the
+    // residual shear by the chord through the active shell and the
+    // distance to water. The nearer and farther halves overlap when the path
+    // only enters the shell once. A sky tangent, by contrast, can
+    // intersect each vertical layer twice before reentering space.
+    const F root=sqrtF(hi(F(0),(pivot-near)*(pivot+near)));
+    const F distance=hi(F(0),pivot-root);
+    const F cosine=lo(F(1),root*(1.f/ball));
+    const F sine=sqrtF(hi(F(0),1.f-sq(cosine)));
+    const F height=s.envelope*(2.f*ball+s.envelope);
+    const F chord=height/hi(1.e-12f,sqrtF(sq(root)+height)+root);
+    const F limit=sine*aperture/hi(F(1.e-20f),cosine*sqrtF(side));
+    const F overlap=lo(limit,below*aperture*distance*sine*s.radialFrequency);
+    const F shear=below*aperture*lo(distance,chord)*sine;
+    const F seaRate=lo(overlap,lo(shear*std::sqrt(2.f*s.edgeFrequency*s.radialFrequency),
+                       hi(2.f,shear*std::sqrt(s.edgeFrequency*s.radialFrequency))));
+    // The first split resolves a grazing edge. Only subdivide
+    // further where a pixel also spans more than two changes of the
+    // bulk transmission in the unprojected direction.
+    const F distanceOnSky=h>=sea?span*aperture*hi(0.f,pivot):F(0);
+    const F skyRate=lo(distanceOnSky*(2.f*s.edgeFrequency),
+                       hi(2.f,distanceOnSky*s.radialFrequency));
+    const Mask ocean=~(below<1.f);
+    const F rate=sel(ocean,seaRate,skyRate);
+    const Mask first=rate>1.f,cut=across|above;
+    if(!(first|cut)){
+        bundle(eye,eyeHeight,way,sun,baseWidth,time,at,rows,to,0xffff,begin,axis,V(0));
+        return;
+    }
+    const AngularLaw& law=film.law;
     constexpr int reserve=airbank::cloudRows+1;
     alignas(64) F storage[reserve*fields];
     std::vector<F> extended;
     if(to>=reserve)extended.resize(size_t(to+1)*fields);
-    F* low=to<reserve?storage:extended.data();
-    bundle(eye,eyeHeight,inner,sun,width,time,at,low,to,across,begin);
-    for(int j=0;j<(to+1)*fields;j++){
-        rows[j]=sel(across,mix(low[j],rows[j],skyShare),rows[j]);
+    F* child=to<reserve?storage:extended.data();
+    auto sector=[&](F beginArea,F endArea,F rate,Mask active,Mask clipped,F* dest){
+        const F first=smooth(1.f,2.f,rate),second=smooth(2.f,4.f,rate);
+        const Mask split=active&(first>0.f),broad=active&(second>0.f);
+        const Mask partial=split|clipped;
+        const F inverse=1.f/hi(endArea-beginArea,1.e-12f),mid=.5f*(beginArea+endArea);
+        const AngularPoint l=law.first(beginArea),r=law.first(endArea),m=law.first(mid);
+        // Equal-area child centroids preserve the first moment.
+        // Changes to the covariance are charged against the aperture.
+        const AngularPoint mean=(r-l)*inverse;
+        const AngularPoint d=(r-m-(m-l))*(inverse*first);
+        const AngularPoint low=(m+l-law.first(.5f*(beginArea+mid))*2.f)*(2.f*inverse*first*second);
+        const AngularPoint high=(r+m-law.first(.5f*(endArea+mid))*2.f)*(2.f*inverse*first*second);
+        using Q=AngularMoment;
+        const Q area=(law.second(endArea)-law.second(beginArea))*inverse;
+        const Q within=area-Q::square(mean)-Q::square(d)-(Q::square(low)+Q::square(high))*.5f;
+        const F horizontal=12.f*within.along(film.sideA,film.sideB);
+        const F vertical=12.f*within.along(film.major,film.minor);
+        const F extent=sel(partial,sqrtF(hi(1.e-28f,.5f*(horizontal+vertical))),baseWidth);
+        const V outer=mask(film.change(way,mean+d+high),partial);
+        bundle(eye,eyeHeight,way,sun,extent,time,at,dest,to,active,begin,axis,outer);
+        auto add=[&](AngularPoint p,Mask live,float previous,float weight){
+            const V subray=mask(film.change(way,p),live);
+            bundle(eye,eyeHeight,way,sun,extent,time,at,child,to,live,begin,axis,subray);
+            for(int j=0;j<(to+1)*fields;j++)dest[j]=sel(live,previous*dest[j]+weight*child[j],dest[j]);
+        };
+        if(split)add(mean-d-low,split,.5f,.5f);
+        if(broad){
+            add(mean-d+low,broad,.5f,.25f);
+            add(mean+d-high,broad,1.f,.25f);
+        }
+    };
+    sector(sel(ocean,F(0),below),upperCut,rate,0xffff,cut,rows);
+    if(above){
+        const F share=(1.f-upperCut)/hi(open,1.e-12f);
+        for(int j=0;j<(to+1)*fields;j++)
+            rows[j]=sel(above,mix(rows[j],F(j%fields==4?1.f:0.f),share),rows[j]);
     }
+    if(across){
+        alignas(64) F ground[reserve*fields];
+        std::vector<F> annex;
+        if(to>=reserve)annex.resize(size_t(to+1)*fields);
+        F* seaRows=to<reserve?ground:annex.data();
+        sector(F(0),below,seaRate,across,across,seaRows);
+        for(int j=0;j<(to+1)*fields;j++)
+            rows[j]=sel(across,mix(seaRows[j],rows[j],open),rows[j]);
+    }
+}
+void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,int to,F begin){
+    sensor(eye,eyeHeight,way,sun,width,time,at,rows,to,begin,nullptr,nullptr);
 }
 // A stored sun direction reaches a different point at the cloud base.
 // Align each of the four beams at the vertical centroid of extinction
