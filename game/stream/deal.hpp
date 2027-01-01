@@ -520,7 +520,12 @@ private:
     };
     std::sort(s.pieces.begin(), s.pieces.end(), [&](const Piece &a, const Piece &b) { return index(a) < index(b); });
     s.fresh = s.left = unsigned(s.pieces.size());
-    if (p.cost.size() != s.pieces.size()) p.cost.assign(s.pieces.size(), .01);
+    // The outstanding frames of a stream share a single cost map. Never
+    // index a new grid with the coordinates of the old one.
+    if (p.cost.size() != s.pieces.size()) {
+      if (!p.cost.empty()) quit(p.id);
+      p.cost.assign(s.pieces.size(), .01);
+    }
     runs(s, p.cost);
     join::Head h{};
     h.quality = s.view.quality, h.player = p.id, h.picture = s.number, h.w = s.view.w, h.h = s.view.h, h.left = s.view.still;
@@ -729,17 +734,89 @@ private:
     const auto there = [&](unsigned id) { return std::any_of(vms.begin(), vms.end(), [&](const VM *v) { return v->id == id && !v->lost; }); };
     return s.fresh || std::any_of(s.pieces.begin(), s.pieces.end(), [&](const Piece &p) { return !p.done && std::none_of(p.holders.begin(), p.holders.end(), there); });
   }
-  // The last net: VMs have nothing to do, he has something to see, and still nothing began for him. That is a fault in here, so he begins anew, and it is counted.
+  // An idle VM can finish a late frame even if it wasn't in its original
+  // group. Prefer genuinely missing work to racing a piece already in flight.
+  // Never send an older world to a VM that has already advanced past it.
+  bool lend(VM &v) {
+    if (!v.holds.empty() || v.lost) return false;
+    for (auto &s : shots) {
+      if (since(s.began) < .5 || !may(s, v) || barred(s, v) || !reaches(v, s)) continue;
+      auto &p = players.at(s.player);
+      if (p.halted || !enters(p, v)) continue;
+      if (s.fresh) {
+        for (auto &piece : s.pieces) if (!piece.done && piece.holders.empty()) {
+          give(v, s, piece);
+          return true;
+        }
+      }
+      // A stale speed estimate can make the predicted due time arbitrarily
+      // late. After one second without an answer, lend an independent copy
+      // to a free worker. A stalled copy can still be rescued by again().
+      if (since(s.began) < 1.) continue;
+      for (auto &piece : s.pieces) if (!piece.done && piece.holders.size() == 1) {
+        const auto id = piece.holders.front();
+        if (id == v.id) continue;
+        const auto it = std::find_if(vms.begin(), vms.end(), [&](const VM *q) { return q->id == id; });
+        const Hold *order = it == vms.end() ? nullptr : hold(**it, s.number, piece.x, piece.y);
+        if (order && since(order->given) < 1.) continue;
+        give(v, s, piece);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // A slow frame and a blocked start need different treatment. In particular
+  // never throw away the first 254 pieces because the last one needed longer
+  // than the watchdog. The timer may run again before it finishes.
   void unstick() {
     for (auto &[id, p] : players) {
-      if (std::none_of(vms.begin(), vms.end(), [&](const VM *v) { return may(p, *v); })) p.began = Clock::now(); // there is nobody who could
-      if (p.waits || p.halted || since(p.began) < 5 || std::none_of(vms.begin(), vms.end(), [&](const VM *v) { return may(p, *v) && v->holds.empty(); })) continue;
+      if (p.waits || p.halted || since(p.began) < 2.) continue;
+      std::vector<unsigned> idle;
+      size_t open = openings(p);
+      for (auto *v : vms) if (may(p, *v) && v->holds.empty()) {
+        if (!among(p.ready, *v)) {
+          if (!open) continue;
+          --open;
+        }
+        idle.push_back(v->id);
+      }
+      if (idle.empty()) continue;
+      size_t count = 0;
+      unsigned left = 0, fresh = 0;
+      bool reachable = false;
+      auto replace = shots.end();
+      for (auto s = shots.begin(); s != shots.end(); ++s) if (s->player == id) {
+        ++count;
+        left += s->left;
+        fresh += s->fresh;
+        if (replace == shots.end() || s->left > replace->left) replace = s;
+        for (auto *v : vms) if (among(idle, *v) && !barred(*s, *v) && reaches(*v, *s)) reachable = true;
+      }
+      const auto now = Clock::now();
       ++total.stuck;
-      fprintf(stderr, "Dealer: nothing began for stream %u in 5 s while VMs had nothing to do. He begins anew\n", id);
-      quit(id);
-      p.ready.clear(), p.since = numbers + 1, p.cost.clear(), p.keeps.clear(), p.toll = {};
-      p.step = p.work = p.whole = p.beat = 0;
-      p.due = p.look = p.began = Clock::now();
+      fprintf(stderr, "Dealer: stream %u waits %.2f s, %zu idle, %zu frames pending, %u missing, %u unassigned\n",
+              id, since(p.began), idle.size(), count, left, fresh);
+      p.began = now;
+      // Preserve current orders and their cost map. While they finish, give
+      // the latest camera to idle workers directly, outside the pacing model.
+      // Keep at most one such successor. A whole successor retires its older
+      // frame through the ordinary display deadline.
+      if (count >= 2) {
+        // If all idle workers have moved past both worlds, a loan
+        // cannot help. Preserve the most complete picture and make
+        // space for one view that the workers can actually draw.
+        if (reachable) continue;
+        finish(replace);
+      }
+      if (!count) {
+        p.cost.clear();
+        p.toll = {};
+        p.work = p.whole = p.beat = p.step = 0;
+      }
+      p.keeps.clear();
+      p.look = p.due = now + std::chrono::milliseconds(17);
+      start(p, std::move(idle), 0);
     }
   }
 
@@ -782,7 +859,7 @@ private:
       }
     }
     // A VM with no work can help even outside its group when a piece comes late.
-    for (VM *v : vms) if (v->holds.empty()) again(*v, true, quiet);
+    for (VM *v : vms) if (v->holds.empty() && !lend(*v)) again(*v, true, quiet);
     post();
   }
   void unask(const Shot &s, const Piece &p) {
