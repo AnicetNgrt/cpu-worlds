@@ -1,5 +1,6 @@
 #pragma once
 #include "simd.hpp"
+#include <cstddef>
 #include "ranges.hpp"
 #include "places-free.hpp"
 // What the land is, wherever it was worked out step by step (crust, climate, rivers, ice, coast, wind, plants): the file PERI_LAND.
@@ -249,9 +250,34 @@ inline F pick(I word,uint32_t type,int slot){
     return toF(_mm512_srai_epi32(_mm512_slli_epi32(word,unsigned(16-16*slot)),16));
 }
 inline int shift(const Square& q,const Row& r){return __builtin_ctz(unsigned(q.n))-__builtin_ctz(r.n);}      // levels between the cells of the square and those of the layer
+// A packet looking closely at a single cell uses the same patch of
+// the stored world for every ray. Read those coefficients once. Keep
+// each ray's weights and the order of the spline arithmetic unchanged.
+// At tile borders the offsets can be negative (the neighbour apron).
+inline bool onePatch(I at){
+    return all(_mm512_cmpeq_epi32_mask(at,_mm512_broadcastd_epi32(_mm512_castsi512_si128(at))));
+}
+template<class T> inline T coefficient(const char* data,int slot){
+    T a;std::memcpy(&a,data+std::ptrdiff_t(slot)*std::ptrdiff_t(sizeof(T)),sizeof(T));return a;
+}
+template<class T> inline F patch(const char* data,int at,int n,const F* wx,const F* wy){
+    F h(0.f);
+    for(int m=0;m<3;m++){
+        const F a=float(coefficient<T>(data,at)),b=float(coefficient<T>(data,at+1)),c=float(coefficient<T>(data,at+2));
+        h=h+wy[m]*(wx[0]*a+wx[1]*b+wx[2]*c);at+=n;
+    }
+    return h;
+}
 // Smooth mean of 3 x 3 cells, as stored: a quadratic B-spline. at: the first of them; t, v: from the middle cell; n: cells in a row.
 inline F nine(const char* data,uint32_t type,I at,int n,F t,F v){
     const F wx[3]={.5f*sq(.5f-t),.75f-t*t,.5f*sq(.5f+t)},wy[3]={.5f*sq(.5f-v),.75f-v*v,.5f*sq(.5f+v)};F h(0.f);
+    if(onePatch(at)){
+        const int base=_mm_cvtsi128_si32(_mm512_castsi512_si128(at));
+        if(type==U8)return patch<uint8_t>(data,base,n,wx,wy);
+        if(type==I8)return patch<int8_t>(data,base,n,wx,wy);
+        if(type==U16)return patch<uint16_t>(data,base,n,wx,wy);
+        return patch<int16_t>(data,base,n,wx,wy);
+    }
     for(int m=0;m<3;m++){
         F c[3];if(type<=I8){const I b=load(data,at,1);for(int d=0;d<3;d++)c[d]=pick(b,type,d);}
         else{const I b=load(data,at,2),e=load(data,addi(at,ivec(2)),2);c[0]=pick(b,type,0);c[1]=pick(b,type,1);c[2]=pick(e,type,0);}
@@ -378,10 +404,20 @@ template<bool grad> inline F sixteen(const char* data,I at,int n,F t,F v,float l
     const F t1=1.f-t,v1=1.f-v;F wx[4]={t1*t1*t1*(1.f/6),(4.f-6.f*t*t+3.f*t*t*t)*(1.f/6),0.f,t*t*t*(1.f/6)};wx[2]=1.f-wx[0]-wx[1]-wx[3];
     F wy[4]={v1*v1*v1*(1.f/6),(4.f-6.f*v*v+3.f*v*v*v)*(1.f/6),0.f,v*v*v*(1.f/6)};wy[2]=1.f-wy[0]-wy[1]-wy[3];
     const F dx[4]={-.5f*t1*t1,1.5f*t*t-2.f*t,.5f+t-1.5f*t*t,.5f*t*t},dy[4]={-.5f*v1*v1,1.5f*v*v-2.f*v,.5f+v-1.5f*v*v,.5f*v*v};F h(0.f);hu=F(0.f);hv=F(0.f);
-    for(int m=0;m<4;m++){
-        F line(0.f),side(0.f);for(int d=0;d<4;d++){const F c=F(_mm512_i32gather_ps(addi(at,ivec(d)),data,4))-low;line=line+wx[d]*c;if constexpr(grad)side=side+dx[d]*c;}
-        h=h+wy[m]*line;if constexpr(grad){hu=hu+wy[m]*side;hv=hv+dy[m]*line;}at=addi(at,ivec(n));
-    }
+    auto blend=[&](auto read){
+        for(int m=0;m<4;m++){
+            F line(0.f),side(0.f);
+            for(int d=0;d<4;d++){
+                const F c=read(m*n+d)-low;
+                line=line+wx[d]*c;if constexpr(grad)side=side+dx[d]*c;
+            }
+            h=h+wy[m]*line;if constexpr(grad){hu=hu+wy[m]*side;hv=hv+dy[m]*line;}
+        }
+    };
+    if(onePatch(at)){
+        const int base=_mm_cvtsi128_si32(_mm512_castsi512_si128(at));
+        blend([&](int i){return F(coefficient<float>(data,base+i));});
+    }else blend([&](int i){return F(_mm512_i32gather_ps(addi(at,ivec(i)),data,4));});
     return h;
 }
 // The squares lie on the tiles, and each finer tile on the wider ones. none: no square knows this place.
