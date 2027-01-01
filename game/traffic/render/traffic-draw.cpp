@@ -120,10 +120,12 @@ struct Picture {
     std::vector<Spark> spark;
     struct Bin {std::vector<unsigned> hulls,lamps;};
     std::vector<Bin> bins;
+    DetectorCover visible;
     static constexpr int side=32;
     int across=0;
     const Bin& bin(int x,int y)const{return bins[size_t(y/side)*across+x/side];}
     template<class Add> void cover(Box b,const Add& add){
+        visible.add(b);
         const int right=std::min(cam.w,b.x1),bottom=std::min(cam.h,b.y1);
         for(int y=std::max(0,b.y0)/side;y*side<bottom;++y)
             for(int x=std::max(0,b.x0)/side;x*side<right;++x)
@@ -217,6 +219,7 @@ struct Picture {
 
 
     void index(){
+        visible.reset(cam.w,cam.h);
         across=(cam.w+side-1)/side;
         bins.resize(size_t(across)*((cam.h+side-1)/side));
         for(unsigned i=0;i<ship.size();++i)
@@ -381,8 +384,8 @@ struct Picture {
     }
 
 };
-std::shared_ptr<const Picture> prepare(const Camera& c,double seconds,int left,int right,int y0,int y1,std::vector<Box>& seen){
-    seen.clear();if(!on()||c.nearBody==-2)return nullptr;const Fleet& all=fleet();if(all.plan->route.empty())return nullptr;
+std::shared_ptr<const Picture> prepare(const Camera& c,double seconds,int left,int right,int y0,int y1,const DetectorCover*& seen){
+    seen=nullptr;if(!on()||c.nearBody==-2)return nullptr;const Fleet& all=fleet();if(all.plan->route.empty())return nullptr;
     const std::array<double,22> key{c.pos.x,c.pos.y,c.pos.z,c.forward.x,c.forward.y,c.forward.z,c.up.x,c.up.y,c.up.z,c.right.x,c.right.y,c.right.z,
         c.tanHalf,seconds,c.nearEye[0],c.nearEye[1],c.nearEye[2],double(c.nearBody),double(c.w),double(c.h),::ephemeris::solarTime(seconds),::ephemeris::solarSpeed()};
     static std::mutex gate;static std::array<std::shared_ptr<Picture>,24> kept;static unsigned next=0;std::shared_ptr<Picture> p;
@@ -453,12 +456,9 @@ std::shared_ptr<const Picture> prepare(const Camera& c,double seconds,int left,i
         });
         p->index();
         auto old=std::move(kept[next%kept.size()]);kept[next++%kept.size()]=p;}}
-    const auto include=[&](Box b){
-        if(b.x0<right&&b.x1>left&&b.y0<y1&&b.y1>y0)seen.push_back(b);
-    };
-    for(const auto& s:p->ship)include(s.box);
-    for(const auto& q:p->spark)if(!q.hidden)include(Picture::lampBox(q));
-    return seen.empty()?nullptr:p;
+    if(!p->visible.touches(left,right,y0,y1))return nullptr;
+    seen=&p->visible;
+    return p;
 }
 bool draw(const Picture& p,int x,int y,int n,float* r,float* g,float* b,float* depth){
     if(y<0||y>=p.cam.h)return false;

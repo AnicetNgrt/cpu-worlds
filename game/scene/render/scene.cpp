@@ -924,7 +924,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     const int orbital=prepared?staging::orbital():0;
     const auto* system=here(5)?((orbital&12)?prepared->binary.get(c).system.get():swarm::Field::get(c)):nullptr;
     ships::Points points;points.prepare(traffic,here);
-    std::vector<peri::traffic::Box> convoys;std::shared_ptr<const peri::traffic::Picture> convoy;if(peri::traffic::on())convoy=peri::traffic::prepare(railView,c.preciseTime(),left,rightEdge,y0,y1,convoys);
+    const peri::traffic::DetectorCover* convoys=nullptr;std::shared_ptr<const peri::traffic::Picture> convoy;if(peri::traffic::on())convoy=peri::traffic::prepare(railView,c.preciseTime(),left,rightEdge,y0,y1,convoys);
     const bool saloon=skyline&&skyline->vehicle.aboard&&traffic.count==0&&!district&&!openings.grid
         &&!system&&c.nearBody==skyline->body&&!skyline->town&&skyline->eye.dp(skyline->eye)<=79000.*79000.;
     std::optional<ringsim::Ring> own;
@@ -1016,7 +1016,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
 // cable}
             layer=5;if(system&&system->extent.row(y))cover(system->extent);
             layer=6;for(int i=0;i<points.count;i++)if(points.all[i].box.row(y))cover(points.all[i].box);
-            layer=7;for(const auto& q:convoys)if(y>=q.y0&&y<q.y1)cover(Bounds{0,std::max(q.x0,0),std::min(q.x1,c.w),q.y0,q.y1,0.f});
+            if(convoy)convoys->cover(bins[7],y);
             layer=8;if(annulus.row(y))cover(annulus);
             for(int j=0;j<4;j++)for(int k=0;k<9;k++)occupied[j]|=bins[k][j];
         }
@@ -1441,7 +1441,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                 if(system&&(members==~0u?(system->extent.row(y)&&system->extent.packet(x)):!!(members&32u)))system->draw(x,y,d,width,color,depth);
                 if((members&64u)&&points.count)points.draw(x,y,d,color,depth);
                 if((members&128u)&&convoy){                                             // PERI_TRAFFIC: ships on their way between the places (traffic.hpp)
-                    constexpr int many=int(sizeof(F)/sizeof(float));bool some=members!=~0u;if(!some)for(const auto& q:convoys)some=some||(y>=q.y0&&y<q.y1&&x<q.x1&&x+many>q.x0);
+                    constexpr int many=int(sizeof(F)/sizeof(float));const bool some=members!=~0u||convoys->touches(x,x+many,y,y+1);
                     if(some){alignas(64) float o[4][many];const V was=color*color;std::memcpy(o[0],&was.x,sizeof o[0]);std::memcpy(o[1],&was.y,sizeof o[1]);std::memcpy(o[2],&was.z,sizeof o[2]);std::memcpy(o[3],&depth,sizeof o[3]);
                         if(peri::traffic::draw(*convoy,x,y,many,o[0],o[1],o[2],o[3])){V now(0);F far;std::memcpy(&now.x,o[0],sizeof o[0]);std::memcpy(&now.y,o[1],sizeof o[1]);std::memcpy(&now.z,o[2],sizeof o[2]);std::memcpy(&far,o[3],sizeof o[3]);
                             const auto changed=(now.x<was.x)|(was.x<now.x)|(now.y<was.y)|(was.y<now.y)|(now.z<was.z)|(was.z<now.z);color=sel(changed,V(sqrtF(now.x),sqrtF(now.y),sqrtF(now.z)),color);illuminated=sel(far<depth,F(0),illuminated);depth=far;}}
