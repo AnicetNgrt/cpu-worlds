@@ -1609,6 +1609,16 @@ struct Frame {
                             hydro::scalarPoint<true>(chart,chart.x,chart.y,bed,a,banks,{},-1.f,steps.own);
                     else return Source::point(chart,bed);
                 }();
+                // Match the ray. The wall is carved by the whole
+                // hydraulic section, before settle narrows its cover
+                // to the strip of wet stones and channel material.
+                const float deep=walls::sunk(F(float(flow.delta)),walls::allowed(
+                    walls::free(gullies,V(0.f),F(float(ranges::enabled()?ranges::inside(0,x*scale,y*scale,z*scale,ranges::ICED):0.))),
+                    F(flow.cover),F(flow.margin),F(9.f))).v[0];
+                valleySlope={flow.dx*deep,flow.dy*deep,flow.dz*deep};
+                valleyKeep=1.f-(flow.cover-flow.bedD)*deep;
+                valleyDelta=float(flow.delta);
+                valleyOver=float(flow.delta-flow.datum);
                 valleyShare=flow.cover;
                 if(id==0&&flow.cover>0.f&&pool.head<=0.){
                     V guide(valley.tilt),edge;for(int k=2;k<=6;k++)guide=guide+V(layers[k].gradient)*(k>2?float(crust.amplitude):1.f);
@@ -1673,7 +1683,6 @@ struct Frame {
                 riverMargin=flow.margin;plunge=flow.plunge;riverJet=flow.jet;
                 bedOffset=float(bottom-surface);
                 riverSlope={flow.dx,flow.dy,flow.dz};
-                const float deep=walls::sunk(F(float(flow.delta)),walls::allowed(walls::free(gullies,V(0.f),F(float(ranges::enabled()?ranges::inside(0,x*scale,y*scale,z*scale,ranges::ICED):0.))),F(flow.cover),F(flow.margin),F(9.f))).v[0];valleySlope={riverSlope.x*deep,riverSlope.y*deep,riverSlope.z*deep};valleyKeep=1.f-(flow.cover-flow.bedD)*deep;valleyDelta=float(flow.delta);valleyOver=float(flow.delta-flow.datum);
                 riverBedScale=1.f-(flow.cover-flow.bedD);
                 if(flow.ride>0.f&&steps.own!=0.f){Vec s0=stepsSlope();const float m=flow.ride*(flow.cover-flow.bedD);riverSlope.x+=s0.x*m;riverSlope.y+=s0.y*m;riverSlope.z+=s0.z*m;}
                 if(!rooting&&flow.db!=0.f)for(int k=9;k<=12;k++){
@@ -1723,7 +1732,7 @@ struct Frame {
             }
         }
         const double beforeClasts=surface;
-        double beforeFracture=surface;
+        double beforeFracture=surface,beforeWall=surface;
         // The channel survey and the rock controlling pressure keep their
         // original phases. There is no mantle on a submerged contact.
         if(id==0){
@@ -1749,7 +1758,7 @@ struct Frame {
                      (eroded.fraction*eroded.sheet.mantle.settlement);
             }
             beforeFracture=std::min(17800.,surface+dry*loose-load);
-            surface=std::min(17800.,surface+dry*(loose+fracture)-load);
+            surface=beforeWall=std::min(17800.,surface+dry*(loose+fracture)-load);
             if(walls_){
                 const F over(float(surface-7790.));
                 const auto wall=walls::natural<false>(gullies.xyz,V(0.f),V(up),over,lean,V(0.f),F(fineOwn9-fineMean9),V(0.f),F(0.f),
@@ -1801,7 +1810,9 @@ struct Frame {
                 double relief=0.;
                 for(int k=10;k<=12;k++)relief+=height[k]*(layers[k].origin-double(spectra[0][k].mean));
                 const double inherited=fan::incision::drainage?eroded.fraction*eroded.sheet.mantle.inherited:0.;
-                const float stone=float((beforeDesert-beforeClasts)+relief*(1.-rolled+inherited));
+                // Match the rock under a ray. Loose clasts and their
+                // fractures can be buried. Resolved walls support sand.
+                const float stone=float((beforeWall-beforeClasts)+relief*(1.-rolled+inherited));
                 const float room=dunes::room(float(beforeDesert-7790.),lakeStage,riverMargin,float(worked));
                 const float spare=std::min(desertRise,std::max(0.f,room-desertRise));
                 const float mobile=dunes::curve(1.f-2.f*float(worked));
