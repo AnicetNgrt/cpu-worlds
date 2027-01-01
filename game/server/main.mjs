@@ -231,7 +231,12 @@ function join(socket,origin,restored,pause=false,returning=false){
     if(['jpeg','auto','h264'].includes(msg.codec))c.codec=msg.codec
     if(msg.keyframe===true)show.key(c)
     if(typeof msg.pause==='boolean'){
-      if(c.pause&&!msg.pause)show.key(c)      // a page that was hidden has closed its decoder
+      if(c.pause&&!msg.pause){
+        // The hidden page closed its decoder. Receipts from before the
+        // pause cannot measure the wait for its next complete picture.
+        c.wholeAt=0
+        show.key(c)
+      }
       c.pause=msg.pause
       if(c.pause)visits.hidden(c)
     }

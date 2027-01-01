@@ -23,3 +23,12 @@ export function rest() {
   let since = null;
   return (n, t) => { if (!(n >= FEW)) since = null; else since ??= t; return since !== null && t - since >= RESTED; };
 }
+
+// A paused tab keeps its socket and the time of its most recent receipt.
+// The clock for a stall runs only while this stream is asking for frames.
+// A reload can also open a new stream between two samples, without a pause.
+export function waitingForFrame(p, sinceShown, t) {
+  if (sinceShown == null) p.blank ??= t;
+  else p.blank = null;
+  return Math.max(0, Math.min(t - p.here, sinceShown ?? t - p.blank));
+}

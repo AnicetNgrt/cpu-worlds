@@ -3,7 +3,7 @@
 // FEW drawing VMs are left, see dip.mjs. Back is the version before if it still draws, otherwise the old game. Tests are written down like everybody else, but move nobody. What it sees is in ~/cpuw/first-LINK.log, without names
 //   follow.mjs LINK LEAST
 import {execFileSync} from 'node:child_process'; import {appendFileSync, readFileSync} from 'node:fs';
-import {look} from './alarm.mjs'; import {dip, rest} from './dip.mjs'; import {back as behind} from './game.mjs'; import {WARM, robot} from './remote.mjs';
+import {look} from './alarm.mjs'; import {dip, rest, waitingForFrame} from './dip.mjs'; import {back as behind} from './game.mjs'; import {WARM, robot} from './remote.mjs';
 const H = process.env.HOME + '/cpuw', LINK = process.argv[2] ?? 'link', LEAST = +(process.argv[3] ?? .6), LOG = H + `/first-${LINK}.log`;
 const say = (...a) => { const l = new Date().toISOString().slice(11, 19) + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); console.log(l); appendFileSync(LOG, l + '\n'); };
 const sleep = ms => new Promise(r => setTimeout(r, ms)), get = u => fetch(u, {signal: AbortSignal.timeout(4000)}).then(r => r.json()), health = s => get(`http://10.88.0.2:${8101 + s}/health`);
@@ -38,11 +38,10 @@ for (let k = 0; ; k++) {
     for (const s of h.streams) if (!seen.has(s.player)) { seen.set(s.player, {came: t, first: null, fps: [], gap: 0, test: robot(s)}); say(robot(s) ? 'NEW TEST' : 'NEW PLAYER', s.player, {streams: h.streams.length}); }
     for (const [id, p] of seen) {
       const s = h.streams.find(s => s.player === id);
-      if (!s) { if (p.here) { p.here = 0; p.fps = []; say(id, 'pauses or left'); } continue; }
+      if (!s) { if (p.here) { p.here = 0; p.fps = []; p.blank = null; say(id, 'pauses or left'); } continue; }
       if (!p.here) { p.here = t; say(id, 'flies'); }
-      if (p.first === null && s.sinceShown !== null) { p.first = t - s.sinceShown - p.came; say(id, 'first whole picture after about', p.first, 'ms'); }
-      if (s.sinceShown !== null) p.blank = null; else p.blank ??= t; // a page that was loaded again begins to wait again
-      const waits = s.sinceShown ?? t - p.blank;
+      if (p.first === null && s.sinceShown !== null && s.sinceShown <= t - p.here) { p.first = t - s.sinceShown - p.came; say(id, 'first whole picture after about', p.first, 'ms'); }
+      const waits = waitingForFrame(p, s.sinceShown, t);
       if (s.client?.fps !== undefined) p.fps.push(s.client.fps); p.gap = Math.max(p.gap, waits);
       now.push({here: p.here, waits, fps: p.fps});
       if (!p.test) flying++;
