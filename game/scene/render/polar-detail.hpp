@@ -247,14 +247,20 @@ struct Fine {
         auto radius=[&](int i){return h.extent(gather(h.lattice,base+i)*scale);};
         F edge=initial,previous=part?prior[group]:initial,t0=radius(begin-1);
         auto* next=spine[part]+group*lanes;
+        // A completely sealed detector can drop the rest of the
+        // angular guide, including in a later internal publication.
+        const bool carry=part>0&&h.continues(part-1);
+        if(carry&&all(previous>1.f))return;
+        const bool terminal=part+1==h.levels||h.continues(part);
+        bool closed=false;
         for(int i=begin;i<=limit;i++){
             // Later maxima cannot affect this camera once the entire
             // group is above its most elevated ray.
-            if(all(edge>h.key.lens.upper))break;
-            // Only the last tier can end here. Retain all coarse
-            // pressures, including those used for direct light.
-            if(part+1==h.levels&&i>begin&&!(i%8)&&all(edge>h.key.lens.ceiling)&&
-                sealed(h,next,group,i-1,t0,h.key.lens.ceiling))break;
+            if(all(edge>h.key.lens.upper)){closed=true;break;}
+            // The original final tier still ends at exactly the same
+            // cell, including the cell after an internal handoff.
+            if(terminal&&(carry||i>begin)&&!(i%8)&&all(edge>h.key.lens.ceiling)&&
+                sealed(h,next,group,i-1,t0,h.key.lens.ceiling)){closed=true;break;}
             int at=column+stripe*(i-h.firstSample+1);
             F raw=_mm512_loadu_ps(h.samples.get()+at);
             F t1=radius(i);
@@ -278,7 +284,21 @@ struct Fine {
             previous=raw;
             t0=t1;
         }
-        prior[group]=previous;
+        prior[group]=closed&&h.continues(part)?F(2.f):previous;
+        if(!closed&&h.continues(part)){
+            // save() can extend only the latest chord. Move that whole
+            // chord and its admissible slope interval forward before
+            // publishing this prefix. A query arriving on that chord
+            // asks for the next tier through rise(), in the usual way.
+            for(int j=0;j<lanes;j++){
+                auto& from=next[j];
+                if(from.knots.empty())continue;
+                auto& to=spine[part+1][group*lanes+j];
+                to.knots.push_back(from.knots.back());
+                to.low=from.low;to.high=from.high;
+                from.knots.pop_back();
+            }
+        }
     }
     // A crossing is valid from the preceding maximum (inclusive)
     // up to this rise's endpoint (exclusive). Keep the last left

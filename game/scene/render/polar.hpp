@@ -127,7 +127,16 @@ struct Horizon {
     int ridgeEnd=0;
     static constexpr int tiers=6;
     int boundaryRow[tiers],levels=0;
-    int through(int part)const{return boundaryRow[part];}
+    // A negative entry is an internal publication point inside a
+    // longer geometric tier. Everything already sealed can be read,
+    // while the last open segment continues under the next owner.
+    bool continues(int part)const{return boundaryRow[part]<0;}
+    int through(int part)const{return continues(part)?~boundaryRow[part]:boundaryRow[part];}
+    int covering(int row)const{
+        int part=0;
+        while(part+1<levels&&through(part)<row)++part;
+        return part;
+    }
     int beginAt(int part)const{return part?through(part-1)+1:firstSample;}
     int certificate(int part)const{
         return through(part)-(bands&&part+1<levels?lightRows:0);
@@ -358,8 +367,9 @@ struct Horizon {
         int start=key.lens.grid==1024?
             ((key.lens.pole*1024+key.lens.base+first)/2)&(spokes-1):spokes/4+first/2;
         int left=start/lanes,right=((start+lanes/2+1)&(spokes-1))/lanes;
-        parent.ready(left,part);
-        if(right!=left)parent.ready(right,part);
+        const int parentPart=parent.covering(limit);
+        parent.ready(left,parentPart);
+        if(right!=left)parent.ready(right,parentPart);
         auto at=[&](int i){
             i&=spokes-1;
             return float(i+(i&-stripe)*(lastSample-firstSample+1));
@@ -565,6 +575,24 @@ struct Horizon {
             levels+=count;
             boundaryRow[0]=head;
             if(count==2)boundaryRow[1]=next;
+        }
+        // A ray into the ground rarely needs the distant skyline.
+        // Publish two more complete, light-aligned prefixes of the
+        // last tier. These points change no radial sample positions.
+        if(f.id==0&&bands&&detail){
+            auto publish=[&](float distance){
+                if(levels>=tiers)return;
+                int first=levels==1?firstSample+blockRows-1:through(levels-2)+blockRows;
+                for(int i=first;i<lastSample;i+=blockRows){
+                    if(i-lightRows<firstSample||lattice[i-lightRows]<distance)continue;
+                    boundaryRow[levels-1]=~i;
+                    ++levels;
+                    boundaryRow[levels-1]=lastSample;
+                    break;
+                }
+            };
+            publish(3.75f*f.clearance+24.f);
+            publish(9.5f*f.clearance+54.f);
         }
         for(int p=0;p<levels;++p)searchRows[p]=solveRows(p);
         if(!kept&&relief&&bands)relief->keep(place);
