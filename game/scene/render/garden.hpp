@@ -1061,6 +1061,29 @@ struct Garden {
             }
         }
     }
+    // The projected population and the near curve use identical
+    // subdivision, including the two exposed tips of a split joint.
+    template<class Emit> static void curvedBands(Vec a,Vec b,float r0,float r1,Vec low,Vec high,
+        float start,float span,Vec d0,Vec d1,float coarse,float fine,float swell,Emit emit){
+        Vec m=step(blend(a,b,.5f),diff(d0,d1),.125f*coarse);
+        Vec dm=step(scale(diff(b,a),1.5f),add(d0,d1),-.25f);
+        Vec tone=blend(low,high,.5f);
+        float radius=.5f*(r0+r1)+coarse*swell;
+        auto half=[&](Vec p,Vec q,float rp,float rq,Vec from,Vec to,Vec dp,Vec dq,float u){
+            if(fine<.0001f){
+                emit(p,q,rp,rq,from,to,u,.5f*span,dp,dq);
+                return;
+            }
+            Vec center=step(blend(p,q,.5f),diff(dp,dq),.0625f*fine);
+            Vec tangent=step(scale(diff(q,p),3.f),add(dp,dq),-.25f);
+            Vec pigment=blend(from,to,.5f);
+            float w=.5f*(rp+rq)+.25f*fine*swell;
+            emit(p,center,rp,w,from,pigment,u,.25f*span,dp,tangent);
+            emit(center,q,w,rq,pigment,to,u+.25f*span,.25f*span,tangent,dq);
+        };
+        half(a,m,r0,radius,low,tone,d0,dm,start);
+        half(m,b,radius,r1,tone,high,dm,d1,start+.5f*span);
+    }
     // Sample a blade's cubic midrib. Derivatives are with respect to the
     // full interval. Odd vertices meet the parent chord before removal,
     // including the width and pigment carried by each of those vertices.
@@ -1078,24 +1101,10 @@ struct Garden {
         // of a grass blade or dry fibre, before subdividing the pigment.
         const bool graded=((outline>=13&&outline<=17)||outline==24||outline==25)&&kind<7&&std::abs(stress)>=.001f;
         if(graded){low=dryLeaves(low);high=dryLeaves(high);}
-        Vec m=step(blend(a,b,.5f),diff(d0,d1),.125f*coarse);
-        Vec dm=step(scale(diff(b,a),1.5f),add(d0,d1),-.25f);
-        Vec tone=blend(low,high,.5f);
-        float radius=.5f*(r0+r1)+coarse*swell;
-        auto half=[&](Vec p,Vec q,float rp,float rq,Vec from,Vec to,Vec dp,Vec dq,float u){
-            if(fine<.0001f){
-                patch(p,q,side,rp,rq,from,to,fade,phase,kind,u,.5f*span,dp,dq,outline,graded,stem);
-                return;
-            }
-            Vec center=step(blend(p,q,.5f),diff(dp,dq),.0625f*fine);
-            Vec tangent=step(scale(diff(q,p),3.f),add(dp,dq),-.25f);
-            Vec pigment=blend(from,to,.5f);
-            float w=.5f*(rp+rq)+.25f*fine*swell;
-            patch(p,center,side,rp,w,from,pigment,fade,phase,kind,u,.25f*span,dp,tangent,outline,graded,stem);
-            patch(center,q,side,w,rq,pigment,to,fade,phase,kind,u+.25f*span,.25f*span,tangent,dq,outline,graded,stem);
-        };
-        half(a,m,r0,radius,low,tone,d0,dm,start);
-        half(m,b,radius,r1,tone,high,dm,d1,start+.5f*span);
+        curvedBands(a,b,r0,r1,low,high,start,span,d0,d1,coarse,fine,swell,
+            [&](Vec p,Vec q,float rp,float rq,Vec from,Vec to,float u,float du,Vec dp,Vec dq){
+                patch(p,q,side,rp,rq,from,to,fade,phase,kind,u,du,dp,dq,outline,graded,stem);
+            });
     }
     // A partially covered edge may lie in front of another blade. Keep
     // one open interval for it, independent of the depth used by solids.

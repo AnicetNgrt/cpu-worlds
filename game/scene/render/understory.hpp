@@ -605,24 +605,105 @@ struct Sward {
     };
     Crown field;
     float heading=0.f;
+    // One description of the terminal strips. The actual field, its
+    // measured transmitted area and the visible-ribbon path all visit
+    // this description. A deleted strip has no hidden distant counterpart.
+    template<class Emit> static void terminals(Vec base,Vec knee,Vec arch,Vec tip,Vec side,float width,Emit&& emit){
+        // Use the shared secant at a joint, limiting its length when
+        // a foreshortened internode follows a long sheath.
+        auto join=[&](Vec a,Vec b,Vec c){
+            Vec u=diff(b,a),v=diff(c,b);
+            Vec m=scale(add(u,v),.5f);
+            float small=std::min(dot3(u,u),dot3(v,v));
+            float length=dot3(m,m);
+            if(length>1.591f*small)m=scale(m,std::sqrt(1.591f*small/length));
+            return m;
+        };
+        Vec first=join(base,knee,arch),last=join(knee,arch,tip);
+        Vec rootTangent=step(scale(diff(knee,base),2.f),first,-1.f);
+        Vec tipTangent=step(scale(diff(tip,arch),2.f),last,-1.f);
+        emit(base,knee,side,.381f*width,width,0,rootTangent,first,.141f*width);
+        emit(knee,arch,side,width,.692f*width,1,first,last,.066f*width);
+        emit(arch,tip,side,.692f*width,.00001f,2,last,tipTangent,.035f*width);
+    }
+    struct Projection {
+        Vec normal,east,north;
+        bladeMeasure::Census visible;
+        explicit Projection(Vec eye):normal(unit(eye)){
+            east=unit(cross3(std::abs(normal.y)<.96f?Vec{0,1,0}:Vec{1,0,0},normal));
+            north=cross3(normal,east);
+            visible.start(2.);
+        }
+        Vec project(Vec a)const{return {dot3(east,a),dot3(normal,a),dot3(north,a)};}
+        void emit(Vec a,Vec b,Vec side,float l,float r){
+            if(a.y<=-collar&&b.y<=-collar)return;
+            if(std::min(a.y,b.y)<-collar){
+                const float f=(-collar-a.y)/(b.y-a.y);
+                const Vec q=blend(a,b,f);const float m=l+(r-l)*f;
+                if(a.y<b.y){a=q;l=m;}else{b=q;r=m;}
+            }
+            Vec p=project(a),q=project(b);p.y+=2.f;q.y+=2.f;
+            const Vec white{1.f,1.f,1.f};
+            visible.emit(p,q,project(side),l,r,white,white,1.);
+        }
+        float close(){visible.finish();return float(visible.sum.area-visible.sum.total.clear);}
+        // Integral of the same four-slab coarse aperture before
+        // normalisation. Clip the chord at the real basal plane.
+        float represented(const Crown& shape)const{
+            constexpr int side=64;
+            constexpr float pitch=2.f/side;
+            F lanes;for(int i=0;i<16;++i)lanes.v[i]=i+.5f;
+            F sum=0.f;
+            for(int y=0;y<side;y++)for(int x=0;x<side;x+=16){
+                const F u=pitch*(float(x)+lanes)-1.f,v=pitch*(y+.5f)-1.f;
+                const V p=V(east)*u+V(north)*v;
+                const F disc=1.f-dot(p,p),span=sqrtF(hi(0.f,disc));
+                const V direction=-V(normal)*span;
+                F cover=0.f,offset=0.f;
+                const auto hit=[&](float phase){
+                    const auto tap=Sprays::sample(shape,p+direction*phase);
+                    const F alpha=sat(.5f+tap.density()/.048f);
+                    const F a=alpha*(.824f-.824f*cover);
+                    cover=cover+a;offset=offset+a*phase;
+                };
+                hit(-.657f);hit(-.316f);hit(.028f);hit(.379f);
+                const F h=offset/hi(.00001f,cover);
+                const F altitude=p.y+direction.y*h+collar;
+                const F inside=sat(.5f+altitude/hi(.00001f,.482f*span*normal.y));
+                const F surface=inside*inside*(3.f-2.f*inside);
+                sum=sum+mask(sat(1.81f*cover-.329f)*surface,(disc>0.f)&(altitude>0.f));
+            }
+            float total=0.f;
+            for(int i=0;i<16;++i)total+=sum.v[i];
+            return pitch*pitch*total;
+        }
+    };
+    void observe(){
+        float seen=0.f,bulk=0.f;
+        constexpr int rays=16;
+        // Equal solid angles over the sky hemisphere. A real ground
+        // occlusion is resolved before the directional reduction.
+        for(int i=0;i<rays;i++){
+            const float up=(i+.5f)/rays,flat=std::sqrt(1.f-up*up),a=2.39996323f*i;
+            Projection measure({flat*std::cos(a),up,flat*std::sin(a)});
+            for(int j=0;j<count;j++){
+                const auto& q=culms[j];
+                const float width=fibre()?std::clamp(q.width,.0015f,.005f):q.width;
+                terminals(q.base,q.knee,q.arch,q.tip,q.across,width,[&](Vec p,Vec t,Vec side,float l,float r,int,Vec d0,Vec d1,float swell){
+                    curvedBands(p,t,l,r,{}, {},0.f,1.f,d0,d1,1.f,1.f,swell,
+                        [&](Vec a,Vec b,float left,float right,auto...){measure.emit(a,b,side,left,right);});
+                });
+            }
+            seen+=measure.close();
+            bulk+=measure.represented(field);
+        }
+        field.projected=seen*(2.f/(3.14159265f*rays));
+        field.packing=bulk>0.f?seen/bulk:0.f;
+    }
     void grow(int variant){
         Dice roll{mixBits(uint32_t(variant+1)*973043u)};
         const Habit& form=shape[variant>>3];
         field.cure=.571f*form.straw;
-        // Projected area of the three connected ribbons per culm,
-        // integrated over all eight stands of this architecture.
-        // See the ground-clipped orthographic projection assay.
-        constexpr float packing[]={.994f,.998f,.958f,.936f};
-        constexpr float projectedArea[]={.50554f,.51303f,.45204f,.55913f};
-        field.packing=packing[variant>>3];
-        // The radial kernel integrates to pi/2. Store the measured
-        // area of the full sagittal silhouettes, including occlusion.
-        field.projected=projectedArea[variant>>3]*(2.f/3.14159265f);
-        if(fibre()){
-            constexpr float coverage[]={.738f,.763f,.719f,.803f};
-            field.packing*=coverage[variant>>3];
-            field.projected*=.558f;
-        }
         float phi=roll()*6.283185307f;
         heading=phi;
         Crown::Tissue tissue;
@@ -703,12 +784,11 @@ struct Sward {
                     // still controls when a daughter shoot separates.
                     culms[count++]={base,knee,arch,tip,across,width,tone,angle};
                     float gain=.749f+.57f*tone;
-                    tissue.band(base,knee,across,width*.381f,width,.234f,.458f*gain);
-                    tissue.band(knee,arch,across,width,width*.692f,.458f*gain,.818f*gain);
-                    tissue.band(arch,tip,across,width*.692f,.00001f,.818f*gain,gain);
-                    fold.band(base,knee,across,width*.381f,width);
-                    fold.band(knee,arch,across,width,width*.692f);
-                    fold.band(arch,tip,across,width*.692f,.00001f);
+                    const float light[]={.234f,.458f*gain,.818f*gain,gain};
+                    terminals(base,knee,arch,tip,across,width,[&](Vec a,Vec b,Vec side,float l,float r,int i,auto...){
+                        tissue.band(a,b,side,l,r,light[i],light[i+1]);
+                        fold.band(a,b,side,l,r);
+                    });
                     // A narrow ribbon can miss neighbouring field samples.
                     // Bound the loss by opening the field at the ligule
                     // by 0.27 voxel, tapering to 0.10 at the awn. Only the
@@ -785,6 +865,7 @@ struct Sward {
         }
         field.receive(tissue);
         field.pack(distances,fold);
+        observe();
     }
     static const Sward& model(uint32_t seed){
         static Sward meadow[variants];
@@ -1031,19 +1112,6 @@ void tussock(Vec root,Vec up,float zone,float fade,Dice dice,float distance,floa
         float beat=currentWind.flutter(arch,leaf.phase);
         Vec tip=Wind::bendTo(arch,world(leaf.tip),scale(flow,.084f*h*beat));
         Vec across=step(step(scale(east,leaf.across.x),north,leaf.across.z),axis,leaf.across.y);
-        // Use the shared secant at a joint, limiting its length when
-        // a foreshortened internode follows a long sheath.
-        auto join=[&](Vec a,Vec b,Vec c){
-            Vec u=diff(b,a),v=diff(c,b);
-            Vec m=scale(add(u,v),.5f);
-            float small=std::min(dot3(u,u),dot3(v,v));
-            float length=dot3(m,m);
-            if(length>1.591f*small)m=scale(m,std::sqrt(1.591f*small/length));
-            return m;
-        };
-        Vec first=join(start,knee,arch),last=join(knee,arch,tip);
-        Vec rootTangent=step(scale(diff(knee,start),2.f),first,-1.f);
-        Vec tipTangent=step(scale(diff(tip,arch),2.f),last,-1.f);
         if(fieldGrass&&look==3u&&i%3==1)continue;      // an old tuft has lost a third of its shoots
         const float radius=fibre?std::clamp(leaf.width*r*slim,.0015f,.005f):leaf.width*r*slim;
         float width=radius*(fill+(1.f-fill)*leading);
@@ -1054,12 +1122,12 @@ void tussock(Vec root,Vec up,float zone,float fade,Dice dice,float distance,floa
         Vec sheath=scale(grass.field.age(leaf.knee,light,tone),inner);
         Vec green=scale(grass.field.age(leaf.arch,light,tone),outer);
         light=grass.field.age(leaf.tip,light,tone);
-        curvedPatch(start,knee,across,width*.381f,width,scale(ink,heart),sheath,show,leaf.phase,
-                    1,0,.31f,rootTangent,first,coarse,fine,width*.141f,profile,fibre);
-        curvedPatch(knee,arch,across,width,width*.692f,sheath,green,show,leaf.phase,
-                    1,.31f,.37f,first,last,coarse,fine,width*.066f,profile,fibre);
-        curvedPatch(arch,tip,across,width*.692f,.00001f,green,light,show,leaf.phase,
-                    1,.68f,.32f,last,tipTangent,coarse,fine,width*.035f,profile,fibre);
+        const Vec joints[]={scale(ink,heart),sheath,green,light};
+        constexpr float u[]={0.f,.31f,.68f},span[]={.31f,.37f,.32f};
+        Sward::terminals(start,knee,arch,tip,across,width,[&](Vec a,Vec b,Vec side,float l,float r,int j,Vec d0,Vec d1,float swell){
+            curvedPatch(a,b,side,l,r,joints[j],joints[j+1],show,leaf.phase,1,u[j],span[j],d0,d1,
+                        coarse,fine,swell,profile,fibre);
+        });
     }
 }
 inline void thicket(const Blade& b,V d,F pixel,V& color,F& depth,F t,F dist,F inv)const{
@@ -1137,7 +1205,7 @@ inline void thicket(const Blade& b,V d,F pixel,V& color,F& depth,F t,F dist,F in
     F surface=cut*cut*(3.f-2.f*cut);
     s=s-.241f*(1.f-cut);
     distance=t+span*s;
-    F alpha=mask(measured*(b.fade*pose.volume)*surface,
+    F alpha=mask(sat(measured*(b.fade*pose.volume)*surface),
                  visible&(distance<depth*1.e6f));
     // A subpixel shoot may be the only sample in this packet. Preserve
     // its measured opacity even when adjacent rays see empty ground.
