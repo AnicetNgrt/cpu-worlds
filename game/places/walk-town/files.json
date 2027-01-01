@@ -80,6 +80,7 @@
 "k/civ/structure/shop-fronts.hpp": "places/lights/kit-jd/civ/structure/shop-fronts.hpp",
 "k/civ/structure/shore_use.hpp": "places/lights/kit-jd/civ/structure/shore_use.hpp",
 "k/civ/structure/skin.hpp": "places/skylight-city/kit/civ/structure/skin.hpp",
+"k/civ/structure/civ-slabs.hpp": "traffic/structure/civ-slabs.hpp",
 "k/civ/structure/solid.hpp": "traffic/structure/solid.hpp",
 "k/civ/structure/steps.hpp": "places/moon-capital/kit/civ/structure/steps.hpp",
 "k/civ/structure/sure.hpp": "traffic/structure/sure.hpp",

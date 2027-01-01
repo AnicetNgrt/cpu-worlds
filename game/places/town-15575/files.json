@@ -102,6 +102,7 @@
 "kit-mlq1/civ/structure/shop-fronts.hpp": "places/town-15466/kit/civ/structure/shop-fronts.hpp",
 "kit-mlq1/civ/structure/shore_use.hpp": "places/lights/kit-jd/civ/structure/shore_use.hpp",
 "kit-mlq1/civ/structure/skin.hpp": "places/carved-town/kit-pel/civ/structure/skin.hpp",
+"kit-mlq1/civ/structure/civ-slabs.hpp": "traffic/structure/civ-slabs.hpp",
 "kit-mlq1/civ/structure/solid.hpp": "places/town-15466/kit/civ/structure/solid.hpp",
 "kit-mlq1/civ/structure/steps.hpp": "places/town-15466/kit/civ/structure/steps.hpp",
 "kit-mlq1/civ/structure/sure.hpp": "traffic/structure/sure.hpp",

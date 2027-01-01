@@ -1,4 +1,5 @@
 #pragma once
+#include "civ-slabs.hpp"
 // Exact solids for structures. The first five kinds are those of the game's
 // render/habitat-geometry.hpp with the same eight shape numbers. The last three
 // are new and hollow: a convex body less one or two convex voids. Every kind lies in
@@ -105,9 +106,6 @@ struct Quad {
         const double half=std::sqrt(left/A);a=mid-half;b=mid+half;return true;
     }
 };
-inline void slabs(Span& s,P p,P d){
-    s.plane({1,0,0},1,p,d);s.plane({-1,0,0},1,p,d);s.plane({0,1,0},1,p,d);s.plane({0,-1,0},1,p,d);s.plane({0,0,1},1,p,d);s.plane({0,0,-1},1,p,d);
-}
 // Where a ray first comes within R of the parabola k, after `at` and up to `end`; for rays that run so close along a bar that stepping does not get there. Ends always.
 // The bar is all balls round points v of its curve. How far a ball's middle lies from the ray, squared, is a polynomial H of degree four in v, so H < R*R holds on two stretches of v at most,
 // and on each of them the balls cover ONE stretch of the ray, which starts at the smallest entry into a ball. f: the ray at t=0, g: its direction, in metres of the frame u v w.

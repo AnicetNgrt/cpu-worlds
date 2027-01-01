@@ -73,6 +73,7 @@
 "kit/civ/structure/pieces.hpp": "places/ice-city/kit/civ/structure/pieces.hpp",
 "kit/civ/structure/rooms.hpp": "places/ice-city/kit/civ/structure/rooms.hpp",
 "kit/civ/structure/skin.hpp": "places/ice-city/kit/civ/structure/skin.hpp",
+"kit/civ/structure/civ-slabs.hpp": "traffic/structure/civ-slabs.hpp",
 "kit/civ/structure/solid.hpp": "places/ice-city/kit/civ/structure/solid.hpp",
 "kit/civ/structure/steps.hpp": "places/ice-city/kit/civ/structure/steps.hpp",
 "kit/civ/structure/town.hpp": "places/ice-city/kit/civ/structure/town.hpp",

@@ -105,6 +105,7 @@
 "kit/civ/structure/shore_use.hpp": "places/lights/kit-jd/civ/structure/shore_use.hpp",
 "kit/civ/structure/skin.hpp": "places/cloud-ring/kit/civ/structure/skin.hpp",
 "kit/civ/structure/sky-city.hpp": "places/cloud-ring/kit/civ/structure/sky-city.hpp",
+"kit/civ/structure/civ-slabs.hpp": "traffic/structure/civ-slabs.hpp",
 "kit/civ/structure/solid.hpp": "traffic/structure/solid.hpp",
 "kit/civ/structure/steps.hpp": "places/cloud-ring/kit/civ/structure/steps.hpp",
 "kit/civ/structure/sure.hpp": "traffic/structure/sure.hpp",

@@ -1,4 +1,5 @@
 #pragma once
+#include "civ-slabs.hpp"
 // Exact solids for structures. The first five kinds are those of the game's
 // render/habitat-geometry.hpp with the same eight shape numbers. The last three
 // are new and hollow: a convex body less one or two convex voids. Every kind lies in
@@ -68,9 +69,6 @@ struct Quad {
         const double half=std::sqrt(left/A);a=mid-half;b=mid+half;return true;
     }
 };
-inline void slabs(Span& s,P p,P d){
-    s.plane({1,0,0},1,p,d);s.plane({-1,0,0},1,p,d);s.plane({0,1,0},1,p,d);s.plane({0,-1,0},1,p,d);s.plane({0,0,1},1,p,d);s.plane({0,0,-1},1,p,d);
-}
 // First entry into the solid after `from`. A ray that starts inside solid matter finds nothing.
 inline bool meet(const Solid& q,P o,P dir,double from,double to,double& t,P& normal){
     const P e=o-q.c,p{e.dot(q.u)/q.h.x,e.dot(q.v)/q.h.y,e.dot(q.w)/q.h.z},d{dir.dot(q.u)/q.h.x,dir.dot(q.v)/q.h.y,dir.dot(q.w)/q.h.z};

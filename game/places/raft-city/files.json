@@ -116,6 +116,7 @@
 "kit/civ/structure/skin.hpp": "places/raft-city/kit/civ/structure/skin.hpp",
 "kit/civ/structure/sky-city.hpp": "places/raft-city/kit/civ/structure/sky-city.hpp",
 "kit/civ/structure/slim.hpp": "places/raft-city/kit/civ/structure/slim.hpp",
+"kit/civ/structure/civ-slabs.hpp": "traffic/structure/civ-slabs.hpp",
 "kit/civ/structure/solid.hpp": "traffic/structure/solid.hpp",
 "kit/civ/structure/steps.hpp": "places/raft-city/kit/civ/structure/steps.hpp",
 "kit/civ/structure/sure.hpp": "traffic/structure/sure.hpp",

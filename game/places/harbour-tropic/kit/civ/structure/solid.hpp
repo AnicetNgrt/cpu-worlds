@@ -1,4 +1,5 @@
 #pragma once
+#include "civ-slabs.hpp"
 // Exact solids for structures. The first five kinds are those of the game's
 // render/habitat-geometry.hpp with the same eight shape numbers. The last three
 // are new and hollow: a convex body less one or two convex voids. Every kind lies in
@@ -73,9 +74,6 @@ struct Quad {
         const double half=std::sqrt(left/A);a=mid-half;b=mid+half;return true;
     }
 };
-inline void slabs(Span& s,P p,P d){
-    s.plane({1,0,0},1,p,d);s.plane({-1,0,0},1,p,d);s.plane({0,1,0},1,p,d);s.plane({0,-1,0},1,p,d);s.plane({0,0,1},1,p,d);s.plane({0,0,-1},1,p,d);
-}
 #ifdef CIV_FOUR
 // Four numbers at once. Same operations in the same order as the plain lines, so the same bits; the fourth lane is never read.
 namespace four {

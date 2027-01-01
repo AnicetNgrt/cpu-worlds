@@ -105,6 +105,7 @@
 "kit-jr/civ/structure/shop-fronts.hpp": "places/lights/kit-jd/civ/structure/shop-fronts.hpp",
 "kit-jr/civ/structure/shore_use.hpp": "places/lights/kit-jd/civ/structure/shore_use.hpp",
 "kit-jr/civ/structure/skin.hpp": "places/lights/kit-jd/civ/structure/skin.hpp",
+"kit-jr/civ/structure/civ-slabs.hpp": "traffic/structure/civ-slabs.hpp",
 "kit-jr/civ/structure/solid.hpp": "places/town-16158/kit-jr/civ/structure/solid.hpp",
 "kit-jr/civ/structure/steps.hpp": "places/town-16158/kit-jr/civ/structure/steps.hpp",
 "kit-jr/civ/structure/sure.hpp": "traffic/structure/sure.hpp",
