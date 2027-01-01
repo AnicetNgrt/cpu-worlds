@@ -7,7 +7,8 @@ using namespace cw;
 struct Dice { uint64_t s; float operator()() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return float((s >> 40) + 1) * (1.f / 16777217.f); } };
 int main(int argc, char** argv) {
   if (argc < 5) return fprintf(stderr, "sky_tile <kind> <folder> <minute> <out.sky> [photons]\n"), 2;
-  const Kind& kind = kind_of(argv[1]); const Sky sky = sky_of(kind); auto b = std::make_unique<CloudBlock>(read_state(sky, argv[2], atoi(argv[3]))); const double photons = argc > 5 ? atof(argv[5]) : 400;
+  const std::string profile = argv[1];
+  const Kind& kind = kind_of(profile); const Sky sky = sky_of(kind); auto b = std::make_unique<CloudBlock>(read_state(sky, argv[2], atoi(argv[3]))); const double photons = argc > 5 ? atof(argv[5]) : 400;
   SkyTile t; auto& h = t.head; const int64_t n = b->n, k = h.wider; h.wide = float(b->dx); h.step = float(b->dz); h.floor = float(kind.bottom);
   // Light lost per metre. Drops: 70 in each cm3, so thicker cloud has larger ones. Ice: plates that act as grains of 35 um. Clear air: what it lacks to make cloud, as a number below 0.
   const bool ice = kind.bottom > 5000; const float least = ice ? 4e-5f : .002f;  // clouds of ice: what falls is the cloud
@@ -35,13 +36,24 @@ int main(int argc, char** argv) {
   int64_t first = b->m, seen = 0; for (int64_t l = 0; l < b->m; l++) if (layers[size_t(l)] > n * n / 20000) first = std::min(first, l), m = l + 1; for (uint8_t e : has) seen += e;
   if (first == b->m) return fprintf(stderr, "no resolved cloud in %s\n", argv[1]), 1;
   h.n = int32_t(n); h.m = int32_t(std::min((m + 2 + k - 1) / k * k, b->m / k * k)); m = h.m; h.most = std::min(most, .3f); h.rainy = wet > .0005f; h.cover = float(seen) / float(n * n); h.base = float(b->height(first)); h.top = float(b->height(m - 1)); h.wind[0] = float(b->wind[first] + kind.along);
+  const bool cirrus = profile == "cirrus";
+  if(cirrus){
+    // Falling crystals have tails above and below the source. Keep all
+    // simulated levels until transport has finished.
+    if(h.rainy || b->m%k) throw std::runtime_error("invalid ice grid");
+    h.m=int32_t(b->m); m=h.m;
+  }
   t.thick.resize(size_t(n * n * m)); t.rain.resize(h.rainy ? t.thick.size() : 0); std::vector<float> e(t.thick.size());
 #pragma omp parallel for collapse(2)
   for (int64_t l = 0; l < m; l++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) {
     const int64_t a = t.at(i, j, l); const float v = loss(i, j, l); t.thick[a] = int8_t(std::copysign(std::min(std::round(127 * std::sqrt(std::fabs(v) / h.most)), 127.f), v)); e[a] = std::max(v, 0.f);
     if (h.rainy) { const float r = falls(i, j, l); t.rain[a] = int8_t(std::min(std::round(127 * std::sqrt(r / (h.most * .01f))), 127.f)); e[a] += r; }
   }
-  if (std::string(kind.name)=="cirrus") disperse(*b,t,e);
+  if(cirrus){
+    disperse(*b,t,e);
+    trimIce(t,e);
+    m=h.m;
+  }
   b.reset(); printf("cover %.2f, base %.0f m, top %.0f m, thickest %.3f per m, rain %.4f\n", h.cover, h.base, h.top, most, wet); fflush(stdout);
   // The light: photons go straight until they meet a drop, turn as large drops turn light, and go on until they leave through the top or the floor.
   const int64_t N = n / k, M = m / k; std::vector<float> peak(size_t(N * N * M), 0.f), all(peak.size(), 0.f);

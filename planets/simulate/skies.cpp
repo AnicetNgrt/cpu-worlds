@@ -1,5 +1,6 @@
 // Grows one kind of sky (skies.hpp) in a block whose sides are joined, first in wide cells, then the whole block again in cells half as wide.
 // skies <kind> start <folder> <cells along a side> <layers> <tile level> <minutes>
+// skies <kind> eddy <folder> <minute>     continues the same grid through another minute of turbulent mixing
 // skies <kind> finer <folder> <minute> <layers> <minutes>     goes on from state-<minute>.raw; writes into the folder of its own level
 #include <memory>
 #include <sys/stat.h>
@@ -18,8 +19,19 @@ static void run(CloudBlock& b, const Kind& kind, const std::string& folder, doub
   printf("%s\n", path.c_str());
 }
 int main(int argc, char** argv) {
-  const std::string how = argc > 2 ? argv[2] : ""; if (!(how == "start" && argc == 8) && !(how == "finer" && argc == 7)) return fprintf(stderr, "skies <kind> start <folder> <cells> <layers> <level> <minutes>\nskies <kind> finer <folder> <minute> <layers> <minutes>\n"), 2;
-  const Kind& kind = kind_of(argv[1]); const Sky sky = sky_of(kind); const std::string folder = argv[3];
+  const std::string how = argc > 2 ? argv[2] : ""; if (!(how == "start" && argc == 8) && !(how == "finer" && argc == 7) && !(how == "eddy" && argc == 5)) return fprintf(stderr, "skies <kind> start <folder> <cells> <layers> <level> <minutes>\nskies <kind> finer <folder> <minute> <layers> <minutes>\nskies <kind> eddy <folder> <minute>\n"), 2;
+  const std::string profile = argv[1];
+  const Kind& kind = kind_of(profile); const Sky sky = sky_of(kind); const std::string folder = argv[3];
+  if (how == "eddy") {
+    if (profile != "land" && profile != "marine")
+      return fprintf(stderr, "eddy requires a land or marine mixed layer\n"), 2;
+    const int minute = atoi(argv[4]);
+    auto b = read_state(sky, folder, minute);
+    blow(b, kind);
+    reconstruct(b);
+    run(b, kind, folder, minute, 1, false);
+    return 0;
+  }
   if (how == "finer") {
     const int minute = atoi(argv[4]); auto a = std::make_unique<CloudBlock>(read_state(sky, folder, minute)); for (int v = 0; v < a->kinds; v++) a->borders(a->now[v], v == W);
     CloudBlock b(sky, a->n * 2, atoi(argv[5]), a->level + 1, 0, 0, 0); blow(b, kind);

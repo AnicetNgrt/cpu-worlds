@@ -105,9 +105,13 @@ make cloud_ground mesoscale ridge_cloud sky_mixing cloud_prefix
 python3 live/pelagos_fronts.py d7800cf8b034332e-skies-of-pelagos.near weather-15776.bin skies-of-pelagos.near --data "$CPUW_DATA"
 ```
 
-The [convection recipe](pelagos_convection.py) uses that forecast as its input. It keeps the weather map and six other cloud types intact. It grows separate land and marine boundary layers using variations in vapour, surface energy exchange and wind shear. Clouds of different areas lose cover according to their peak optical depth within each size class. In the high layer, ice settles through winds that change with height. A distribution of crystal fall speeds spreads its optical cross section while preserving the unquantised column integral over the whole periodic box.
+The [convection recipe](pelagos_convection.py) uses that forecast as its input. It keeps the weather map and six other cloud types intact. It grows separate land and marine boundary layers using variations in vapour, surface energy exchange and wind shear. Clouds of different areas lose cover according to their peak optical depth within each size class.
 
-Each simulation advances on three grids covering the same 30.7 km square. The final horizontal cells are about 60 m wide. The simulations, crystal transport and 25 photon fields run on the build machine. The game reads the same volume format and uses the forecast to place and advect the clouds. For a faster rebuild, pass `--tiles DIR` with the three verified simulation outputs `land.sky`, `marine.sky` and `cirrus.sky`.
+After 90 simulated minutes, the land solver restores two bands of velocity fluctuations at fixed mean and energy per component and level. It projects the velocity, then moves heat, vapour and condensate for a further minute.
+
+In the high layer, ice settles through winds that change with height. The solver adds internal waves on the last refinement and lets them carry moisture. A distribution of fall speeds spreads the crystals. Locally rising air feeds fall streaks, with the same mass removed from neighbouring ice in each layer. The optical calculation uses an equivalent-sphere radius of 22 to 75 microns assuming 65 crystals per litre. The number and size limits are model assumptions.
+
+Each simulation advances on three successive grids. The land regime covers a 15.3 km square with a final spacing of 30 m. The other regimes cover a 30.7 km square with a final spacing of 60 m. The simulations, crystal transport and 25 photon fields run on the build machine. The game reads the same volume format and uses the forecast to place and advect the clouds. For a faster rebuild, pass `--tiles DIR` with the three verified simulation outputs `land.sky`, `marine.sky` and `cirrus.sky`.
 
 ```sh
 make ridge_cloud sky_mixing cloud_prefix
