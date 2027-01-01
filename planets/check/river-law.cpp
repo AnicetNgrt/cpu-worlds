@@ -64,6 +64,21 @@ int main() {
     assert(incisionGrade(.01,1.,2.)==.01);
     assert(incisionGrade(1.e-9,0.,0.)==1.e-9);
     assert(incisionGrade(.01,1.,0.)==0.);
+    // A steepening reach opens from the same section that entered
+    // it. The next reach gets the entire cut even on level ground.
+    Basin incoming{300.,.08},bend;
+    bend.join(incoming);
+    bend.route(1.,180.,.02);
+    const auto arriving=section(180.,1.,incoming),enter=section(180.,1.,bend.inlet()),leave=section(180.,1.,bend);
+    assert(arriving.open==enter.open && enter.open<17. && leave.open==180.);
+    assert(enter.width==leave.width && enter.discharge==leave.discharge);
+    Basin flat;
+    flat.join(bend);
+    flat.route(1.,180.,0.);
+    assert(section(180.,0.,flat.inlet()).open==leave.open);
+    assert(section(180.,0.,flat).open==leave.open);
+    // Geometry-only fallbacks keep the existing channel at both ends.
+    assert(section(180.,0.,Basin{180.,1.}.inlet()).open==180.);
     // A vanishing gradient must not shrink the routed catchment.
     Basin tributary;
     for(int i=0;i<1000;i++) {

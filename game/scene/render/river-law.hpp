@@ -16,12 +16,16 @@ inline double incisionGrade(double grade,double drop,double aboveSea){
     return drop>aboveSea&&drop>0.?grade*std::max(0.,aboveSea)/drop:grade;
 }
 struct Basin {
-    double rain=0.,channel=0.;
+    // The local grade acts over the outgoing reach. Its upstream
+    // end inherits the incision of the branches that arrive there.
+    double rain=0.,channel=0.,entering=channel;
+    Basin inlet()const{return {rain,entering};}
     void join(Basin b){
         rain+=b.rain;
         channel=std::max(channel,b.channel);
     }
     void route(double local,double q,double grade){
+        entering=channel;
         rain+=local;
         const double power=std::sqrt(CELL*q)*std::min(.05,grade);
         channel=std::max(channel,fade((power-.009)/.007));

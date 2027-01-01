@@ -2058,7 +2058,9 @@ struct Tile {
             const double f=soil*free(p),g=soil*free(e);
             if(f<=0.&&g<=0.)continue;
             const auto b=upstream(a);
-            const auto l=law::section(q,a.level,b),h=law::section(r,double(a.level)+a.dz,b);
+            // Interpolate the open flow between the entering and leaving
+            // sections. Do not apply a new cut all at once at the node.
+            const auto l=law::section(q,a.level,b.inlet()),h=law::section(r,double(a.level)+a.dz,b);
             const double w0=1.+f*(l.width-1.),w1=1.+g*(h.width-1.),s0=1.+f*(l.discharge-1.),s1=1.+g*(h.discharge-1.);
             const double j0=a.jet*w0,j1=(double(a.jet)+a.dJet)*w1;
             const double o0=q+f*(l.open-q),o1=r+g*(h.open-r);
