@@ -15,6 +15,10 @@
 #include <vector>
 #include <exception>
 #include <thread>
+#include <future>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 // Every crown form is a fact of its species and seed. Built on first sight, one
 // thread makes it and all others who meet such a tree wait: a machine that gets
 // a new piece of the picture stood still. Make all of them before the first job.
@@ -65,7 +69,34 @@ inline void civ_leaves(){
 extern "C" bool peri_civ_prepare(){
     civ_forms();
     civ_leaves();
-    if(!::civ::on())return true;
+    // Build the immutable weather volume once, before a camera can
+    // enter sky() inside a render team. There the inner OpenMP work
+    // would be serial and every ray would wait on the same static.
+    // Preparation of the town index and the volume are independent.
+    // Keep the worker's own team settings and join before admission.
+#ifdef _OPENMP
+    const int lanes=std::min(4,omp_get_max_threads());
+#else
+    const int lanes=1;
+#endif
+    auto atmosphere=std::async(std::launch::async,[lanes]{
+#ifdef _OPENMP
+        omp_set_num_threads(lanes);
+#endif
+        const auto* path=std::getenv("PERI_NEAR_SKY");
+        if(!path||!*path)return true;
+        const auto begun=std::chrono::steady_clock::now();
+        try{
+            if(!peri::nearsky::there())return false;
+        }catch(const std::exception& e){
+            std::fprintf(stderr,"PERI_NEAR_SKY preparation failed: %s\n",e.what());
+            return false;
+        }
+        const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-begun);
+        std::fprintf(stderr,"PERI_NEAR_SKY ready in %.2f s on %d lanes\n",elapsed.count(),lanes);
+        return true;
+    });
+    if(!::civ::on())return atmosphere.get();
 #ifdef CIV_HAS_CABLE
     // Nothing is shared between the elevator and the places; it only reads settings. An exception waits here for join() and is thrown again on this thread.
     struct Beside {std::thread run;double t=0;std::exception_ptr bad;bool on=false;~Beside(){if(run.joinable())run.join();}} beside;
@@ -99,6 +130,7 @@ extern "C" bool peri_civ_prepare(){
 #ifdef CIV_HAS_CABLE
     if(beside.on){beside.run.join();if(beside.bad)std::rethrow_exception(beside.bad);}const double t=beside.on?beside.t:peri::cabledraw::warm();if(t<0)good=false;if(t)std::fprintf(stderr,"PERI_CIV elevator: %s, %.1f s\n",t<0?"FAILED":"ready",t);
 #endif
+    if(!atmosphere.get())return false;
     peri::starttables::all();
     if(good)peri::towntables::all(places);places.clear();
     malloc_trim(0);civtrim::begin();return good;
