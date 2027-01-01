@@ -12,7 +12,7 @@ template<class Map,class Field> int peri_share_sky(const Map& sky,const Field& f
     const auto& stars=field.census.objects;
     const auto& offsets=field.index.offsets;
     const auto& ids=field.index.ids;
-    static_assert(sizeof(sky.map)==4096u*4096u*4u);
+    static_assert(sizeof(sky.packed())==4096u*4096u*4u);
     static_assert(sizeof(stars[0])==48 && sizeof(offsets[0])==4 && sizeof(ids[0])==4);
     if(stars.empty() || stars.size()>2000000u || ids.size()>32000000u ||
        offsets.size()!=6*288*288+1 || offsets[0] || offsets.back()!=ids.size())return -1;
@@ -29,7 +29,7 @@ template<class Map,class Field> int peri_share_sky(const Map& sky,const Field& f
         }
         return true;
     };
-    if(put(h,sizeof(h)) && put(sky.map,sizeof(sky.map)) &&
+    if(put(h,sizeof(h)) && put(sky.packed(),sizeof(sky.packed())) &&
        put(stars.data(),stars.size()*48) && put(offsets.data(),offsets.size()*4) &&
        put(ids.data(),ids.size()*4) && lseek(fd,0,SEEK_SET)==0)return fd;
     close(fd);

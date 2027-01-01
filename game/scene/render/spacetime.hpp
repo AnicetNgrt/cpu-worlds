@@ -292,7 +292,7 @@ struct Observer {
             auto rot=rotate(sel(beyond,phi,0));
             V remote=norm(E*rot.c+p*rot.s);
             const V global=lightVector(axes.x)*remote.x+lightVector(axes.y)*remote.y+lightVector(axes.z)*remote.z;
-            const V diffuse=photometry::diffuse(maps.sky.sample(global).c)*starlight;
+            const V diffuse=photometry::diffuse(maps.sky.sample(global,pixel))*starlight;
             const V sky=sources.linear(remote,pixel,diffuse)*(v*v*v*v);
             const V points=image?image->sample()*starlight:V(0);
             result=mask((sky+points)*trans,beyond);

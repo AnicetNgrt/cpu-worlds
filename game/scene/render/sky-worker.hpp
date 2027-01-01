@@ -10,7 +10,6 @@
 #include <immintrin.h>
 #include "sky-native.hpp"
 namespace peri::sky_worker {
-extern "C" void worker_peri_atlas16(const void*,void*,size_t,const void*);
 extern "C" void worker_peri_starsincident16(const void*,void*,size_t,const void*,const void*);
 extern "C" void worker_peri_stars16(const void*,void*,size_t,const void*);
 extern "C" void worker_peri_giant16(const void*,void*,size_t,const void*);
@@ -57,7 +56,7 @@ inline bool span(const Atlas<4096>& map,const Stars& stars,const Eye* eye,const 
     if(sheet&&(x<sheet->box.left||x+64>sheet->box.right||y<sheet->box.top||
                y>=sheet->box.bottom||(x-sheet->box.left)%16))return false;
     alignas(64) Ray ray[4];
-    alignas(64) V dirs[4],original[4];
+    alignas(64) V original[4];
     alignas(64) Material texel[4];
     for(int i=0;i<4;i++){
         const V d=norm(row+right*((lanes+F(2*(x+i*16)-w))*pixel));
@@ -67,9 +66,9 @@ inline bool span(const Atlas<4096>& map,const Stars& stars,const Eye* eye,const 
             const V delta=sky-V(sky.x.v[8],sky.y.v[8],sky.z.v[8]);
             if(any(dot(delta,delta)>sq(F(.00825f))))return false;
         }
-        original[i]=d;dirs[i]=sky;ray[i]={sky,width};
+        original[i]=d;ray[i]={sky,width};
     }
-    worker_peri_atlas16(dirs,texel,4,map.map);
+    for(int i=0;i<4;i++)texel[i]={map.sample(ray[i].d,ray[i].width),F(0)};
     if(!sheet){
         const Index grid{stars.index.offsets.data(),stars.index.ids.data(),stars.census.objects.data()};
         worker_peri_starsincident16(ray,out,4,&grid,texel);
@@ -107,4 +106,3 @@ inline bool procedural(const Giant& g,V d,F pixel,V& color,F& depth,F rings){
 }
 }
 #endif
-

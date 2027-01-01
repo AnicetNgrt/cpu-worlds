@@ -68,7 +68,7 @@ inline V sky(const Maps& maps,V d,F pixel
              ,const V* terrain=nullptr,const F* relief=nullptr){
     const V stars=inertial(d);
     const auto* detector=ephemeris::travelling()?&orbitmap::observer.detector:nullptr;
-    const V atlas=maps.sky.sample(stars).c;
+    const V atlas=maps.sky.sample(stars,pixel);
 #ifdef PERI_PACKED_SKY
     const V background=sheet?
         photometry::diffuse(atlas)+sheet->render(stellar::field(),stars,pixel,*detector,x,y):
