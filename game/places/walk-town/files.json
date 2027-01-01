@@ -120,6 +120,7 @@
 "k/civ/worlds/engine/wood.hpp": "places/walk-town/k/civ/worlds/engine/wood.hpp",
 "k/civ/worlds/n2/script.hpp": "cable/src/civ-cable-script.hpp",
 "r/civ-piece.hpp": "scene/render/civ-piece.hpp",
+"r/civ-scatter.hpp": "scene/render/civ-scatter.hpp",
 "r/carved.hpp": "places/raft-city/kit/civ/fleet/engine/carved.hpp",
 "r/circuit.hpp": "places/ships/kit/civ/fleet/engine/circuit.hpp",
 "r/civ-ahead.hpp": "places/ice-city/tree/render/civ-ahead.hpp",

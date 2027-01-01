@@ -148,6 +148,7 @@
 "sky-1/civ-skybake.hpp": "places/ships/sky-1/civ-skybake.hpp",
 "tree/core.h": "scene/core.h",
 "tree/render/civ-piece.hpp": "scene/render/civ-piece.hpp",
+"tree/render/civ-scatter.hpp": "scene/render/civ-scatter.hpp",
 "tree/render/civ-ahead.hpp": "places/skylight-city/tree/render/civ-ahead.hpp",
 "tree/render/civ-bedform.hpp": "scene/render/civ-bedform.hpp",
 "tree/render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",

@@ -1,4 +1,5 @@
 #include "civ-piece.hpp"
+#include "civ-scatter.hpp"
 #include "civ-far-shared.hpp"
 #include <malloc.h>
 #define PERI_CIV_PRIME_ROOM 1
@@ -2895,8 +2896,7 @@ if(spread>1){      // a pane shows this wall sharply: its light from around is t
                 sky=sky+P{left.x*in.x,left.y*in.y,left.z*in.z}*part;for(int k=0;k<2;++k)suns[k]=suns[k]+P{left.x*lit_[k].x,left.y*lit_[k].y,left.z*lit_[k].z}*part;}
             return false;}
         const P mu=(std::abs(m.y)<.9?P{0,1,0}:P{1,0,0}).cross(m).unit(),mv=m.cross(mu);      // fixed by pixel and ray, never by chance: a still picture stays still
-        const double r1=std::fmod(.5+.7548776662*(q+1)+.31*turn+j1,1.),r2=6.2831853*std::fmod(.5+.5698402910*(q+1)+.47*turn+j2,1.),e=std::sqrt(r1);
-        on=spot;to=m*std::sqrt(1-r1)+mu*(e*std::cos(r2))+mv*(e*std::sin(r2));
+        on=spot;to=civ::scatter::next(j1,j2,q,turn).from(m,mu,mv);
     }
     return false;
 }
@@ -2944,9 +2944,7 @@ static P mirroredNight(const View& v,P from,P d,P n,P flat,P colour,double metal
 }
 static double wetness(){static const double q=std::clamp(number("PERI_CIV_WET",0)*.01,0.,1.);return q;}      // PERI_CIV_WET=0..100: rain on the paving, 0 as before
 static void turns(const View& v,int place,double& j1,double& j2){
-    // Every pixel of a 4 x 4 block has its own set of directions: with one set for all, each blocker drew a sharp outline per direction.
-    if(place&64){j1=.5;j2=0;if(v.turn){int m=0;for(int k=0;k<3;++k){const int a=place>>k&1,b=place>>(3+k)&1;m|=((a^b)<<1|b)<<(4-2*k);}j1=(m+.5)/64;j2=(m*19%64)/64.;}}      // one of 64 sets; every 4 x 4 pixels already spread over all heights and all sides
-    else{static const int order[16]={0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};const int cell=v.turn?order[place]:0;j1=v.turn?(cell+.5)/16:.5;j2=v.turn?(cell*7%16)/16.:0;}
+    civ::scatter::offsets(place,v.turn,place&64,j1,j2);
 }
 // Sky and the walls around: rays spread by the cosine. Where one meets a wall, that wall's own sunlight comes back once.
 static bool splitShade(){static const bool on=number("PERI_CIV_SHADE",0)>0;return on;}
@@ -2955,7 +2953,7 @@ static Gathered gather(const View& v,P p,P flat,int place,RadialLedger* flow=nul
     for(int n=v.open;;n=v.more){
         double free=0,upFree=0,downFree=0;int upAll=0,downAll=0;P sky{0,0,0},land{0,0,0},toward{0,0,0},back[2]{{0,0,0},{0,0,0}};
         for(int q=0;q<n;++q){
-            const double e2=(q+j1)/n,e=std::sqrt(e2),c=std::sqrt(1-e2),a=2.399963*q+.4+6.2831853*j2;const P way=flat*c+side*(e*std::cos(a))+over*(e*std::sin(a));
+            const P way=civ::scatter::start(j1,j2,q,n).from(flat,side,over);
             ++(way.y<0?downAll:upAll);
             if(!look(v,j1,j2,from,way,farNear(0),.4,q,sky,back,nullptr,splitShade()?&land:nullptr,1,3,flow))continue;
             double f_=1;if(v.far){const auto g=farLight(*v.far,from,way,(from-v.eye).size());f_=g.open;P& to_=splitShade()&&way.y<0?land:sky;to_=to_+P{g.sky[0],g.sky[1],g.sky[2]};if(flow)flow->constant(P{g.sun[0][0],g.sun[0][1],g.sun[0][2]},P{g.sun[1][0],g.sun[1][1],g.sun[1][2]});else for(int k=0;k<2;++k)back[k]=back[k]+P{g.sun[k][0],g.sun[k][1],g.sun[k][2]};}
@@ -3020,7 +3018,7 @@ static Gathered evenedWide(const View& v,int x,int y,P p,P flat){
     for(int b=1-wide;b<wide;++b){if(y+b<0||y+b>=k.h||!sameFace(smallAt(v,x,y+b),p-v.eye,flat,foot))continue;const Wide::Row* r=row(x,y+b);if(!r)continue;const double w=double(wide-std::abs(b))/wide;all+=r->all*w;for(int c=0;c<Wide::N;++c)q[c]+=r->v[c]*w;}
     if(!(all>0))return gather(v,p,flat,64|(x&7)|(y&7)<<3);Gathered g;g.p=p;g.flat=flat;g.any=true;Wide::read(q,1/all,g);return g;
 }
-// PERI_CIV_EVENFILL=1: too few neighbours on the same surface (a joint, a thin edge): look further along it, then ask 16 sets of its own.
+// PERI_CIV_EVENFILL=1: too few neighbours on the same surface (a joint, a thin edge): look further along it, then sample on the surface itself.
 static int evenFill(){static const int n=[]{const char* q=std::getenv("PERI_CIV_EVENFILL");return q?std::atoi(q):0;}();return n;}
 struct FillCount {std::atomic<long> all{0},few{0},own{0};static FillCount& it(){static FillCount c;return c;}~FillCount(){if(evenFill()>1)std::fprintf(stderr,"EVENFILL: %ld points, %ld of them with too few neighbours, %ld with rays of their own\n",all.load(),few.load(),own.load());}};
 static RadialLedger* pulseQueue(){
@@ -3044,7 +3042,7 @@ struct Lanes88 {
     // Only the basis changes from one surface to the next. These factors
     // are functions solely of the sample phase, index and bounce.
     struct Basis {
-        struct Angle { double z,x,y; };
+        using Angle=civ::scatter::Angle;
         struct Step {Angle start[7],next[2];};
         Step phase[17][6];
         Basis(){
@@ -3052,21 +3050,13 @@ struct Lanes88 {
                 double j1=i==16?.5:(i+.5)/16,j2=i==16?0:(i*7%16)/16.;
                 for(int q=0;q<6;q++){
                     Step& s=phase[i][q];
-                    for(int n=q+1;n<=6;n++){
-                        const double e2=(q+j1)/n,l=std::sqrt(e2),a=2.399963*q+.4+6.2831853*j2;
-                        s.start[n]={std::sqrt(1-e2),l*std::cos(a),l*std::sin(a)};
-                    }
-                    for(int turn=0;turn<2;turn++){
-                        const double r1=std::fmod(.5+.7548776662*(q+1)+.31*turn+j1,1.),
-                            r2=6.2831853*std::fmod(.5+.5698402910*(q+1)+.47*turn+j2,1.),mag=std::sqrt(r1);
-                        s.next[turn]={std::sqrt(1-r1),mag*std::cos(r2),mag*std::sin(r2)};
-                    }
+                    for(int n=q+1;n<=6;n++)s.start[n]=civ::scatter::sky(j1,j2,q,n);
+                    for(int turn=0;turn<2;turn++)s.next[turn]=civ::scatter::bounce(j1,j2,q,turn);
                 }
             }
         }
         const Step* at(const View& v,int place)const{
-            static const int order[16]={0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};
-            return phase[v.turn?order[place]:16];
+            return phase[v.turn?civ::scatter::order[place]:16];
         }
     };
     // One angular direction at a time. A center's floating-point sums advance
@@ -3099,7 +3089,7 @@ struct Lanes88 {
             for(int i=0;i<count;++i){
                 auto& r=state[i];auto& e=need[i];
                 const auto& a=r.phase[q].start[n];
-                auto& ray=row[i];ray.on=r.from;ray.to=e.flat*a.z+r.side*a.x+r.over*a.y;
+                auto& ray=row[i];ray.on=r.from;ray.to=a.from(e.flat,r.side,r.over);
                 ray.source=i;ray.left={1.,1.,1.};
                 (ray.to.y<0?e.entry->down:e.entry->up)[1]+=1.;
             }
@@ -3170,7 +3160,7 @@ struct Lanes88 {
                     const auto& a=r.phase[q].next[turn];
                     auto& out=row[kept++];
                     out.source=i;out.on=spot;out.left=left;
-                    out.to=m*a.z+mu*a.x+mv*a.y;
+                    out.to=a.from(m,mu,mv);
                 }
                 active=kept;
             }
@@ -3437,31 +3427,33 @@ struct Neighbourhood {
         for(auto& q:g.back)q=q*u;
     }
     bool privateSamples(const View& v,unsigned mask,const Request88* requests,Gathered* sums){
-        static thread_local Gathered values[64];
-        static thread_local Lanes88::State states[64];
+        constexpr int samples=civ::scatter::isolatedCount,group=4;
+        static_assert(samples*group<=64);
+        static thread_local Gathered values[samples*group];
+        static thread_local Lanes88::State states[samples*group];
         Lanes88 pack(v);
         if(!pack.started)return false;
         while(mask){
-            int indices[4],count=0;
+            int indices[group],count=0;
             do{
                 int i=__builtin_ctz(mask);mask&=mask-1;indices[count++]=i;
                 const auto& q=requests[i];
                 const double depth=(q.at-v.eye).size();
-                for(int j=0;j<16;j++){
+                for(int j:civ::scatter::isolated){
                     int k=pack.count++;
                     pack.need[k]={values+k,states+k,q.at,q.normal,j&3,j>>2,depth,true};
                 }
-            }while(mask&&count<4);
+            }while(mask&&count<group);
             pack.flush();
             for(int n=0;n<count;n++){
                 int i=indices[n];auto& sum=sums[i];
                 double all=item[i].all;
                 double keep=std::clamp((all/16.-.125)/.125,0.,1.);
-                double old=all>0?keep/all:0,weight=(1-keep)/16;
+                double old=all>0?keep/all:0,weight=(1-keep)/samples;
                 Gathered mix;mix.p=sum.p;mix.flat=sum.flat;mix.any=true;
                 Fold88 acc(mix);
                 if(old>0)acc.add(sum,old);
-                for(int j=0;j<16;j++)acc.add(values[16*n+j],weight);
+                for(int j=0;j<samples;j++)acc.add(values[samples*n+j],weight);
                 acc.save(mix);sum=mix;
             }
         }
@@ -3645,19 +3637,20 @@ static Gathered evened(const View& v,P d,P p,P flat,bool offered=false){
             if(accepted88)Fold88::reduce(sum,same88,accepted88,w);
             const double keep=std::clamp((all/full-.125)/.125,0.,1.);
             if(keep<1){if(evenFill()>1)FillCount::it().own.fetch_add(1,std::memory_order_relaxed);
-                const double old_=all>0?keep/all:0,own=(1-keep)/16;const auto add=[](Gathered& to,const Gathered& g,double w){for(int q=0;q<2;++q){to.up[q]+=g.up[q]*w;to.down[q]+=g.down[q]*w;to.back[q]=to.back[q]+g.back[q]*w;}to.seen+=g.seen*w;to.around=to.around+g.around*w;to.aroundLand=to.aroundLand+g.aroundLand*w;to.toward=to.toward+g.toward*w;};
+                const double old_=all>0?keep/all:0,own=(1-keep)/civ::scatter::isolatedCount;const auto add=[](Gathered& to,const Gathered& g,double w){for(int q=0;q<2;++q){to.up[q]+=g.up[q]*w;to.down[q]+=g.down[q]*w;to.back[q]=to.back[q]+g.back[q]*w;}to.seen+=g.seen*w;to.around=to.around+g.around*w;to.aroundLand=to.aroundLand+g.aroundLand*w;to.toward=to.toward+g.toward*w;};
                 Gathered mix;mix.p=p;mix.flat=flat;mix.any=true;if(old_>0)add(mix,sum,old_);
                 // Distinct deterministic phases of this same physical surface.
-                // Keep the 16 original samples and the original add order.
                 if(repair88.started&&!aboard.boat){
-                    Gathered replies[16];
-                    Lanes88::State privateState[16]{};
+                    Gathered replies[civ::scatter::isolatedCount];
+                    Lanes88::State privateState[civ::scatter::isolatedCount]{};
                     const double depth=(p-v.eye).size();
-                    for(int m=0;m<16;++m)
-                        repair88.need[repair88.count++]={replies+m,privateState+m,p,flat,m&3,m>>2,depth,true};
+                    for(int m=0;m<civ::scatter::isolatedCount;++m){
+                        const int cell=civ::scatter::isolated[m];
+                        repair88.need[repair88.count++]={replies+m,privateState+m,p,flat,cell&3,cell>>2,depth,true};
+                    }
                     repair88.flush();
-                    for(int m=0;m<16;++m)add(mix,replies[m],own);
-                }else for(int m=0;m<16;++m)add(mix,gather(v,p,flat,skySets()==64?((m&3)*2+(m>>2&1))|((m>>2)*2+(m&1))<<3:m),own);
+                    for(const auto& g:replies)add(mix,g,own);
+                }else for(int cell:civ::scatter::isolated)add(mix,gather(v,p,flat,cell),own);
                 sum=mix;all=1;}
             repair88.finish();
         }}

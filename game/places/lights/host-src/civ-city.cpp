@@ -5,6 +5,7 @@
 //   PERI_CIV_OPEN=n  rays for the visible share of the sky, usual 6     PERI_CIV_SUN=n  rays across the main sun's disc, usual 4
 //   PERI_CIV_PROBE=f appends where the engine's land was hit (metres from the planet's centre), to compare heights
 #include "civ-piece.hpp"
+#include "civ-scatter.hpp"
 #include "civ-city.hpp"
 #include "civ-rays.hpp"
 #include "house_at.hpp"
@@ -723,8 +724,7 @@ if(spread>1){      // a pane shows this wall sharply: its light from around is t
                 sky=sky+P{left.x*in.x,left.y*in.y,left.z*in.z}*part;for(int k=0;k<2;++k)suns[k]=suns[k]+P{left.x*lit_[k].x,left.y*lit_[k].y,left.z*lit_[k].z}*part;}
             return false;}
         const P mu=(std::abs(m.y)<.9?P{0,1,0}:P{1,0,0}).cross(m).unit(),mv=m.cross(mu);      // fixed by pixel and ray, never by chance: a still picture stays still
-        const double r1=std::fmod(.5+.7548776662*(q+1)+.31*turn+j1,1.),r2=6.2831853*std::fmod(.5+.5698402910*(q+1)+.47*turn+j2,1.),e=std::sqrt(r1);
-        on=spot;to=m*std::sqrt(1-r1)+mu*(e*std::cos(r2))+mv*(e*std::sin(r2));
+        on=spot;to=civ::scatter::next(j1,j2,q,turn).from(m,mu,mv);
     }
     return false;
 }
@@ -772,8 +772,7 @@ static P mirroredNight(const View& v,P from,P d,P n,P flat,P colour,double metal
 }
 static double wetness(){static const double q=std::clamp(number("PERI_CIV_WET",0)*.01,0.,1.);return q;}      // PERI_CIV_WET=0..100: rain on the paving, 0 as before
 static void turns(const View& v,int place,double& j1,double& j2){
-    // Every pixel of a 4 x 4 block has its own set of directions: with one set for all, each blocker drew a sharp outline per direction.
-    static const int order[16]={0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};const int cell=v.turn?order[place]:0;j1=v.turn?(cell+.5)/16:.5;j2=v.turn?(cell*7%16)/16.:0;
+    civ::scatter::offsets(place,v.turn,false,j1,j2);
 }
 // Sky and the walls around: rays spread by the cosine. Where one meets a wall, that wall's own sunlight comes back once.
 static bool splitShade(){static const bool on=number("PERI_CIV_SHADE",0)>0;return on;}
@@ -782,7 +781,7 @@ static Gathered gather(const View& v,P p,P flat,int place){
     for(int n=v.open;;n=v.more){
         int free=0,upAll=0,upFree=0,downAll=0,downFree=0;P sky{0,0,0},land{0,0,0},toward{0,0,0},back[2]{{0,0,0},{0,0,0}};
         for(int q=0;q<n;++q){
-            const double e2=(q+j1)/n,e=std::sqrt(e2),c=std::sqrt(1-e2),a=2.399963*q+.4+6.2831853*j2;const P way=flat*c+side*(e*std::cos(a))+over*(e*std::sin(a));
+            const P way=civ::scatter::start(j1,j2,q,n).from(flat,side,over);
             ++(way.y<0?downAll:upAll);
             if(!look(v,j1,j2,from,way,40,.4,q,sky,back,nullptr,splitShade()?&land:nullptr))continue;
             ++(way.y<0?downFree:upFree);

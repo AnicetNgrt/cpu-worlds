@@ -104,6 +104,7 @@
 "kit/my-forms.hpp": "places/sulphur/kit/my-forms.hpp",
 "tree/core.h": "scene/core.h",
 "tree/render/civ-piece.hpp": "scene/render/civ-piece.hpp",
+"tree/render/civ-scatter.hpp": "scene/render/civ-scatter.hpp",
 "tree/render/civ-ahead.hpp": "places/ice-city/tree/render/civ-ahead.hpp",
 "tree/render/civ-airtable.hpp": "places/wreck/tree/render/civ-airtable.hpp",
 "tree/render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",
