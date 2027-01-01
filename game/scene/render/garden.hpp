@@ -5227,26 +5227,67 @@ struct Garden {
         }
         return out.elevation>=0.;
     }
+    // A dense rooted field can ask for the same neighbouring stone
+    // columns thousands of times. Their addresses are fixed. Cache only
+    // the undecided seed list, including its original random draw.
+    // Elevation, ecological admission, excavations and the actual prism
+    // are still decided from the current root and world below.
+    struct StoneColumns {
+        struct Seed{
+            int key[3];
+            double direction[3];
+            Dice dice;
+            float onset;
+        };
+        struct Patch{
+            int i=0,j=0,face=-1;
+            std::vector<Seed> roots;
+        };
+        static const std::vector<Seed>& at(int axis,int a,int b,double eye,double R,double cell,int i,int j,int layer){
+            static thread_local Patch rows[5][128];
+            auto& cellRoots=rows[layer][(unsigned(i)+37u*unsigned(j))&127u];
+            const int face=2*axis+(eye<0.);
+            if(cellRoots.i==i&&cellRoots.j==j&&cellRoots.face==face)return cellRoots.roots;
+            cellRoots.i=i;cellRoots.j=j;cellRoots.face=face;
+            auto& out=cellRoots.roots;
+            out.clear();
+            const double x=(double(i)+.5)*cell,y=(double(j)+.5)*cell;
+            // Each receiver is within half a projected cell in either
+            // chart coordinate. The largest admissible radius below
+            // is .46 cells, times the 2.5 distance bound, in any layer.
+            const double pad=1.66*cell;
+            for(int t=j-2;t<=j+2;t++)
+                SeedShell::visit<true>(axis,a,b,eye,R,cell,i-2,i+2,1,t,layer,0,
+                    [&](const int* index,const double* d,Dice dice,float onset){
+                        if(std::abs(x-R*d[a])>pad||std::abs(y-R*d[b])>pad)return;
+                        out.push_back({{index[0],index[1],index[2]},{d[0],d[1],d[2]},dice,onset});
+                    });
+            return out;
+        }
+    };
     // Is there a stone on this place of the home planet? Draws in the order of talus(), outline as prism() draws it. Nothing grows under a stone.
     static bool stoneOver(const double* at){
         const bool blocks=::peri::geo::canyonstrata::blocks();const double R=planets[0][0]*1.e6;
         struct Known{TalusSite site;bool lies=false;};static thread_local std::vector<Known> known;if(known.empty())known.resize(1024);
         const int axis=std::abs(at[0])>std::abs(at[1])?(std::abs(at[0])>std::abs(at[2])?0:2):(std::abs(at[1])>std::abs(at[2])?1:2),a=(axis+1)%3,b=(axis+2)%3;
-        bool under=false;const bool known_=::peri::landsheet::on()&&stones::bed(at[0]*R,at[1]*R,at[2]*R).inside>.5f;
-        for(int layer=blocks&&::peri::geo::canyonstrata::blockLevel()>1?4:2;layer>=0&&!under;--layer){
+        const bool known_=::peri::landsheet::on()&&stones::bed(at[0]*R,at[1]*R,at[2]*R).inside>.5f;
+        for(int layer=blocks&&::peri::geo::canyonstrata::blockLevel()>1?4:2;layer>=0;--layer){
             const double cell=stoneCell(layer);
             const int i0=int(std::floor(at[a]*R/cell)),j0=int(std::floor(at[b]*R/cell));
-            for(int j=j0-2;j<=j0+2&&!under;j++)SeedShell::visit<true>(axis,a,b,at[axis],R,cell,i0-2,i0+2,1,j,layer,0,[&](const int* index,const double* dir,Dice dice,float onset){
-                if(under)return;
+            for(const auto& seed:StoneColumns::at(axis,a,b,at[axis],R,cell,i0,j0,layer)){
+                const auto* index=seed.key;
+                const auto* dir=seed.direction;
+                Dice dice=seed.dice;
+                const float onset=seed.onset;
                 const uint32_t slot=dice.h;const float age=dice();
                 const float most=known_?.46f*float(cell):float(cell)*1.67f*(layer>2?.055f+.20f*age*age*age:layer==2?.061f+.191f*age*age:layer==1?.043f+.147f*age*age:.037f+.109f*age*age);
                 Vec away{float((at[0]-dir[0])*R),float((at[1]-dir[1])*R),float((at[2]-dir[2])*R)};
-                if(most<.03f||dot3(away,away)>6.25f*most*most)return;
+                if(most<.03f||dot3(away,away)>6.25f*most*most)continue;
                 auto& k=known[slot&1023u];
                 if(!k.site.key.matches(index,layer)){
                     k.lies=homeStone(k.site,index,slot,layer,cell,dir,age,onset,blocks);
                 }
-                if(!k.lies)return;
+                if(!k.lies)continue;
                 const Vec up=k.site.up,east=unit(cross3(std::abs(up.y)<.96f?Vec{0,1,0}:Vec{1,0,0},up)),north=cross3(up,east);
                 away=step(away,up,-dot3(away,up));
                 const float phase=dice()*6.283185f,pigment=dice();int group=layer==2?3+int(4*dice()):1+int(2.31f*dice());if(k.site.known)group=1;
@@ -5262,11 +5303,11 @@ struct Garden {
                     const float turn=tone*3.13f-.899f,f=1.f/(1.f+turn*turn);
                     Vec e=unit(cross3(tilt,Vec{.403f,-.684f,.718f})),m=cross3(tilt,e);e=scale(add(scale(e,1.f-turn*turn),scale(m,2.f*turn)),f);m=cross3(tilt,e);
                     const float u=dot3(from,e)/(.90f*r),v=dot3(from,m)/((.54f+.36f*std::min(1.f,tone))*r);
-                    if(u*u+v*v<1.f)under=true;
+                    if(u*u+v*v<1.f)return true;
                 }
-            });
+            }
         }
-        return under;
+        return false;
     }
     std::vector<TalusSite> stones;
     IN_GARDEN void talus(const Camera& c,const Frame& frame,const bool rings)
