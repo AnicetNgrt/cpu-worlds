@@ -111,7 +111,7 @@ struct Forest {
             if(c.b>=0){const double ta=enter(q.node[size_t(c.a)]),tb=enter(q.node[size_t(c.b)]);if(ta<=tb){if(tb<1e300)st[n++]={c.b,tb};if(ta<1e300)st[n++]={c.a,ta};}else{if(ta<1e300)st[n++]={c.a,ta};st[n++]={c.b,tb};}continue;}      // the nearer box first
             for(int i=c.a;i<c.a-c.b;++i){
                 const int k=q.order[i];
-                if(k>=0){double t;P m;const Solid& s=q.solid[k];if(meet(s,o,d,from,h.t,t,m)&&(s.mat!=leaf||leafy(s,o,d,from,h.t,t,m))){h.t=t;h.n=m;h.mat=s.mat;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+unsigned(k);h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any){Blocker& l=stopped();l.deep=0;l.plant=false;l.s=&s;l.box[0]=&c;return true;}}}
+                if(k>=0){double t;P m;const Solid& s=q.solid[k];if(meet(s,o,d,from,h.t,t,m)&&(s.mat!=leaf||leafy(s,o,d,from,h.t,t,m))){h.t=t;h.n=m;h.mat=s.mat;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+unsigned(k);h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.house=0;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any){Blocker& l=stopped();l.deep=0;l.plant=false;l.s=&s;l.box[0]=&c;return true;}}}
                 else{
                     const Copy& e=q.copy[-1-k];const P r=o-e.at;const double was=h.t;
                     if(trace(light.empty()?e.part:shown_(e,r.size()),{r.dot(e.u)/e.sx,r.dot(e.v)/e.sy,r.dot(e.w)/e.sz},{d.dot(e.u)/e.sx,d.dot(e.v)/e.sy,d.dot(e.w)/e.sz},from,h,any,(key^e.seed)*2654435761u+unsigned(-k))&&h.t<=was){
