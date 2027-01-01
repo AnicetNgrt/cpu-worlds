@@ -52,6 +52,7 @@ public:
     auto a = std::make_shared<Piece>();
     a->of = std::move(p), a->x = x, a->y = y, a->w = w, a->h = h, a->left = a->tiles();
     a->rgb.reset(new uint8_t[size_t(w) * h * 3]);
+    a->light.reset(int(x), int(y), int(w), int(h));
     {
       std::lock_guard l(gate);
       // Pieces of one picture stay together, else in the order of asking: every change of picture costs a moment in which nobody draws.
