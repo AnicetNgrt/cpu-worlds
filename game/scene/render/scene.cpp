@@ -529,7 +529,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     const int observer=c.nearBody==-2?5:(ephemeris::enabled()?observing(c):c.nearBody);
     ephemeris::bind(observer,c.preciseTime());
     const nightfall::Eye nightEye(c);
-    landplants::date.store(ephemeris::solarTime(),std::memory_order_relaxed);
+    const landplants::DateScope vegetationClock(ephemeris::solarTime());
     const Maps& maps=peri_host_maps();
     auto cache=skyCache(c);
     gr::prepare();

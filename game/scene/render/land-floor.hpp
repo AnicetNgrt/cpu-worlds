@@ -22,7 +22,7 @@ struct Kept {
 IN_FRAME V colour(V n,V fixed)
 #ifdef PART_FRAME
 {
-    const float now=landplants::yearly(landplants::date.load(std::memory_order_relaxed));
+    const float now=landplants::yearly(landplants::currentDate());
     static thread_local std::vector<Kept> kept(1<<14);int64_t name[4][lanes];float part[4][lanes],c[4][lanes][3];int ask[4*lanes],asks=0;
 #ifdef __AVX512F__
     // Retain the scalar face convention (first axis wins ties) and
