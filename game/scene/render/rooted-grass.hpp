@@ -975,16 +975,6 @@ void pastureStand(const Germ& g,Vec bed,Vec wind,Vec pigment,float mat,float roo
     // metric. Only the projected share of this real parent survives.
     auto rest=[&](float range){return 1.f-smooth1((range-g.dist)/(.37f*range));};
     float shortShare=shortResidual(g.dist),tallShare=rest(38.f);
-    // Where the ground draws the rows or the single clumps of forestFloor they are the sward, and the soft body of the clump gives
-    // way. Everywhere else it stands: also on the salt of the lowest metres, and in part under trees, where they are thinner.
-    if(!(burial>0.f)){
-        const float metres=std::sqrt(std::max(.01f,dot3(g.base,g.base))),pixel=metres*(2.f*view.tanHalf/view.h),
-            down=-dot3(g.base,g.site.up)/metres,face=std::max(.163f,-dot3(g.base,unit(bed))/metres),
-            drawn=community::more(community::rows(metres,down,pixel),community::tussocks(metres,community::faced(down,pixel,face)));
-        fade*=1.f-drawn*community::unsalted(float(g.site.height-7790.),g.site.marsh)*smooth1((g.site.sward()-.10f)*(1.f/.45f))*
-            (1.f-.55f*limit(g.site.understory()*(1.f/cover::runnerCover)));
-        if(!(fade>.001f))return;
-    }
     if(burial>0.f){
         // The parent already includes its own burial. Return the two
         // lower populations to their individual exposed fractions.

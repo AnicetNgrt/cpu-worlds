@@ -153,20 +153,6 @@ template<class T> inline T coastal(T herbs){
 // standing: the share of the roots that is left. The seeds draw lots with it, the paint of the ground takes the same share
 // of its sward away: no green floor where the roots are refused, no roots missing where the floor is turf.
 template<class T> inline T standing(T barren,T turf){return 1.f-.965f*barren*(1.f-turf);}
-// What the ground of a meadow draws of its grass, 0 to 1. forestFloor::meadow() and clumps() draw by these numbers and the soft
-// bodies of the clumps give way by the same ones: neither a gap nor grass twice. down: sine of the angle at which the eye
-// looks down. pixel: its width there in metres. face: that width over its length on the ground.
-inline float more(float a,float b){return std::max(a,b);}
-inline F more(F a,F b){return hi(a,b);}
-template<class T> inline T rows(T metres,T down,T pixel){
-    const T over=ramp((down-.20f)*(1.f/.22f)),start=13.f-8.f*over,end=22.f-12.5f*over;
-    return ramp((metres-start)/(end-start))*ramp((.34f-pixel)*(1.f/.18f))*ramp((.12f-pixel)*(1.f/.06f))*
-        (1.f-ramp((down-.06f)*(1.f/.16f))*ramp((pixel-.03f)*(1.f/.04f)));
-}
-template<class T> inline T faced(T down,T pixel,T face){
-    return more(ramp((down-.06f)*(1.f/.16f)),ramp((face-.15f)*5.f)*ramp((pixel-.06f)*(1.f/.06f)));
-}
-template<class T> inline T tussocks(T metres,T faced){return ramp((metres-18.f)*(1.f/27.f))*faced;}
 template<class T> inline T bank(T cover,T margin){return ramp(2.f*cover*ramp((4.8f-margin)*.259f));}
 // The part of the red in heath::colony() that comes from dry scrub. Water in the ground takes it away.
 template<class T,class Pools> inline T scrubRed(const Pools& p,T latitude2){
