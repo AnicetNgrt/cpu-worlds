@@ -108,6 +108,22 @@ struct StandOptics {
         uint16_t small[6]{};
     };
     static_assert(9*TreeRange::side*TreeRange::side*5<65536);
+    using Source=StandResidency<TreeRange::Tile>;
+    static Source& sources(){static Source data;return data;}
+    static Source::Roots roots(int axis,int sign,int x,int y,Vec sun){
+        // A projected tile may already own the roots beyond the nominal
+        // local cache. Hold a strong reference while the page reads them.
+        if(auto held=TreeRange::Aside::get(axis,sign,x,y);held&&held->matches(axis,sign,x,y))
+            return Source::Roots(held);
+        // Aside keys use three face bits at 60..62. Standalone worlds
+        // without civic beds use a separate namespace before publication.
+        const bool published=civ::growthSlot().load(std::memory_order_acquire)!=nullptr;
+        const uint64_t key=TreeRange::Aside::key(axis,sign,x,y)|(uint64_t(published)<<63);
+        if(auto hot=sources().find(key,axis,sign,x,y))return hot;
+        auto fresh=TreeRange::local(axis,sign,x,y,sun);
+        sources().admit(key,*fresh);
+        return Source::Roots(fresh);
+    }
     struct Page {
         int i,j,axis,sign;
         double anchor[3];
@@ -143,26 +159,26 @@ struct StandOptics {
         {
             i=x;j=y;axis=c.axis;sign=c.sign;
             int a=(axis+1)%3,b=(axis+2)%3;
-            auto origin=TreeRange::local(axis,sign,i,j,sun);
-            for(int k=0;k<3;k++)anchor[k]=origin->anchor[k];
+            auto origin=StandOptics::roots(axis,sign,i,j,sun);
+            for(int k=0;k<3;k++)anchor[k]=origin.anchor[k];
             radial=unit({float(anchor[0]),float(anchor[1]),float(anchor[2])});
             east=unit(cross3(radial,std::abs(radial.y)<.9f?Vec{0.f,1.f,0.f}:Vec{1.f,0.f,0.f}));north=cross3(east,radial);
             static_assert(regions*regions<=32);
             // Feet and tops of the pigments, in metres on the page's own plane.
             struct Foot {float x,z,base,top,r;};
-            std::vector<Foot> feet;feet.reserve(origin->trees.size()*5/3);
+            std::vector<Foot> feet;feet.reserve(origin.trees.size()*5/3);
             struct Box {int x0,x1,y0,y1,band;uint32_t touches;};
             std::vector<Crown> lobes;
             std::vector<Box> boxes;
-            size_t reserve=origin->trees.size()*5/3;
+            size_t reserve=origin.trees.size()*5/3;
             const RootVacancies roots(civ::growthSlot().load(std::memory_order_acquire)!=nullptr);
             lobes.reserve(reserve);boxes.reserve(reserve);pigment.reserve(reserve);
             for(int row=j-1;row<=j+1;row++)for(int col=i-1;col<=i+1;col++){
                 if((col!=i||row!=j)&&roots.barren(axis,sign,col,row))continue;
-                auto tile=(col==i&&row==j)?origin:TreeRange::local(axis,sign,col,row,sun);
-                if(tile->trees.empty())continue;
-                Vec relative{float(tile->anchor[0]-anchor[0]),float(tile->anchor[1]-anchor[1]),float(tile->anchor[2]-anchor[2])};
-                for(auto& q:tile->trees){
+                auto tile=(col==i&&row==j)?origin:StandOptics::roots(axis,sign,col,row,sun);
+                if(tile.trees.empty())continue;
+                Vec relative{float(tile.anchor[0]-anchor[0]),float(tile.anchor[1]-anchor[1]),float(tile.anchor[2]-anchor[2])};
+                for(auto& q:tile.trees){
                     const auto& shape=CrownForms::moments(q.form,q.code,q.family);
                     Vec p=step(add(relative,q.base),q.axis,q.height*((q.pine?.639f:q.fan?.731f:.683f)+shape.y));
                     p=step(p,q.bend,shape.x*q.spread);
@@ -221,7 +237,7 @@ struct StandOptics {
                     lobes.push_back({p,q.axis,r*r,h*h,1.f/(reach*reach)});
                     uint32_t slot=0;
                     if(q.climate){
-                        frost.push_back({tile->climates[q.climate-1],bladeSense::paint(q.form,q.hue,0.f,q.family),q.aridity});
+                        frost.push_back({tile.climates[q.climate-1],bladeSense::paint(q.form,q.hue,0.f,q.family),q.aridity});
                         slot=uint32_t(frost.size());
                     }
                     pigment.push_back({power,q.terrainNormal,uint32_t(q.form),slot,&shape.sky,q.bend,q.up,q.height,level,1.f-.7f*std::clamp(q.aridity-1.f,0.f,1.f),Around()});

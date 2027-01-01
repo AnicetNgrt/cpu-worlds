@@ -20,6 +20,7 @@ void warmSettlements(){
     for(int id:{0,2,3,4})conurbation::Foundations::prepare(settlements(id));
 }
 void renderBeamBegin(const Camera* c,int count){const civtrim::Scope atWork;
+    peri::geo::Garden::StandOptics::sources().advance(count>0&&!civtrim::scarce());
     const ephemeris::SolarScope solarClock(count>0?ephemeris::solarFrame(*c):ephemeris::SolarFrame{});
     peri::poles::settle();
     peri::sharedviews::begin(c,count);

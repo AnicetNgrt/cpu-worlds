@@ -10,6 +10,7 @@
 #include "foliage-path.hpp"
 #include "seedbed.hpp"
 #include "stand-vacancy.hpp"
+#include "stand-residency.hpp"
 #include "stones.hpp"
 #include "habitat-bank.hpp"
 #include "city-canopy.hpp"
