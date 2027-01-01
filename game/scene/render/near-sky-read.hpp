@@ -647,23 +647,30 @@ struct Sky {
         // volume. Its original local base and stretch need not enclose
         // this profile. Bound what the renderer actually samples, then
         // expand spatially for weather interpolation and air traversal.
-        #pragma omp parallel for collapse(2) schedule(static)
-        for(int f=0;f<6;f++)for(int y=0;y<w;y++)for(int x=0;x<w;x++){
-            const Place& q=place(f,x,y);float from=1e6,to=0;
-            for(int deck=0;deck<2;deck++){
-                const int k=deck?q.kind>>4:q.kind&15;
-                if(k==15||!head.kind[k].n)continue;
-                const int span=std::max(head.kind[k].span,1);
-                Piece tile{};
-                profile(tile,f,deck,k,x/span*span+span/2,y/span*span+span/2,span);
-                const float base=tile.base*1.e6f,step=1.e6f/tile.rise;
-                const float bottom=first[k]<inside[k]
-                    ?(deck?base-(inside[k]-first[k])*step:base*std::max(first[k],0.f)/inside[k])
-                    :base;
-                from=std::min(from,bottom);
-                to=std::max(to,base+(float(head.kind[k].m)-inside[k])*step);
+        // Give every face row one owner, including on backends that
+        // lower a single work-sharing loop.
+        const int rows=6*w;
+        #pragma omp parallel for schedule(static)
+        for(int row=0;row<rows;row++){
+            const int f=row/w,y=row%w;
+            for(int x=0;x<w;x++){
+                const Place& q=place(f,x,y);float from=1e6,to=0;
+                for(int deck=0;deck<2;deck++){
+                    const int k=deck?q.kind>>4:q.kind&15;
+                    if(k==15||!head.kind[k].n)continue;
+                    const int span=std::max(head.kind[k].span,1);
+                    Piece tile{};
+                    profile(tile,f,deck,k,x/span*span+span/2,y/span*span+span/2,span);
+                    const float base=tile.base*1.e6f,step=1.e6f/tile.rise;
+                    const float bottom=first[k]<inside[k]
+                        ?(deck?base-(inside[k]-first[k])*step:base*std::max(first[k],0.f)/inside[k])
+                        :base;
+                    from=std::min(from,bottom);
+                    to=std::max(to,base+(float(head.kind[k].m)-inside[k])*step);
+                }
+                own[(size_t(f)*size_t(w)+size_t(y))*size_t(w)+size_t(x)]=uint32_t(std::clamp(from*.25f-30,0.f,65535.f))|uint32_t(std::min(to>0?to*.25f+60:0.f,65535.f))<<16;
             }
-            own[(size_t(f)*size_t(w)+size_t(y))*size_t(w)+size_t(x)]=uint32_t(std::clamp(from*.25f-30,0.f,65535.f))|uint32_t(std::min(to>0?to*.25f+60:0.f,65535.f))<<16;}
+        }
         // Over each cell and those beyond the edges: how thick the high deck is, and how much of the light on it such a deck sends back,
         // with what comes up through it from the low clouds, the ground and the sea; then what it lets through downward, and how much of the light
         // of an open sky the low clouds under it have, holes counted. Ice of all shapes turns three quarters of its light on ahead.
