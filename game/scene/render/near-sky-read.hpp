@@ -386,6 +386,14 @@ static inline F held(const Border& b,const Round::Held* all,int k,F U,F V_){
     }
     return sat(.5f+(own-other)*2.5f)*box/hi(group,1.e-4f);
 }
+// Fade the extra margin at full cover. Otherwise the highest ranks lose
+// up to 42 density units one float below saturation and regain them all
+// on the next float. Keep the original curve wherever the threshold fits.
+static inline F rankLoss(F rank,F c){
+    const F onset=rank*(1/255.f)+.06f;
+    const F limit=onset-hi(0.f,onset-1.f)*smooth(.94f,1.f,c);
+    return sel(c<1.f,hi(0.f,limit-c)*700.f,hi(F(-24.f),(1.f-c)*24.f));
+}
 static inline F gone(const Sky& s,Round& r,int deck,int k,F x,F y,F u,F v,F off,Mask m){
     r.ranks(deck,k,m);const Round::Held& h=r.held[deck][k];const F soft=pick(s.soft,h.kind);
     if(deck){
@@ -406,7 +414,7 @@ static inline F gone(const Sky& s,Round& r,int deck,int k,F x,F y,F u,F v,F off,
         const F U=u+dx*h.tx-dy*h.ty,V_=v+dx*h.ty+dy*h.tx,p=sat(U);F c=mix(mix(h.corner[0],h.corner[1],p),mix(h.corner[2],h.corner[3],p),sat(V_));
         F w=sel(h.oneX,1.f,sat(.5f+(k&1?U-.5f:.5f-U)*.5f/soft))*sel(h.oneY,1.f,sat(.5f+(k&2?V_-.5f:.5f-V_)*.5f/soft));if(edge.mixed)w=sel(edge.mixed,held(edge,r.held[deck],k,U,V_),w);const Mask part=m&(w<1.f);
         if(part)c=sel(part,(1.f-daylight::transmission(0.f-w*ln(1.f-lo(.998f,lo(c,1.f)*most))))/most+hi(c-1.f,0.f)*sel(soft<widest,w,sat(4.f*w))-.2f*sat(1.f-w*10.f),c);
-        o[e]=sel(c<1.f,hi(0.f,byte(q,16)*(1/255.f)+.06f-c)*700.f,hi(F(-24.f),(1.f-c)*24.f));
+        o[e]=rankLoss(byte(q,16),c);
     }
     return sel(detail,mix(mix(o[0],o[1],a),mix(o[2],o[3],a),b)+mask(sat((off-pick(s.fade,h.kind)+.05f)*20.f)*150.f,soft<widest),simple);
 }

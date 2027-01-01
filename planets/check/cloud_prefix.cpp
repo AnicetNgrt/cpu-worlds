@@ -65,6 +65,32 @@ static bool projectedColumns(){
     // column zero, and the original rain byte stays intact.
     return p[0]==aligned&&p[2]==alternate&&p[2*81]==last&&p[2*8]==p[0]&&p[1]==17;
 }
+static bool continuousCover(){
+    const float lower=std::nextafter(1.f,0.f),upper=std::nextafter(1.f,2.f);
+    for(int k=0;k<256;k+=16){
+        F rank;
+        for(int i=0;i<16;i++)rank.v[i]=float(k+i);
+        const F left=nearsky::rankLoss(rank,lower),full=nearsky::rankLoss(rank,1.f);
+        const F right=nearsky::rankLoss(rank,upper);
+        for(int i=0;i<16;i++)
+            if(!(left.v[i]>=0.f && left.v[i]<.0001f && full.v[i]==0.f &&
+                 right.v[i]<=0.f && right.v[i]>-.0001f))return false;
+        F previous=nearsky::rankLoss(rank,0.f);
+        for(int j=1;j<=8192;j++){
+            float c=j/4096.f;
+            F value=nearsky::rankLoss(rank,c);
+            for(int i=0;i<16;i++){
+                if(!(value.v[i]<=previous.v[i] && value.v[i]>=-24.f))return false;
+                if(c<1.f && (c<=.94f || k+i<=239)){
+                    const float cut=float(k+i)*(1/255.f)+.06f;
+                    if(value.v[i]!=std::max(0.f,cut-c)*700.f)return false;
+                }
+            }
+            previous=value;
+        }
+    }
+    return true;
+}
 // The forecast and the volume packer can be built separately. Check every
 // occupied slot before a renderer can receive a new weather map.
 static bool supportedVolumes(const nearsky::Sky& s){
@@ -195,6 +221,7 @@ static bool clearRoof(const nearsky::Sky& s){
 }
 int main(){
     if(!cloudKnots())return 1;
+    if(!continuousCover()){std::fprintf(stderr,"Cloud rank discontinuity\n");return 1;}
     if(!projectedColumns()){std::fprintf(stderr,"Cloud slab projection changed\n");return 1;}
     if(!nearsky::there()){std::fprintf(stderr,"Set PERI_NEAR_SKY to a packed cloud atlas.\n");return 2;}
     if(!supportedVolumes(nearsky::sky()))return 1;
