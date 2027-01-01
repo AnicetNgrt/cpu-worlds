@@ -1,5 +1,6 @@
 #pragma once
 #include "parts.hpp"
+#include "camera-space.hpp"
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -81,10 +82,8 @@ struct Weather {
         outer(planet==1?.093f:planet==0?.0225f:.027f),
         air(planet==1?.315f:.143f),light(ephemeris::enabled()?lightVector(ephemeris::at(planet,c.preciseTime()).key):key()),
         seconds(c.preciseTime()),pressure(seconds),localAir(0.,4096.){
-        const Vec a=world[id].pos;
-        const double x=c.nearBody==id?c.nearEye[0]:double(c.pos.x)-a.x;
-        const double y=c.nearBody==id?c.nearEye[1]:double(c.pos.y)-a.y;
-        const double z=c.nearBody==id?c.nearEye[2]:double(c.pos.z)-a.z;
+        const auto eye=camera_space::relative(c,id);
+        const double x=eye.x,y=eye.y,z=eye.z;
         p=V(float(x),float(y),float(z));
         altitude=float(std::sqrt(x*x+y*y+z*z)-R);
         if(c.nearBody==id)indoors.prepare(id,x,y,z);
@@ -637,7 +636,7 @@ struct Weather {
             a.through=spectral::root(spectral::root(spectral::root(q)));
             return a;
         };
-        if(!beams||!c||c->nearBody!=id||c->w>4096||x<0||x>=c->w||y<0||y>=c->h)
+        if(!beams||!c||beams->strataBody!=id||c->w>4096||x<0||x>=c->w||y<0||y>=c->h)
             return trace(d,pixel);
         constexpr int pitch=strata::stride,wide=strata::focal;
         constexpr float lower=0.00087f,upper=0.00142f;

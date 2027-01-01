@@ -523,7 +523,7 @@ void Weather::apply(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beam
         F distant=mask(F(1),depth>t+airChord);
         F chart=0;
         strata::Sample result;
-        if(camera&&beams&&camera->nearBody==id&&camera->w<=4096&&screenY>=0&&screenY<camera->h&&screenX<camera->w){
+        if(camera&&beams&&beams->strataBody==id&&camera->w<=4096&&screenY>=0&&screenY<camera->h&&screenX<camera->w){
             chart=interpolate(*beams,*camera,screenX,screenY,d,pixel,t,r2,depth,t+airChord,color,out-in,result);
         }
         const F disk=ephemeris::enabled()?distant*smooth(2.f,6.f,maxComp(color)):F(0);
@@ -681,7 +681,7 @@ void Weather::direct(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* bea
         if(!(beams&&camera&&dynamic&&id==0)){
             F chart=0;
             strata::Sample result;
-            if(iceGrid&&camera&&beams&&camera->nearBody==id&&camera->w<=4096&&screenY>=0&&screenY<camera->h&&screenX<camera->w){
+            if(iceGrid&&camera&&beams&&beams->strataBody==id&&camera->w<=4096&&screenY>=0&&screenY<camera->h&&screenX<camera->w){
                 chart=interpolate(*beams,*camera,screenX,screenY,d,pixel,t,r2,depth,columns.exit(outer,cloudChord),color,activeSpan,result);
             }
             // Do not interpolate a pressure path from neighboring rays in

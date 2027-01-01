@@ -1,5 +1,6 @@
 #pragma once
 #include "parts.hpp"
+#include "camera-space.hpp"
 #include "ephemeris.hpp"
 #include "transport.hpp"
 #ifdef PERI_SOLAR_WING
@@ -18,6 +19,10 @@ struct Disk {
     double radius;
 };
 inline D point(Vec v){return {v.x,v.y,v.z};}
+inline D chartEye(const Camera& c){
+    const auto p=camera_space::sector(c);
+    return {p.x,p.y,p.z};
+}
 inline Vec vector(D v){return {float(v.x),float(v.y),float(v.z)};}
 // Rotate all rays into each body's own chart. Keep depth in common
 // megametres and keep the original ray for the inertial sky. Every
@@ -47,7 +52,7 @@ struct Family {
         const double t=c.preciseTime();
         const auto origin=ephemeris::position(from,t);
         const D anchor=point(from==5?meridian.pos:world[from].pos);
-        D eye=point(c.pos)-anchor;
+        D eye=chartEye(c)-anchor;
         if(c.nearBody>=0&&c.nearBody<5){
             const auto body=point(world[c.nearBody].pos);
             eye=(body-anchor)+D{c.nearEye[0],c.nearEye[1],c.nearEye[2]};
@@ -64,8 +69,10 @@ struct Family {
             auto& v=q.copy;
             q.cam=&v;
             v=c;
-            v.pos=vector(point(world[target].pos)+pose.local.inverse(
-                     (origin.center-pose.center)*1.e-6+origin.local.forward(eye)));
+            const D p=point(world[target].pos)+pose.local.inverse(
+                     (origin.center-pose.center)*1.e-6+origin.local.forward(eye));
+            v.pos=vector(p);
+            v.nearEye[0]=p.x;v.nearEye[1]=p.y;v.nearEye[2]=p.z;
             v.nearBody=-16-target;
             v.forward=q.turn(c.forward);
             v.right=q.turn(c.right);
@@ -80,7 +87,7 @@ struct Family {
 inline D eyeAt(const Camera& c,int observer,int i){
     const int from=ephemeris::domain(observer),target=ephemeris::domain(i);
     const D anchor=point(from==5?meridian.pos:world[from].pos);
-    D eye=point(c.pos)-anchor;
+    D eye=chartEye(c)-anchor;
     if(c.nearBody>=0&&c.nearBody<5)eye=(point(world[c.nearBody].pos)-anchor)+D{c.nearEye[0],c.nearEye[1],c.nearEye[2]};
     if(from!=target){
         const double t=c.preciseTime();const auto origin=ephemeris::position(from,t),pose=ephemeris::position(target,t);
@@ -123,7 +130,7 @@ struct Observatory {
         // The same observer pose can recur with a different stellar clock.
         const double when=ephemeris::solarTime(c.preciseTime());
         const D anchor=point(id==5?meridian.pos:world[id].pos);
-        D rel=point(c.pos)-anchor;
+        D rel=chartEye(c)-anchor;
         // The annulus uses a co-rotating wire position. Its ordinary
         // global eye is already evaluated at the physical shutter.
         if(c.nearBody>=0&&c.nearBody<5&&c.nearBody!=1){

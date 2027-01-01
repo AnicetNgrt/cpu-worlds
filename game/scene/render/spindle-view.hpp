@@ -1,5 +1,6 @@
 #pragma once
 #include "parts.hpp"
+#include "camera-space.hpp"
 #include "retirement.hpp"
 #include "spindle-live.hpp"
 #include "spindle-gallery.hpp"
@@ -31,13 +32,11 @@ inline bool projects(const Camera& c){
            std::isfinite(c.tanHalf)&&std::isfinite(.5f*c.h/c.tanHalf);
 }
 inline D observer(const Camera& c){
-    D p=vec(c.pos);
+    const auto at=camera_space::sector(c);
+    D p{at.x,at.y,at.z};
     if(c.nearBody==0||c.nearBody==2){
         auto& b=world[c.nearBody];
         p=vec(b.pos)+D{c.nearEye[0],c.nearEye[1],c.nearEye[2]};
-    }else if(c.nearBody==-1||c.nearBody==-16){
-        D q{c.nearEye[0],c.nearEye[1],c.nearEye[2]};
-        if(float(q.x)==c.pos.x&&float(q.y)==c.pos.y&&float(q.z)==c.pos.z)p=q;
     }
     return spindle::local(p*1.e6);
 }

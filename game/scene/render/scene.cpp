@@ -585,6 +585,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     Aurelia::Beam beam(jove,&c);
     beam.window(y0,y1);
     pelagic::Beam marine(charts.camera(0));
+    marine.strataBody=observer;
     const float pixel=c.tanHalf/c.h;
     static const bool iceSky=[]{
         const char* p="1";
@@ -711,15 +712,26 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     if(foliage::planetReach()){
         for(int i=0;i<count;++i)if(bodies[i].id==0){foliage::bindPlanets(c);break;}
     }
-    auto outcrops=(c.nearBody>=2&&c.nearBody<=4&&(horizons[c.nearBody]||(nearFrameReady&&geo::strata::Outcrops::gain(frames[c.nearBody])>1.)))
-        ?geo::strata::Outcrops::get(c,frames):nullptr;
+    // Each field chooses what resolves by the angle it subtends. Crossing
+    // the camera packet's change of origin cannot retire an entire field.
+    int detailBody=nearFrameReady?c.nearBody:-1;
+    if(c.nearBody<0)for(int i=0;i<count;i++){
+        const int id=bodies[i].id;
+        if(id>=2&&here(id)&&!charts.lens[id].rotated){detailBody=id;break;}
+    }
+    const bool solid=detailBody>=2&&detailBody<=4;
+    Camera relative;
+    if(solid&&detailBody!=c.nearBody)relative=camera_space::onBody(c,detailBody);
+    const Camera& detail=solid&&detailBody!=c.nearBody?relative:c;
+    auto outcrops=solid&&(horizons[detailBody]||geo::strata::Outcrops::gain(frames[detailBody])>1.)
+        ?geo::strata::Outcrops::get(detail,frames):nullptr;
     auto animals=fauna::Menagerie::get(c,nearFrameReady?&frames[c.nearBody]:nullptr);
     geo::littoral::passage::Scope waterColumn;
     caverns::View openings;openings.init(c,left,rightEdge,y0,y1);
     auto eruptions=here(c.nearBody==0?0:3)?geo::igneous::Eruptions::get(c):nullptr;
     if(eruptions)frames[eruptions->body()].ashShadow=&eruptions->shadow;
-    auto lofted=nearFrameReady&&c.nearBody>=2&&c.nearBody<=4?geo::loft::Air::get(c,frames[c.nearBody]):nullptr;
-    if(lofted&&c.nearBody==4&&(!lofted->iceShadow.nodes.empty()||!lofted->iceShadow.marks.empty()))frames[4].ashShadow=&lofted->iceShadow;
+    auto lofted=solid&&(nearFrameReady||geo::cloudcells::on())?geo::loft::Air::get(detail,frames[detailBody]):nullptr;
+    if(lofted&&detailBody==4&&(!lofted->iceShadow.nodes.empty()||!lofted->iceShadow.marks.empty()))frames[4].ashShadow=&lofted->iceShadow;
     auto haze=(c.nearBody==0&&horizons[0])?geo::valley::Bank::get(c,frames[0]):nullptr;
     const geo::banquise::View seaIce(c);
     const geo::banquise::tiles::Scene iceTiles(seaIce);
@@ -748,7 +760,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
         if(i==c.nearBody||(!here(i)&&!charts.all)||!civcity::lightsAt(i))continue;
         const auto& lens=charts.lens[i];Camera q=charts.camera(i);
         if(!lens.rotated&&c.nearBody>=0&&c.nearBody<5){const Vec a=world[c.nearBody].pos,b=world[i].pos;q.nearEye[0]=double(a.x)-b.x+c.nearEye[0];q.nearEye[1]=double(a.y)-b.y+c.nearEye[1];q.nearEye[2]=double(a.z)-b.z+c.nearEye[2];}
-        else{q.nearEye[0]=double(q.pos.x)-world[i].pos.x;q.nearEye[1]=double(q.pos.y)-world[i].pos.y;q.nearEye[2]=double(q.pos.z)-world[i].pos.z;}
+        else{const auto p=camera_space::relative(q,i);q.nearEye[0]=p.x;q.nearEye[1]=p.y;q.nearEye[2]=p.z;}
         q.nearBody=i;ephemeris::Scope scope(i,c.preciseTime());city.overseas(i,q,c,lens.rotated,lens.x,lens.y,lens.z);
     }
     city.overGas(stationEye);std::optional<ringsim::Ring> ringsOver;city.skyAsDrawn(giant,stationEye,[&](V d,V& color,F& depth){if(!ringsOver)ringsOver.emplace(jove);
@@ -1220,7 +1232,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                 // Project onto the real snow receiver before the BSDF.
                 // A crystal intercepts the primary beam, not the ambient
                 // environment, a secondary star, lamps or reflection.
-                if(body==4&&c.nearBody==4&&outcrops){
+                if(body==4&&detailBody==4&&outcrops){
                     F through=outcrops->snowPass(x,y,ray,width,t,alpha);
                     a.transmission={a.transmission[0]*through,a.transmission[1]};
                 }
@@ -1264,7 +1276,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
             const bool boxed=!enclosed&&!sealed&&!hull&&trunk&&!(orbit&&!orbit->list(x,y).empty())&&trunk.boxed(d,width);
             if(boxed){trunk.draw(d,width,color,depth);enclosed=true;}
             if(!enclosed){
-                if(lofted&&c.nearBody<=3)frames[c.nearBody].emitters=lofted->grid.lookup(x,y);
+                if(lofted&&detailBody<=3)frames[detailBody].emitters=lofted->grid.lookup(x,y);
                 for(int i=0;i<n;i++)if(touches(i)){
                     if(active[i].id==1)continue;
                     const int body=active[i].id;
@@ -1316,7 +1328,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                 // the other planets, star field, debris and atmosphere.
                 if(leaf.hasRim&&!glacierRim&&!volcanicRim)leaf.compose(color,depth);
                 if(animals&&animals->school)animals->freshwater(x,y,d,width,color,depth);
-                if(lofted&&c.nearBody==3)lofted->current.draw(frames[3],x,y,d,width,color,depth,c.time);
+                if(lofted&&detailBody==3)lofted->current.draw(frames[3],x,y,d,width,color,depth,c.time);
                 if(seaIce.active)iceTiles.draw(d,width,color,depth,&weather[0].eclipse,c.time,icy);
 // civ{
                 const bool chips_=geo::strata::crystal::Built::on()&&city&&!city.gas&&c.nearBody==4;const F ground_=depth;
@@ -1376,7 +1388,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                     if(c.nearBody==0)leaf.resolve(depth);
                     if(splitMist)stand->dapple.passage(d,depth,color,leaf);
                 }
-                if(outcrops)outcrops->draw(frames[c.nearBody],horizons[c.nearBody].get(),x,y,d,width,color,depth,c.time);
+                if(outcrops)outcrops->draw(frames[detailBody],horizons[detailBody].get(),x,y,d,width,color,depth,c.time);
                 if(animals)animals->draw(frames,horizons[c.nearBody].get(),giant,weather[0].eclipse,
                     bool(garden),x,y,d,width,color,depth,illuminated,leaf);
                 if(animals&&garden&&c.nearBody==0)foliage::flux.resolve=nullptr;
@@ -1488,7 +1500,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
             if(cableFront&&trunk.fill)trunk.finish(color,depth);
             for(int i=front-1;i>=0;i--)atmosphere(i,dust);
             if(eruptions){const int id=eruptions->body();eruptions->draw(x,y,d,width,depth,color,weather[id],marine,*charts.lens[id].cam);}
-            if(lofted&&c.nearBody==3)lofted->molten(x,y,d,width,color,depth);
+            if(lofted&&detailBody==3)lofted->molten(x,y,d,width,color,depth);
             if(lofted)lofted->draw(x,y,d,width,color,depth);
             // Clip the local mist against opaque depth, then composite
             // it in front of the distant air on both sides of the horizon.

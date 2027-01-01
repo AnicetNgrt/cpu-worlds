@@ -135,7 +135,7 @@ struct FieldLight {
             const D site=orbitmap::point(world[c.nearBody].pos);
             return (site-anchor)+D{c.nearEye[0],c.nearEye[1],c.nearEye[2]};
         }
-        return orbitmap::point(c.pos)-anchor;
+        return orbitmap::chartEye(c)-anchor;
     }
     // Keep metering diffuse sky through sunrise and sunset. Dropping
     // this term as reflected light rises can reverse the meter reading.
@@ -721,7 +721,7 @@ struct SkyMeter {
             const D site=orbitmap::point(world[c.nearBody].pos);
             return (site-anchor)+D{c.nearEye[0],c.nearEye[1],c.nearEye[2]};
         }
-        return orbitmap::point(c.pos)-anchor;
+        return orbitmap::chartEye(c)-anchor;
     }
     // Keep metering diffuse sky through sunrise and sunset. Dropping
     // this term as reflected light rises can reverse the meter reading.
@@ -1095,7 +1095,7 @@ struct Iris {
         double stops=0.,land=0.;
         for(int i=0;i<5;++i){
             if(ephemeris::domain(i)!=group)continue;
-            const auto v=orbitmap::point(c.pos)-orbitmap::point(world[i].pos);
+            const auto v=orbitmap::chartEye(c)-orbitmap::point(world[i].pos);
             const double r=v.length();
             const double radius=world[i].radius;
             if(r<.1*radius||r>=radius*2.15)continue;

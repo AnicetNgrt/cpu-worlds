@@ -2771,6 +2771,9 @@ struct Beam {
     // When in a local sky chart, the two apparent stellar directions
     // include parallax at this observer. Valid for this render call.
     const LightTransport::Binary* observatory=nullptr;
+    // One bank per observer. A distant body rotated into the picture must
+    // never claim the observer's columns, even when both have atmospheres.
+    int strataBody=-1;
     strata::Lane strataBank[2],depthBank[8],photosphere[2];
     airbank::Bank* air=nullptr;Camera airOf{};
     airbank::Bank& bank(const Camera& c){

@@ -90,8 +90,7 @@ struct Aurelia {
 #include "flash.hpp"
     explicit Aurelia(const Camera& c,bool strikes=true):axis(ringAxis()),k(key()),time(c.time),arcs(c,strikes){
         lightAtTime(c.preciseTime());
-        V loc=V(c.pos)-V(world[1].pos);
-        o=c.nearBody==1?V(float(c.nearEye[0]),float(c.nearEye[1]),float(c.nearEye[2])):loc;
+        o=V(camera_space::relative(c,1).packed());
         carried(c.preciseTime());
         u=norm(cross(axis,V(eye)));
         v=cross(V(eye),u);

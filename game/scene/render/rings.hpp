@@ -1,6 +1,7 @@
 #pragma once
 // The rings of Aurelia. What they are made of: ring-blocks.hpp. How a ray goes through them: ring-drift.hpp. Science: planets/rules/aurelia.md.
 #include "parts.hpp"
+#include "camera-space.hpp"
 #include "maps.hpp"
 #include "ring-drift.hpp"
 #include <algorithm>
@@ -32,7 +33,8 @@ struct D {
     Vec f()const{return {float(x),float(y),float(z)};}
 };
 inline D local(const Camera& c){
-    return c.nearBody==1?D(c.nearEye[0],c.nearEye[1],c.nearEye[2]):D(c.pos)-D(world[1].pos);
+    const auto p=camera_space::relative(c,1);
+    return {p.x,p.y,p.z};
 }
 // E(-x) on [0,20], repeated squaring of a fourth-order expansion. Avoid
 // subtracting nearly equal transmittances in the grazing transmission lobe.

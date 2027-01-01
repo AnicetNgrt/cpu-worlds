@@ -1,5 +1,6 @@
 #pragma once
 #include "parts.hpp"
+#include "camera-space.hpp"
 #include "maps.hpp"
 #include "life-store.hpp"
 #include "terrace.hpp"
@@ -1411,7 +1412,10 @@ struct Frame {
     // Pits with melt: the one at this point, and for a picture all round it.
     double open(double x,double y,double z,double before){
         melt.count=0;melt.own=before;
-        if(lakes::digging()||(projection>0.f&&altitude>1500000.f))return before;      // from there the widest is less than a pixel
+        // A narrow lens can still fill the frame with a single caldera
+        // from orbit. Keep its relief and melt in the same world field
+        // as the ground underfoot. The ray footprint filters its surface.
+        if(lakes::digging())return before;
         for(int band:lakes::BANDS){
             const auto& b=basis[band];const double w=wavelength[band],bend=.075*layers[band-1].origin;
             const int i=int(std::floor((x*b[0]+y*b[1]+z*b[2])/w+.391*bend)),j=int(std::floor((x*b[3]+y*b[4]+z*b[5])/w-.277*bend)),k=int(std::floor((x*b[6]+y*b[7]+z*b[8])/w+.197*bend)),n=projection>0.f?(band==2?4:6):0;
@@ -1868,20 +1872,11 @@ struct Frame {
         dome=nullptr;emitters=nullptr;ashShadow=nullptr;wind=nullptr;now=c.time;shutter=c.motion();
         exposure=c.preciseTime();
         projection=2.52f*c.tanHalf/c.h;
-        if(c.nearBody==i){
-            init(i,c.nearEye[0],c.nearEye[1],c.nearEye[2]);
-            if(i==0)sea.prepare(c.nearEye[0],c.nearEye[1],c.nearEye[2],c.preciseTime());
-        }
-        else{
-            Vec b=world[i].pos;
-            init(i,double(c.pos.x)-b.x,double(c.pos.y)-b.y,double(c.pos.z)-b.z);
-            if(i==0)sea.prepare(double(c.pos.x)-b.x,double(c.pos.y)-b.y,double(c.pos.z)-b.z,c.preciseTime());
-        }
-        if(id>=2||id==0){
-            const auto o=world[i].pos;
-            if(c.nearBody==i)calibrate(c.nearEye[0],c.nearEye[1],c.nearEye[2]);
-            else calibrate(double(c.pos.x)-o.x,double(c.pos.y)-o.y,double(c.pos.z)-o.z);
-        }else quadratics=false;
+        const auto at=camera_space::relative(c,i);
+        init(i,at.x,at.y,at.z);
+        if(i==0)sea.prepare(at.x,at.y,at.z,c.preciseTime());
+        if(id>=2||id==0)calibrate(at.x,at.y,at.z);
+        else quadratics=false;
         if(i==0){riverTime=c.preciseTime();drift(riverTime);
             if(shortWater()&1)sea.capillary.aim(c);
             if(altitude>182000.f&&low==0.f&&lakeStage==0.f&&raw< -60.f&&

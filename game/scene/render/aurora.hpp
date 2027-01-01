@@ -1,5 +1,6 @@
 #pragma once
 #include "parts.hpp"
+#include "camera-space.hpp"
 #include "ephemeris.hpp"
 #include "crew-pieces.hpp"
 #include <mutex>
@@ -206,8 +207,8 @@ struct Curtains {
     }
     static const Meridian& meridian(){static const Meridian basis;return basis;}
     void begin(){
-        if(view.nearBody==4)eye={view.nearEye[0],view.nearEye[1],view.nearEye[2]};
-        else eye=point(view.pos)-point(world[4].pos);
+        const auto p=camera_space::relative(view,4);
+        eye={p.x,p.y,p.z};
         front=point(view.forward);up=point(view.up);right=point(view.right);
         stride=(view.w+tx-1)/tx;
         bins.resize(stride*((view.h+ty-1)/ty));

@@ -1,7 +1,8 @@
 // Cameras for game/draw/draw.py, made with the gateway's own code.
 // node views.mjs OUT.bin NOW LIST      NOW: world second of the saved weather.
 // LIST has one view a line:  NAME BODY WHERE HEIGHT_M DOWN_DEG TURN_DEG SUN [WIDTH HEIGHT [ZOOM]]
-//   WHERE  a place's id, or LAT,LON in degrees      HEIGHT_M  over the ground, or "own" for the place's own arrival view
+//   WHERE  a place's id, or LAT,LON in degrees
+//   HEIGHT_M  over the ground, "datum=METRES" above the reference sphere, or "own" for the place's arrival view
 //   SUN    height of the sun in degrees, the nearest hour that has it
 //   ZOOM   binoculars, 1 to 1000. Use the same camera frame as the player in space.
 // or a camera that the live game reported (platform/pairs/live.mjs saves them):  NAME camera FILE.json
@@ -45,8 +46,10 @@ for(const [name,where0,where,height,down,turn,sun,w=1920,h=1080,zoom] of lines){
   else{
     const [lat,lon]=site?[]:where.split(',').map(v=>v*rad)
     up=site?unit(site.eye):[Math.cos(lat)*Math.cos(lon),Math.sin(lat),Math.cos(lat)*Math.sin(lon)]
-    const ground=body.id===1?0:surfaceHeight(body.id,...up)              // thousands of km over the globe's radius
-    eye=mul(up,body.radius+ground+height*1e-6)
+    const datum=height.startsWith('datum='),metres=datum?height.slice(6):height
+    if(!metres||!Number.isFinite(+metres))throw Error(name+': invalid camera height')
+    const ground=datum||body.id===1?0:surfaceHeight(body.id,...up)       // thousands of km over the globe's radius
+    eye=mul(up,body.radius+ground+metres*1e-6)
     const ahead=site?unit(sub(sub(site.aim,site.eye),mul(up,dot(sub(site.aim,site.eye),up)))):unit(cross(Math.abs(up[1])>.95?[1,0,0]:[0,1,0],up))
     const side=cross(up,ahead),t=turn*rad,dir=add(mul(ahead,Math.cos(t)),mul(side,Math.sin(t)))
     forward=unit(add(mul(dir,Math.cos(down*rad)),mul(up,-Math.sin(down*rad))))
