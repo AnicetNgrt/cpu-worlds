@@ -5,6 +5,7 @@
 // clouds as the weather has cover.
 namespace nearsky {
 #include "cloud-shadow.hpp"
+#include "sky-support.hpp"
 // The cube pushed onto a sphere, as in planets/state/sphere.hpp.
 namespace cube {
 struct D {double x,y,z;};
@@ -505,10 +506,15 @@ struct Sky {
             // Zero vertical extent still excludes this piece from the volume.
             q.base=deck?own_.highBase*80.e-6f:own_.base*40.e-6f;
         }
-        // Which cells beside it, x - 1, x + 1, y - 1, y + 1, belong to the same piece of a wider tile.
-        uint32_t one=0;for(int e=0;e<4;e++){const int a=X+(e<2?e*2-1:0),b=Y+(e<2?0:e*2-5);if(a<0||a>=w||b<0||b>=w||a/span!=X/span||b/span!=Y/span)continue;const Place& n=place(own.face,a,b);if((deck?n.kind>>4:n.kind&15)==kind)one|=1u<<e;}
-        if(own.face!=f)one=0;
-        const uint32_t tag=uint32_t(kind)|uint32_t(turn)<<4|one<<27|0x80000000u;
+        // Only identical transforms can share a sample. A cell across a
+        // face boundary is projected in its own chart and keeps its area.
+        const unsigned links=own.face!=f||span==1?0u:TileSupport::fold([&](int dx,int dy){
+            const int a=X+dx,b=Y+dy;
+            if(a<0||a>=w||b<0||b>=w||a/span!=X/span||b/span!=Y/span)return false;
+            const auto& neighbour=place(own.face,a,b);
+            return (deck?neighbour.kind>>4:neighbour.kind&15)==kind;
+        });
+        const uint32_t tag=uint32_t(kind)|uint32_t(turn)<<4|links|0x80000000u;
         std::memcpy(static_cast<void*>(&out),&q,60);__atomic_store_n(&out.tag,tag,__ATOMIC_RELEASE);
     }
     static cube::D to_game(cube::D d){
@@ -541,6 +547,9 @@ struct Round {
     const Sky& s;double time;float elapsed,since;I cell=ivec(-1),face=ivec(0);F x=0,y=0;                       // where the rays are: in cells from the corner of a face
     struct Held {
         F q[15]={},corner[4]={},tx=0,ty=0;I kind=ivec(0),turn=ivec(0);F above=0,height=0,rain=0;Mask there=0,known=0,ranked=0,oneX=0,oneY=0;V side;
+        Mask duplicate(int k,F u,F v)const{
+            return TileSupport::duplicate<Mask>(k,oneX,oneY,u>.5f,v>.5f);
+        }
     } held[2][4];
     F thick[4]={F(0),F(0),F(0),F(0)},white[4]={F(0),F(0),F(0),F(0)},grey[4]={F(0),F(0),F(0),F(0)},under[4]={F(0),F(0),F(0),F(0)};Mask veiled=0;                          // the high deck over the four cells
     Mask current=0;F moisture[2][4]={};
@@ -648,7 +657,7 @@ struct Round {
             h.q[j]=sel(m,h.q[j]+(run-floorF(run/period)*period+residual),h.q[j]);
         }
         h.there=(h.there&~m)|(m&(h.q[14]>0.f));h.known|=m;
-        const Mask X=_mm512_test_epi32_mask(tag,ivec(1<<(k&1?27:28))),Y=_mm512_test_epi32_mask(tag,ivec(1<<(k&2?29:30)));h.oneX=(h.oneX&~m)|(m&X);h.oneY=(h.oneY&~m)|(m&Y);
+        const Mask X=_mm512_test_epi32_mask(tag,ivec(TileSupport::across(k))),Y=_mm512_test_epi32_mask(tag,ivec(TileSupport::down(k)));h.oneX=(h.oneX&~m)|(m&X);h.oneY=(h.oneY&~m)|(m&Y);
         const I turn=_mm512_castps_si512(h.q[12].v);h.tx=toF(_mm512_srai_epi32(_mm512_slli_epi32(turn,8),24))*(1/126.f);h.ty=toF(_mm512_srai_epi32(turn,24))*(1/126.f);
         h.side=cross(V(h.q[0],h.q[1],h.q[2]),V(h.q[3],h.q[4],h.q[5]))*F(1.f/ball);
         const F inside=pick(s.inside,h.kind),top=toF(pick(s.m,h.kind)),heightCell=1.f/h.q[14];
@@ -802,7 +811,7 @@ static inline F held(const Border& b,const Round::Held* all,int k,F U,F V_){
         const F dx=absF(U-float(j&1)),dy=absF(V_-float(j>>1));const auto& h=all[j];
         const F w=sel(h.oneX,1.f,sat(.5f+(.5f-dx)*(.5f/widest)))*sel(h.oneY,1.f,sat(.5f+(.5f-dy)*(.5f/widest)));
         if(j==k)box=w,group=group+w;
-        else{const Mask tile=(j^k)==1?all[k].oneX:(j^k)==2?all[k].oneY:Mask(all[k].oneX&all[k].oneY);group=group+mask(w,Mask(b.same[j]&~tile&~(h.oneX&(dx>.5f))&~(h.oneY&(dy>.5f))));}
+        else{const Mask tile=(j^k)==1?all[k].oneX:(j^k)==2?all[k].oneY:Mask(all[k].oneX&all[k].oneY);group=group+mask(w,Mask(b.same[j]&~tile&~h.duplicate(j,U,V_)));}
     }
     return sat(.5f+(own-other)*2.5f)*box/hi(group,1.e-4f);
 }
@@ -884,7 +893,7 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
         out.free=sel(who&~near_,lo(out.free,(off-widest)*.0125f),out.free);if(!near_)continue;
         for(int deck=0;deck<2;deck++){
             const Mask test=near_&potential[deck];if(!test)continue;
-            const auto& h=r.at(deck,k,test);const F fade=pick(s.fade,h.kind);const Mask on=test&h.there&(off<fade)&~(h.oneX&(absF(dx)>.5f))&~(h.oneY&(absF(dy)>.5f));if(!on)continue;
+            const auto& h=r.at(deck,k,test);const F fade=pick(s.fade,h.kind);const Mask on=test&h.there&(off<fade)&~h.duplicate(k,u,v);if(!on)continue;
             if(deck)lid=sel(on,lo(lid,h.q[13]),lid);
             const F over=high-h.q[13],inside=pick(s.inside,h.kind);
             // Below the base the rain has the way to the ground that it had in the tile.
@@ -1503,7 +1512,7 @@ F shade(V /*eye*/,V pos,F height,V sun,double time){
             const Mask by=off<widest;if(!by)continue;
             const auto& q=round.at(deck,k,by);
             const Mask sheet=~(pick(s.soft,q.kind)<widest);
-            const Mask duplicate=(q.oneX&(dx>.5f))|(q.oneY&(dy>.5f));
+            const Mask duplicate=q.duplicate(k,u,v);
             const Mask in=by&q.there&(off<pick(s.fade,q.kind))&(~duplicate|sheet);
             if(!in)continue;
             const F z=pick(s.inside,q.kind)+hi(0.f,height-sea-q.q[13])*q.q[14];
