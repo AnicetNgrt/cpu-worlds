@@ -125,6 +125,7 @@ struct City final:Form {
         std::fprintf(stderr,"moon: %d feet on the ground, the farthest %.2f km from the elevator, %d of them on the engine's own land%s\n",feet,widest/1000,real,real==feet?"":", THE REST ON THE OLD 4 KM TABLE");root=f.add(b.take());ropes=g.add(rope.take());cableTable();Forest::bare=was;
         for(const auto& p:f.part){const P e=p.box.hi-p.box.lo;wide.push_back(std::max({e.x,e.y,e.z}));std::map<int,double> n;for(const Solid& s:p.solid)n[s.mat]+=s.h.x*s.h.y+s.h.y*s.h.z;for(const Copy& c:p.copy)n[usual[size_t(c.part)]]+=wide[size_t(c.part)]*wide[size_t(c.part)];int m=Bone;double top=0;for(const auto& q:n)if(q.second>top)top=q.second,m=q.first;usual.push_back(m);bool lamp=false;for(const Solid& s:p.solid)lamp|=bright(s.mat)>0;for(const Copy& c:p.copy)lamp|=lampIn[size_t(c.part)]!=0;lampIn.push_back(lamp);}
         {const char* q=std::getenv("PERI_MOON_TIGHT");const int on=q?std::atoi(q):1;int bodies=0,boxes=0;whole();shades(on>0);narrow=on!=0;/* -1: the tree without glass, wide boxes, to find out where a pixel comes from */if(const char* n=std::getenv("PERI_MOON_RAYTEST"))rayTest(std::atoll(n));if(on>1)for(auto& e:f.part)tighten(e,bodies,boxes);std::fprintf(stderr,"moon: narrow boxes: %d\n",on);}
+        indexEmitters();
         gatherMarks();luxTest();axisTest();rayWhat();std::fprintf(stderr,"moon: %d wall bays\n",dressed);
         if(civ::farmean::mode()){const auto t0=std::chrono::steady_clock::now();means.build(f,[this](const Solid& s){const int m=s.mat;const P r=s.reach();if((means.now==street[0]||means.now==street[1]||means.now==streetOpen))return m==Vault?.55:0.;for(int w:{0,1})for(int p:home[w])if(p==means.now)return m==Bone||m==Dust?(s.h.y>1.9&&s.h.z>2?.16:0.):0.;return (m==Bone||m==Ochre_||m==Rose_||m==Slate||m==Clay)&&s.kind!=civ::Oval&&r.y>4.5&&std::max(r.x,r.z)>5?.27:0.;},[](const Solid& s){return std::clamp(s.mat-int(Rib),0,28);},[](const Solid& s){return meanTone(s.mat);},[this,lane=std::vector<char>()](const Solid& s)mutable{if(lane.empty()){lane.assign(f.part.size(),0);for(const auto& r:fronts)lane[size_t(r.first)]=char(r.second);for(int w:{0,1})for(int p:home[w])lane[size_t(p)]=3;for(int p:{street[0],street[1],streetOpen})lane[size_t(p)]=4;}double e=meanLux(s.mat);const int l=lane[size_t(means.now)];if(l>2)return l==4&&s.mat==Deck?13.:0.;if(l>0&&s.kind==civ::Box&&(s.mat==Bone||s.mat==Dust||s.mat==Clay||s.mat==Rose_||s.mat==Slate)&&s.c.z-s.h.z<-8&&s.c.y-s.h.y<12&&s.h.x>3)e+=frontLux(l)*std::min(12-(s.c.y-s.h.y),2*s.h.y)/std::max(1.,2*s.h.z);return e;});
             size_t n=0;for(const auto& q:means.node)n+=q.size();std::fprintf(stderr,"moon: FARMEAN %d: %zu groups, %.1f MB, %.2f s\n",civ::farmean::mode(),n,means.bytes()/1e6,std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count());}
@@ -252,6 +253,34 @@ static int wallUse(double lux){return lux<40?Amber:lux<100?Warm:lux<200?Neutral:
                 else {const Copy& e=q.copy[size_t(-1-k)];if(!lampIn[size_t(e.part)])continue;const size_t was=out.size();const P r=o-e.at;bulbs(e.part,{r.dot(e.u)/e.sx,r.dot(e.v)/e.sy,r.dot(e.w)/e.sz},far/std::min({e.sx,e.sy,e.sz}),out);
                     const auto turn=[&](P v){return e.u*(v.x*e.sx)+e.v*(v.y*e.sy)+e.w*(v.z*e.sz);};for(size_t j=was;j<out.size();++j){Bulb& g=out[j];g.c=e.at+turn(g.c);g.a=turn(g.a);g.b=turn(g.b);g.e=turn(g.e);}}}}
     }
+    // One light index per original part, regardless of how often the
+    // part is instanced. Exclude long lines resolved by the veil pass.
+    std::vector<std::vector<int>> luminous;
+    void indexEmitters(){
+        luminous.resize(f.part.size());
+        for(size_t i=0;i<f.part.size();++i){
+            const auto& p=f.part[i];auto& to=luminous[i];
+            for(size_t j=0;j<p.solid.size();++j){
+                const Solid& s=p.solid[j];
+                if(bright(s.mat)>0&&slim(s)==0)to.push_back(int(j));
+            }
+            for(size_t j=0;j<p.copy.size();++j)
+                if(!luminous[size_t(p.copy[j].part)].empty())to.push_back(-1-int(j));
+        }
+    }
+    void emit(int part,const Emission& to)const{
+        const auto& p=f.part[size_t(part)];
+        for(int i:luminous[size_t(part)]){
+            if(i<0){
+                const Copy& c=p.copy[size_t(-1-i)];
+                emit(c.part,to.child(c.at,c.u*c.sx,c.v*c.sy,c.w*c.sz));
+            }else{
+                const Solid& s=p.solid[size_t(i)];
+                to.body(s.c,s.u*s.h.x,s.v*s.h.y,s.w*s.h.z);
+            }
+        }
+    }
+    void emitterBounds(const Emission& to)const override{emit(root,to);}
     void lamps(P eye,std::vector<FormLamp>& out)const override{
         std::vector<Bulb> all;bulbs(root,eye,Near,all);const P down{0,-1,0};for(const Bulb& g:all){
             const P l=g.a.size()>=g.b.size()&&g.a.size()>=g.e.size()?g.a:g.b.size()>=g.e.size()?g.b:g.e;const int n=std::clamp(int(std::ceil(2*l.size()/6)),1,12);      // a long lamp is handed over as pieces of 6 m
@@ -964,6 +993,9 @@ struct Near final:Form {
     bool sunMore(P e,P d,double far)const override{return all->sunMore(e+o,d,far);}
     bool eight(const P* e,const P* d,const double* far,unsigned want,int lamp,unsigned& shut)const override{P a[8];for(int i=0;i<8;++i)a[i]=e[i]+o;return all->eight(a,d,far,want,lamp,shut);}
     int veils(P e,P d,double from,double far,double pixel,FormVeil* v,int most)const override{return all->veils(e+o,d,from,far,pixel,v,most);}
+    void emitterBounds(const Emission& to)const override{
+        Emission q=to;q.at=q.at-q.turn(o);all->emitterBounds(q);
+    }
     void lamps(P e,std::vector<FormLamp>& out)const override{const size_t was=out.size();all->lamps(e+o,out);for(size_t i=was;i<out.size();++i)out[i].at=out[i].at-o;}
     static std::shared_ptr<const Form> make(unsigned seed,double){static std::mutex lock;static std::map<unsigned,std::shared_ptr<const Form>> all;const std::lock_guard<std::mutex> g(lock);auto& q=all[seed];if(!q)q=std::make_shared<Near>(seed);return q;}      // one per seed: that is how the renderer knows it stands still
 };

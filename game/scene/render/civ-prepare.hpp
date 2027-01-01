@@ -93,8 +93,8 @@ extern "C" bool peri_civ_prepare(){
             civcity::Rays r{};float back[civcity::most]{},add[3][civcity::most]{},metres[civcity::most]{};civcity::points(*far[i],r,0,0,back,true,add,metres);}catch(...){}};      // no ray: only what all rays need. Failed: left for first sight, as before
         std::vector<std::thread> crew;for(size_t k=0,n=std::min<size_t>(far.size(),std::max(1u,std::thread::hardware_concurrency()));k<n;++k)crew.emplace_back(lamps);
         const auto t1=clock();peri::civcitydraw::bedsoil::Eye{}.start(Camera{});const auto t2=clock();
-        const size_t files=peri::civcitydraw::FarStore::it().all.size();const auto t3=clock();for(auto& t:crew)t.join();
-        std::fprintf(stderr,"PERI_CIV before the first ground: soil register %.1f ms, %zu far files %.1f ms, small lamps of %zu towns and hours, all %.1f ms\n",ms(t1,t2),files,ms(t2,t3),far.size(),ms(t0,clock()));
+        for(auto& t:crew)t.join();
+        std::fprintf(stderr,"PERI_CIV before the first ground: soil register %.1f ms, small lamps of %zu towns and hours, all %.1f ms\n",ms(t1,t2),far.size(),ms(t0,clock()));
     }
 #ifdef CIV_HAS_CABLE
     if(beside.on){beside.run.join();if(beside.bad)std::rethrow_exception(beside.bad);}const double t=beside.on?beside.t:peri::cabledraw::warm();if(t<0)good=false;if(t)std::fprintf(stderr,"PERI_CIV elevator: %s, %.1f s\n",t<0?"FAILED":"ready",t);
@@ -117,8 +117,6 @@ extern "C" void peri_civ_shutdown(){
     std::fputs("PERI_CIV joined coastal queue\n",stderr);
     peri::geo::shadeworld::Foresight::shutdown();
     std::fputs("PERI_CIV joined pages ahead\n",stderr);
-    peri::civcitydraw::FarStore::shutdown();
-    std::fputs("PERI_CIV joined far reader\n",stderr);
 }
 // The helpers above work in stores that are built on first use, many of them
 // after the helper started, and the program takes those down first. An atexit

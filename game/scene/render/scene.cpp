@@ -534,8 +534,6 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     lampsHere+=nightfall::ownLight(c);
     meter::Iris iris(c,observer,lampsHere);
     const float oxygen=physicalLimb()>1?nightglow::zenith*iris.starlight:0.f;
-    civcity::starSense=civcity::starRule()?iris.starlight:0.f;civcity::lineAngle=c.tanHalf*(2.f/1080.f);
-    if(civcity::starRule()){static const bool tell=std::getenv("PERI_CIV_CHECK")!=nullptr;static thread_local double seen[2]{};if(tell&&(seen[0]!=c.nearEye[0]||seen[1]!=c.preciseTime())){seen[0]=c.nearEye[0];seen[1]=c.preciseTime();std::fprintf(stderr,"PERI_CIV star rule: eye %.6f time %.2f starlight %.5f gain %.4f, lamps as stars x %.1f\n",c.nearEye[0],c.preciseTime(),iris.starlight,iris.gain,std::max(1.f,727.3f*iris.starlight));}}
     if(c.nearBody==-2)return gr::draw(maps,c,left,rightEdge,y0,y1,rgb,stride,iris,yard::Exposure::get(c));
     const bool separated=ephemeris::travelling();
     const int domain=ephemeris::domain(observer);
@@ -793,7 +791,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
         // The rings are far finer than one direction of 512, so 8192 directions, each with a fine pixel (a wide one loses a third of their light). At night that is 4 % under 32768 directions; 512 with 64 fine looks each stay a quarter too dark.
         rings(*ringsOver,d,color,depth,F(.001f),F(100000.f));});
     civcitydraw::Remote ownFar;ownFar.body=c.nearBody;                          // towns of this world that are too small for the usual way
-    if(::civ::on()&&civcity::farTowns()&&civcity::allWorlds()&&c.nearBody>=0&&c.nearBody<5&&c.nearBody!=1&&ownFar.apart(stationEye,weather[0].eclipse,c.time)){static const bool every=peri::screen::by("owntowns");if(every&&!city.gas)ownFar.share(city,stationEye);else ownFar.leave(city);}
+    if(::civ::on()&&civcity::farTowns()&&civcity::allWorlds()&&c.nearBody>=0&&c.nearBody<5&&c.nearBody!=1&&ownFar.apart(stationEye,weather[0].eclipse,c.time)){if(!city.gas)ownFar.share(city,stationEye);else ownFar.leave(city);}
     const auto cutLand=city.cutLand();const cutland::Scope cutScope(cutLand.get());
     if(iris.neutral){
         // The grove and building meters each estimate the loss of the

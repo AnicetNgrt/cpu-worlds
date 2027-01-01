@@ -12,6 +12,8 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include "screen-size.hpp"
+#include "city-samples.hpp"
+#include "city-apertures.hpp"
 #include "crew-pieces.hpp"
 #include <stdexcept>
 #include <unordered_map>
@@ -501,7 +503,7 @@ struct City {
     std::shared_ptr<Lamps> lamps;std::shared_ptr<const void> whole;      // whole: what remote() prepared once for all strips of this picture
     // PERI_CIV_SEVERAL: the other places of this picture. Their walls ask only their own lamps; land and plants ask all of them.
     std::vector<City> others;
-    std::vector<int> averaged;      // PERI_BY_PIXEL=owntowns: places FarOne draws instead, as the average of their houses; their shade, light, air and thin layers stay here
+    std::vector<int> averaged;      // places integrated over a detector footprint; their shade, light, air and thin layers stay here
     bool given(const City& q)const{if(averaged.empty()||!q.view)return false;const int n=civcity::numberOf(*q.view);for(int k:averaged)if(k==n)return true;return false;}
     void alone(std::optional<metropolis::LampScope>& scope)const{if(lamps)scope.emplace(lamps.get(),[](const void* o,V p,V n,V view,F rough){return static_cast<const Lamps*>(o)->light.incident(p,n,view,rough);},body);else scope.emplace();}
     template<class Do> void each(const Do& make)const{{std::optional<metropolis::LampScope> own;alone(own);make(*this,true);}for(const City& q:others){std::optional<metropolis::LampScope> own;q.alone(own);make(q,false);}here=body;vesperDome=skyOwn;}
@@ -749,13 +751,20 @@ struct City {
     // Camera, clock and suns are the same for every call of a picture. A call that finds a finished answer takes it. Nobody waits here:
     // a call that comes while the answer is still being made goes the whole way, where all threads share the work. What the way leaves in the thread is set here too.
     // Another world's places have their own store in remote().
+    // A prepared source is specific to its place and the complete light
+    // and weather epoch. Two selected towns can have identical cameras.
+    using CameraKey=std::array<double,33>;
+    static CameraKey cameraKey(const Camera& c,float now){
+        const V k_=key(),s_=sunlight();
+        return {{c.nearEye[0],c.nearEye[1],c.nearEye[2],c.preciseTime(),double(now),double(c.nearBody),double(c.tanHalf),double(c.w),double(c.h),c.forward.x,c.forward.y,c.forward.z,c.up.x,c.up.y,c.up.z,c.right.x,c.right.y,c.right.z,k_.x.v[0],k_.y.v[0],k_.z.v[0],s_.x.v[0],s_.y.v[0],s_.z.v[0],
+            double(civcity::onlyPlace),ephemeris::solarTime(c.preciseTime()),ephemeris::solarSpeed(),double(atmosphere::fields[0].active),double(atmosphere::fields[0].previousActive),double(synoptic::circulation.revision),double(synoptic::hydrometeors.revision),double(geo::transport::Wind::version()),double(pelagic::Eclipse::epoch)}};
+    }
     IN_NEWCITY static City get(const Camera& c,const pelagic::Eclipse& e,float now)
 #ifdef PART_NEWCITY
     {
         if(civcity::elsewhere||!::civ::on()||c.nearBody<0||c.nearBody>4)return whole_(c,e,now);
-        struct Whole {std::array<double,34> key;City city;std::vector<int> drawn;};static std::mutex door;static std::vector<std::weak_ptr<const Whole>> held;const V k_=key(),s_=sunlight();
-        const std::array<double,34> mine{{c.nearEye[0],c.nearEye[1],c.nearEye[2],c.preciseTime(),double(now),double(c.nearBody),double(c.tanHalf),double(c.w),double(c.h),c.forward.x,c.forward.y,c.forward.z,c.up.x,c.up.y,c.up.z,c.right.x,c.right.y,c.right.z,k_.x.v[0],k_.y.v[0],k_.z.v[0],s_.x.v[0],s_.y.v[0],s_.z.v[0],
-            double(civcity::onlyPlace),ephemeris::solarTime(c.preciseTime()),ephemeris::solarSpeed(),double(atmosphere::fields[0].active),double(atmosphere::fields[0].previousActive),double(synoptic::circulation.revision),double(synoptic::hydrometeors.revision),double(geo::transport::Wind::version()),double(pelagic::Eclipse::epoch),double(civcity::starSense)}};
+        struct Whole {CameraKey key;City city;std::vector<int> drawn;};static std::mutex door;static std::vector<std::weak_ptr<const Whole>> held;const V k_=key(),s_=sunlight();
+        const auto mine=cameraKey(c,now);
         const auto find=[&]{std::shared_ptr<const Whole> had;for(const auto& q:held)if(auto w=q.lock())if(w->key==mine){had=std::move(w);break;}return had;};
         std::shared_ptr<const Whole> had;{std::lock_guard<std::mutex> hold(door);had=find();}
         if(had){
@@ -767,6 +776,224 @@ struct City {
 #else
     ;
 #endif
+    // A sparse acceleration structure, never a lighting cache. Its only
+    // input is the source program's lamp and emissive primitive stream.
+    // Rays see whatever those primitives have become at the current time.
+    struct LampsInView {
+        Vec front,right,up;
+        int w,h;
+        float scale;
+        samples::Apertures support{0,0,1};
+        void project(double x,double y,double hx,double hy){support.add(x,y,hx,hy);}
+        CameraKey key;
+        int source;
+        std::once_flag prepared;
+        static std::shared_ptr<LampsInView> get(const Camera& c,const civcity::View& v,float now){
+            const auto pose=City::cameraKey(c,now);
+            const int which=civcity::numberOf(v);
+            static std::mutex guard;
+            static std::vector<std::weak_ptr<LampsInView>> live;
+            std::shared_ptr<LampsInView> to;
+            {
+                std::lock_guard<std::mutex> hold(guard);
+                for(size_t i=live.size();i--;){
+                    if(auto p=live[i].lock()){
+                        if(p->key==pose&&p->source==which){to=std::move(p);break;}
+                    }else live.erase(live.begin()+std::ptrdiff_t(i));
+                }
+                if(!to){
+                    to=std::make_shared<LampsInView>(c,pose,which);
+                    live.push_back(to);
+                }
+            }
+            // No lock spans a city program. All strips of a picture see
+            // the complete immutable map, including the first to draw.
+            std::call_once(to->prepared,[&]{to->build(c,v);});
+            return to;
+        }
+        LampsInView(const Camera& c,const CameraKey& pose,int which):
+            front(c.forward),right(c.right),up(c.up),w(c.w),h(c.h),
+            scale(.5f*c.h/c.tanHalf),key(pose),source(which){}
+        void build(const Camera& c,const civcity::View& v){
+            // Small towns trace several children per detector. Index
+            // lights at that same pitch so a whole block of houses
+            // cannot mask a single emissive child inside the detector.
+            int grid=1;
+            std::vector<civcity::FarTown> list;civcity::seenTowns(c,list);
+            for(const auto& item:list)if(item.place==source){
+                const double distance=std::max(1.,std::hypot(item.way[0],item.way[1],item.way[2]));
+                const float diameter=float(2.*samples::aperture(item,list)*scale/distance);
+                grid=1<<int(std::ceil(samples::level(diameter)));
+                break;
+            }
+            support=samples::Apertures(w,h,grid);
+            const auto chart=civcity::chart(v);
+            const auto turn=[&](Vec p){
+                return Vec{
+                    float(p.x*chart.east[0]+p.y*chart.east[1]+p.z*chart.east[2]),
+                    float(p.x*chart.up[0]+p.y*chart.up[1]+p.z*chart.up[2]),
+                    float(p.x*chart.north[0]+p.y*chart.north[1]+p.z*chart.north[2])};
+            };
+            const Vec x=turn(right),y=turn(up),z=turn(front);
+            const auto direction=[&](Vec p,const double* b){
+                return p.x*(b[0]-chart.eye[0])+p.y*(b[1]-chart.eye[1])+p.z*(b[2]-chart.eye[2]);
+            };
+            const civcity::LampSpot* lamps=nullptr;
+            const int n=civcity::lamps(v,lamps);
+            for(int i=0;i<n;++i){
+                const auto& l=lamps[i];
+                const double b[]{l.at[0],l.at[1],l.at[2]};
+                const double d=direction(z,b),r=std::sqrt(3.)*l.size;
+                if(!(d>r&&r>0))continue;
+                const double u=direction(x,b)/d,v=direction(y,b)/d;
+                const double half=scale*r*(1.+std::max(std::abs(u),std::abs(v)))/(d-r);
+                project(w*.5+scale*u,h*.5-scale*v,half,half);
+            }
+            const auto add=[&](const double* b){
+                double du[3],dv[3],dd[3],reach=0;
+                for(int i=0;i<3;++i){
+                    const double* s=b+3*(1+i);
+                    const auto axis=[&](Vec p){return p.x*s[0]+p.y*s[1]+p.z*s[2];};
+                    du[i]=axis(x);dv[i]=axis(y);dd[i]=axis(z);reach+=std::abs(dd[i]);
+                }
+                const double d=direction(z,b);
+                if(!(d>reach))return;
+                const double u=direction(x,b)/d,v=direction(y,b)/d;
+                double hx=0,hy=0;
+                for(int i=0;i<3;++i){
+                    hx+=std::abs(du[i]-u*dd[i]);
+                    hy+=std::abs(dv[i]-v*dd[i]);
+                }
+                project(w*.5+scale*u,h*.5-scale*v,hx*scale/(d-reach),hy*scale/(d-reach));
+            };
+            civcity::emitterBounds(v,(void*)&add,[](void* context,const double* b){
+                (*static_cast<decltype(add)*>(context))(b);
+            });
+        }
+
+        struct Bounds:samples::Aperture{float u,v,side;};
+        Mask inspect(V d,F width,Bounds* out)const{
+            if(support.empty())return 0;
+            const F frontCos=dot(d,V(front)),k=scale/hi(frontCos,1.e-7f);
+            const F x=dot(d,V(right))*k+.5f*w,y=.5f*h-dot(d,V(up))*k,pitch=width*k;
+            Mask on=(frontCos>0.f)&(x>-.5f)&(x<float(w)+.5f)&(y>-.5f)&(y<float(h)+.5f),marked=0;
+            while(on){
+                const int i=__builtin_ctz(on);on&=on-1;
+                const float a=x.v[i],b=y.v[i],side=pitch.v[i];
+                if(!(side>0.f))continue;
+                // When the detector grid and the original primary ray
+                // agree, preserve the exact integer centre despite ray
+                // direction rounding at the ends of wide cameras.
+                const float u=std::floor(a)+.5f,v=std::floor(b)+.5f;
+                const bool aligned=std::abs(side-1.f)<1.e-5f&&
+                    std::abs(u-a)<.001f&&std::abs(v-b)<.001f;
+                const auto box=aligned?support.at(u,v,1.):support.at(a,b,side);
+                if(box.valid()&&box.weight()>0.f){
+                    out[i]={box,aligned?u:a,aligned?v:b,aligned?1.f:side};marked|=1u<<i;
+                }
+            }
+            return marked;
+        }
+    };
+    std::shared_ptr<LampsInView> beacons;
+    void solveBeams(const civcity::View& v,V d,F width,V& color,F depth,civcity::Hits& h,unsigned bits)const{
+        if(!beacons)return;
+        const auto& map=*beacons;
+        const V z=take(h.glow);
+        LampsInView::Bounds bounds[16];
+        const Mask use=map.inspect(d,width,bounds);
+        if(!use)return;
+        // A projected box locates support only. Count emitted radiance
+        // exclusively from true nearest hits of the living city program.
+        const bool direct=civcity::sourceOnly(v);
+        constexpr int n=2;
+        alignas(64) float value[3][16]{},centre[3][16]{};
+        int parent[16];float uq[16],vq[16],aq[16],wq[16];
+        int used=0;float area[16]{},coverage[16]{};
+        const auto flush=[&]{
+            if(!used)return;
+            for(int j=used;j<16;++j)parent[j]=parent[0],uq[j]=uq[0],vq[j]=vq[0],aq[j]=aq[0];
+            const I ix=_mm512_loadu_si512(parent);
+            const auto pick=[&](F a){return F(_mm512_permutexvar_ps(ix,a.v));};
+            const V aim(pick(d.x),pick(d.y),pick(d.z));
+            const F pitch=pick(width);
+            const V path=aim+V(map.right)*(take(uq)*pitch)+V(map.up)*(take(vq)*pitch);
+            // Negative area denotes a request for the original ray's
+            // direct component, not a new sample. Keep its exact bits.
+            const F areaQ=take(aq),k=sel(areaQ<0.f,F(1.f),1.f/hi(len(path),1.e-8f));
+            civcity::Rays r;
+            pack(r,sel(areaQ<0.f,aim,path*k),pick(depth)*1.e6f,pitch*k*sqrtF(hi(areaQ,-areaQ)));
+            civcity::Hits child{};
+            const unsigned active=civcity::traceEmission(v,r,used,child);
+            for(int j=0;j<used;++j){
+                const int i=parent[j];
+                if(aq[j]<0.f){
+                    if((active>>j)&1)
+                        for(int l=0;l<3;++l)centre[l][i]=child.glow[l][j];
+                    continue;
+                }
+                const float w=k.v[j]*k.v[j]*k.v[j]*wq[j];
+                if(!direct)area[i]+=w;
+                if((active>>j)&1)
+                    for(int l=0;l<3;++l)value[l][i]+=child.glow[l][j]*w;
+            }
+            used=0;
+        };
+        Mask live=use;
+        while(live){
+            const int i=__builtin_ctz(live);live&=live-1;
+            const auto sample=[&](float x,float y,float pitch,float weight){
+                parent[used]=i;uq[used]=x;vq[used]=y;aq[used]=pitch;wq[used]=weight;
+                if(++used==16)flush();
+            };
+            const auto part=[&](float x,float y,float a,float b,int cols,float share=1.f){
+                if(!(a>0.f&&b>0.f))return;
+                const float k=1.f/cols;
+                for(int j=0;j<cols*cols;++j){
+                    sample(x+((j%cols)+.5f)*(a*k),y+((j/cols)+.5f)*(b*k),
+                           a*b*k*k,a*b*k*k*share);
+                }
+            };
+            coverage[i]=bounds[i].weight();
+            const auto& b=bounds[i];
+            const float sparse=direct?map.support.sparse(b.u,b.v,b.side,b,sample):0.f;
+            if(sparse<1.f)part(b.x0,b.y0,b.x1-b.x0,b.y1-b.y0,n,1.f-sparse);
+            if(direct){
+                // The rest of the aperture cannot contain a selected
+                // source. Keep all received and reflected light at the
+                // primary sample, even where a bulb crosses the pixel.
+                area[i]=1.f;
+                if(((bits>>i)&1)&&(z.x.v[i]>0.f||z.y.v[i]>0.f||z.z.v[i]>0.f)
+                   &&b.x0<=0.f&&b.x1>=0.f&&b.y0<=0.f&&b.y1>=0.f){
+                    parent[used]=i;uq[used]=vq[used]=0.f;aq[used]=-1.f;
+                    if(++used==16)flush();
+                }
+                continue;
+            }
+            // The original sample represents the complementary area only
+            // when outside the projected emitter. Otherwise integrate the
+            // four disjoint pieces left around it with real rays.
+            if(b.x0>0.f||b.x1<0.f||b.y0>0.f||b.y1<0.f){
+                const float other=std::max(0.f,1.f-(b.x1-b.x0)*(b.y1-b.y0));
+                if((bits>>i)&1)for(int j=0;j<3;++j)value[j][i]+=other*h.glow[j][i];
+                area[i]+=other;
+                continue;
+            }
+            part(-.5f,-.5f,b.x0+.5f,1.f,1);
+            part(b.x1,-.5f,.5f-b.x1,1.f,1);
+            part(b.x0,-.5f,b.x1-b.x0,b.y0+.5f,1);
+            part(b.x0,b.y1,b.x1-b.x0,.5f-b.y1,1);
+        }
+        flush();
+        const V average=take(value)*(1.f/hi(take(area),1.e-10f));
+        const Mask front=use&Mask(bits),other=use&~Mask(bits);
+        const V lit=direct?V(hi(F(0.f),z.x-take(centre[0])),hi(F(0.f),z.y-take(centre[1])),
+                             hi(F(0.f),z.z-take(centre[2])))+average:average;
+        const V resolved=sel(front,mix(z,lit,take(coverage)),z);
+        give(h.glow[0],resolved.x);give(h.glow[1],resolved.y);give(h.glow[2],resolved.z);
+        color=sel(other,foliage::display(color*color+average*take(coverage)),color);
+    }
+
     static City whole_(const Camera& c,const pelagic::Eclipse& e,float now){
         openSky={c.nearBody,c.preciseTime()};City t;if(c.nearBody==0)t.rooted.start(c);here=0;if(!::civ::on()||c.nearBody<0||c.nearBody>4)return t;
         alignas(64) float a[3][civcity::most],b[3][civcity::most];const V k=key(),s=sunlight();
@@ -779,9 +1006,11 @@ struct City {
         else if(civcity::anyLights()){t.away=civcity::faraway(c,m,w,geo::shadeworld::sourceRadius(0),geo::shadeworld::sourceRadius(1),t.view.get());if(!t.away.empty())t.clearAir=mediumOf(c,c.nearBody);}
         if(telling()){if(!t.clearAir)t.clearAir=mediumOf(c,c.nearBody);for(int k=0;k<3;++k)t.eyeAt[k]=float(c.nearEye[k]*1e6);}
         if(t.view){t.lamps=lampsOf(t.view,c,m,w);t.settled.set(*t.view);}t.homeOf(c);
+        if(t.view)t.beacons=LampsInView::get(c,*t.view,now);
         if(town&&!early)more=civcity::others(c,m,w,geo::shadeworld::sourceRadius(0),geo::shadeworld::sourceRadius(1),*t.view);
         for(auto& v:more){      // not at Aurelia: its things need the light of the clouds
             City q;q.rooted=t.rooted;q.view=v;q.eclipse=&e;q.seconds=now;q.body=here=civcity::bodyOf(*v);q.shade=shadeOf(*v);q.skyOwn=domeOf(c,*v);q.dots=some&&pointed(*v);q.clearAir=t.clearAir?t.clearAir:q.dots?mediumOf(c,c.nearBody):nullptr;q.lamps=lampsOf(v,c,m,w);q.settled.set(*v);q.homeOf(c);
+            if(q.view)q.beacons=LampsInView::get(c,*q.view,now);
             for(size_t i=t.away.size();i--;)if(civcity::numberOf(*t.away[i])==civcity::numberOf(*v))t.away.erase(t.away.begin()+std::ptrdiff_t(i));t.others.push_back(std::move(q));here=t.body;}
         for(const auto& v:t.away){float q[4];civcity::coneOf(c,*v,q);t.cones.push_back({q[0],q[1],q[2],q[3]});}      // after the last change of `away`
         return t;
@@ -793,8 +1022,9 @@ struct City {
         const auto drawn=civcity::drawnNow;const auto suns=civcity::dusk::suns();const int was=here,wasShade=shadeHere;
         if(!civcity::anySeen(q))return City{};
         // Every strip of a picture has the same camera, clock and suns: the first one prepares, the others take its answer.
-        struct Whole {std::array<double,24> key;City city;civcity::dusk::Suns suns;};static std::mutex door;static std::vector<std::weak_ptr<const Whole>> held;const V k_=key(),s_=sunlight();
-        const std::array<double,24> mine{{q.nearEye[0],q.nearEye[1],q.nearEye[2],q.preciseTime(),double(now),double(q.nearBody),double(q.tanHalf),double(q.w),double(q.h),q.forward.x,q.forward.y,q.forward.z,q.up.x,q.up.y,q.up.z,q.right.x,q.right.y,q.right.z,k_.x.v[0],k_.y.v[0],k_.z.v[0],s_.x.v[0],s_.y.v[0],s_.z.v[0]}};
+        struct Whole {CameraKey key;City city;civcity::dusk::Suns suns;};
+        static std::mutex door;static std::vector<std::weak_ptr<const Whole>> held;
+        const auto mine=cameraKey(q,now);
         {std::shared_ptr<const Whole> had;{std::lock_guard<std::mutex> hold(door);for(const auto& q_:held)if(auto w=q_.lock())if(w->key==mine){had=std::move(w);break;}}
             if(had){City t=had->city;t.whole=had;theirs=had->suns;t.eclipse=&e;for(City& o:t.others)o.eclipse=&e;return t;}}
         struct Away {Away(){civcity::elsewhere=true;}~Away(){civcity::elsewhere=false;}};
@@ -995,20 +1225,20 @@ struct City {
         civcity::Rays r;pack(r,d,ground*1.e6f,width);for(int i=0;i<lanes;++i)if(!(held.h.t[i]<r.far[i]))held.bits&=~(1u<<i);
         std::memcpy(held.far,r.far,sizeof(float)*lanes);
     }
-    void first(const geo::Frame& f,const geo::Horizon* horizon,V d,F width,F pixel,V& color,F& depth,Held& held)const{
+    void first(const geo::Frame& f,const geo::Horizon* horizon,V d,F width,F pixel,V& color,F& depth,Held& held,bool refine=false)const{
         if(homeGround&&f.altitude>landFrom()){
-            const F ground=groundUnder(f,d,width,pixel,depth,held);F mine=ground;upTo(d,width,ground,held);bodies(f,horizon,d,width,pixel,color,mine,held);
+            const F ground=groundUnder(f,d,width,pixel,depth,held);F mine=ground;upTo(d,width,ground,held);bodies(f,horizon,d,width,pixel,color,mine,held,refine);
             if(dots)points(*view,clearAir,d,width,color,ground,mine,held.bits,false,false);
             depth=sel(mine<ground,mine,depth);return;
         }
-        if(!dots){bodies(f,horizon,d,width,pixel,color,depth,held);return;}
-        const F land=depth;bodies(f,horizon,d,width,pixel,color,depth,held);points(*view,clearAir,d,width,color,land,depth,held.bits,false,false);
+        if(!dots){bodies(f,horizon,d,width,pixel,color,depth,held,refine);return;}
+        const F land=depth;bodies(f,horizon,d,width,pixel,color,depth,held,refine);points(*view,clearAir,d,width,color,land,depth,held.bits,false,false);
     }
     // all: whatever stands behind the lamp, in one go
     static void points(const civcity::View& v,const std::shared_ptr<const Weather>& medium,V d,F width,V& color,F land,F depth,unsigned bits,bool late,bool all){
         civcity::Rays r;pack(r,d,lo(1.e9f,land*1.e6f),width);alignas(64) float add[3][civcity::most]{},back[civcity::most]{},metres[civcity::most]{};give(back,all?F(1.e30f):lo(1.e9f,depth*1.e6f));
         if(!civcity::points(v,r,lanes,bits,back,late,add,metres))return;
-        V more=take(add)*civcity::riseOf(v);if(civcity::starRule()&&civcity::starSense>0){for(int i=0;i<lanes;++i)metres[i]=metres[i]>0?metres[i]:0;alignas(64) float k[civcity::most]{};for(int i=0;i<lanes;++i)k[i]=civcity::asStar(metres[i]);more=more*take(k);}
+        V more=take(add)*civcity::riseOf(v);
         if(late&&medium){                                               // the engine's own air from the eye to the lamp: what is left of white minus what is left of black
             const F far=hi(1.e-6f,take(metres)*1.e-6f);V white(1.f),black(0.f);medium->apply(d,far,width,white,0.f,nullptr,nullptr,0,0,1.f);medium->apply(d,far,width,black,0.f,nullptr,nullptr,0,0,1.f);
             const V left=white*white-black*black;more=V(more.x*sat(left.x),more.y*sat(left.y),more.z*sat(left.z));
@@ -1036,12 +1266,14 @@ struct City {
             static std::mutex one;std::lock_guard<std::mutex> hold(one);std::fwrite(out,sizeof out,1,to);
         }
     }
-    IN_NEWCITY void bodies(const geo::Frame& f,const geo::Horizon* horizon,V d,F width,F pixel,V& color,F& depth,Held& held)const
+    IN_NEWCITY void bodies(const geo::Frame& f,const geo::Horizon* horizon,V d,F width,F pixel,V& color,F& depth,Held& held,bool refine)const
 #ifdef PART_NEWCITY
     {
         here=body;vesperDome=skyOwn;shadeHere=shade;civcity::Rays r;pack(r,d,depth*1.e6f,width);
         if((!held.made||std::memcmp(held.far,r.far,sizeof(float)*lanes))&&!known(r,held)){std::memset(&held.h,0,sizeof held.h);held.bits=civcity::trace(*view,r,lanes,held.h);}
-        civcity::Hits& h=held.h;const unsigned bits=held.bits;if(!bits)return;
+        civcity::Hits& h=held.h;const unsigned bits=held.bits;
+        if(refine)solveBeams(*view,d,width,color,depth,h,bits);
+        if(!bits)return;
         alignas(64) float on[civcity::most];
 #if defined(__AVX512F__)
         static_assert(lanes==16 && civcity::most==16);
@@ -1251,8 +1483,8 @@ struct City {
     static bool gasVeil(){static const bool on=[]{const char* q="1";return q&&*q=='1';}();return on;}      // PERI_CIV_GASVEIL=1: inside a gas giant its cloud stands in front of each layer, instead of cutting layers off where it covers 44 %
     void draw(const geo::Frame& f,const geo::Horizon* horizon,V d,F width,F pixel,V& color,F& depth,Held& held)const{
         landFrame=&f;      // for every packet, also one that hits nothing solid: its thin layers come next and are lit by this sky
-        if(others.empty()){if(!given(*this))first(f,horizon,d,width,pixel,color,depth,held);return;}
-        each([&](const City& q,bool main){if(given(q))return;if(main){q.first(f,horizon,d,width,pixel,color,depth,held);return;}Held mine;q.first(f,horizon,d,width,pixel,color,depth,mine);});
+        if(others.empty()){if(!given(*this))first(f,horizon,d,width,pixel,color,depth,held,true);return;}
+        each([&](const City& q,bool main){if(given(q))return;if(main){q.first(f,horizon,d,width,pixel,color,depth,held,true);return;}Held mine;q.first(f,horizon,d,width,pixel,color,depth,mine,true);});
     }
     template<class Air> void veil(V d,F width,V& color,F depth,const Air& through)const{if(others.empty())veilOne(d,width,color,depth,through);else each([&](const City& q,bool){q.veilOne(d,width,color,depth,through);});}
     void air(V d,F width,V& color,F depth)const{if(others.empty())airOne(d,width,color,depth);else each([&](const City& q,bool){q.airOne(d,width,color,depth);});}
@@ -1406,175 +1638,138 @@ struct City {
     ;
 #endif
 };
-#include "civ-far-store.hpp"
-#include <condition_variable>
-// The stored averages. A thread of its own brings the coarse levels into memory at the start and a finer one when a picture first asks for it; until it is there the next coarser one is shown, never a hole. PERI_CIV_FARSTORE_ALL=1 (picture tools): everything before the first picture.
-struct FarStore {
-    struct One {std::shared_ptr<const peri::farstore::File> file;std::atomic<int> ready{99},want{99};};std::map<std::string,std::unique_ptr<One>> all;std::thread reader;std::mutex door;std::condition_variable bell;
-    static const char* folder(){static const char* const q=[]{const char* n=std::getenv("PERI_CIV_FARSTORE");return n&&*n?n:nullptr;}();return q;}
-    inline static std::atomic<FarStore*> started{nullptr};
-    bool closing=false;
-    static void shutdown(){
-        if(auto* s=started.load()){
-            {std::lock_guard<std::mutex> hold(s->door);s->closing=true;}
-            s->bell.notify_all();
-            if(s->reader.joinable())s->reader.join();
-        }
-    }
-    static FarStore& it(){static FarStore* const s=new FarStore;return *s;}
-    FarStore(){if(!folder())return;for(int i=0;*civcity::placeName(i);++i){auto o=std::make_unique<One>();o->file=peri::farstore::File::open(std::string(folder())+"/"+civcity::placeName(i)+".far");if(o->file)all.emplace(civcity::placeName(i),std::move(o));}
-        const char* q=std::getenv("PERI_CIV_FARSTORE_ALL");const bool now=q&&*q=='1';for(auto& [n,o]:all)o->want=now?0:std::max(0,o->file->head->levels-4);
-        const auto round=[this]{bool did=false;for(int l=16;l--;)for(auto& [n,o]:all){const auto& h=*o->file->head;if(l>=h.levels||l<o->want.load()||l>=o->ready.load())continue;const auto& v=h.level[l];const size_t from=v.index,to=v.cells+v.count*sizeof(peri::farstore::Cell);unsigned sum=0;for(size_t k=from;k<to;k+=4096)sum+=static_cast<unsigned char>(o->file->at[k]);static std::atomic<unsigned> keep;keep=sum;o->ready.store(l,std::memory_order_release);did=true;}return did;};
-        if(now){round();return;}
-        reader=std::thread([this,round]{
-            for(;;){
-                const bool more=round();
-                std::unique_lock<std::mutex> hold(door);
-                if(closing)return;
-                if(!more)bell.wait_for(hold,std::chrono::milliseconds(200));
-                if(closing)return;
-            }
-        });
-        started.store(this);
-        std::atexit(&FarStore::shutdown);
-    }
-    void ask(One& o,int level){if(level>=o.want.load(std::memory_order_relaxed))return;int had=o.want.load();while(level<had&&!o.want.compare_exchange_weak(had,level)){}bell.notify_one();}
-    One* of(int place)const{const auto f=all.find(civcity::placeName(place));return f==all.end()?nullptr:f->second.get();}
-};
-// PERI_CIV_FARTOWN: one town of another world, whatever its distance.
+// A town uses the current city's source at every scale. The remote camera
+// keeps its local coordinates small, so a nearby window survives an orbital
+// zoom. The projected detector footprint always belongs to the original eye.
 struct FarOne {
-    struct Kept {std::vector<double> key;std::once_flag once;City city;civcity::dusk::Suns suns;geo::Frame frame;decltype(geo::skylight::Dome::forGround(std::declval<geo::Frame&>(),0.)) dome;std::shared_ptr<geo::Horizon> horizon;};
-    int place=-1;std::array<float,3> m{},a{},b{};float sine=0,far=0,near=0,grow=1,across=0;Camera eye;std::shared_ptr<Kept> kept;City city;
-    float whole=1;      // own world: 1 while the town is up to 96 pixels wide, 0 from 192 on, where the usual way draws it with one look per pixel
-    // ---- the stored average
-    FarStore::One* store=nullptr;bool asked=false,lit=false;peri::farstore::Lit light_;double from[3]{};float axes[3][3]{};float speck[5]{};double size_=0;int speckLevel=-1;
-    float metres(float thin)const{return far*1.e6f*thin;}
-    // 0: houses only, 1: file only
-    float stored(float thin){if(!FarStore::folder())return 0;if(!asked){asked=true;store=FarStore::it().of(place);}if(!store||store->ready.load(std::memory_order_acquire)>=store->file->head->levels)return 0;return std::min(std::max(std::log2(metres(thin)/store->file->head->finest)+1.f,0.f),1.f);}
-    void lightUp(const pelagic::Eclipse& e,float now){
-        lit=true;const auto& h=*store->file->head;const int was=here;here=h.body;for(int j=0;j<3;++j)for(int k=0;k<3;++k)axes[j][k]=h.axis[j][k];
-        for(int j=0;j<3;++j){from[j]=0;for(int k=0;k<3;++k)from[j]+=(eye.nearEye[k]*1e6-h.origin[k])*axes[j][k];}
-        double r=0;for(int k=0;k<3;++k)r+=h.origin[k]*h.origin[k];r=std::sqrt(r);const V up(float(h.origin[0]/r),float(h.origin[1]/r),float(h.origin[2]/r));const F high(float(r-double(world[h.body].radius)*1e6));
-        // Light as on a wall of the drawn town: the sky of that hour from all sides, both suns behind the air of that hour. A gas giant's clouds are asked from where the camera looks.
-        foliage::Field field;std::unique_ptr<geo::Frame> frame;decltype(kept->dome) dome;const geo::Frame* had=landFrame;
-        if(h.body==4){frame=std::make_unique<geo::Frame>();frame->camera(h.body,eye);dome=geo::skylight::Dome::forGround(*frame,eye.preciseTime());frame->dome=dome.get();landFrame=frame.get();}
-        const auto wasDome=vesperDome;vesperDome=noDome;if(h.body==3){const double at[3]={h.origin[0],h.origin[1],h.origin[2]};domeAt(eye,at,vesperDome);}
-        lightAt(field,up,high,now,&e,F(16.f));landFrame=had;vesperDome=wasDome;
-        const auto put=[](const V& v,float (&to)[3]){to[0]=std::max(0.f,v.x.v[0]);to[1]=std::max(0.f,v.y.v[0]);to[2]=std::max(0.f,v.z.v[0]);};
-        for(int f=0;f<6;++f){const int a=f>>1;const float s=f&1?-1.f:1.f;const V n(axes[a][0]*s,axes[a][1]*s,axes[a][2]*s);V q=field.ambient(n);if(h.body==2)q=q+glowOf(n,up,high,now);put(q,light_.sky[f]);}
-        const V k_=key(),s_=sunlight();const auto in=[&](const V& v,float (&to)[3]){for(int j=0;j<3;++j)to[j]=v.x.v[0]*axes[j][0]+v.y.v[0]*axes[j][1]+v.z.v[0]*axes[j][2];};float to[3];
-        in(field.sun,to);light_.aim(0,to);in(field.amber,to);light_.aim(1,to);if(field.primary)put(field.keyLight,light_.beam[0]);if(field.warm)put(field.red,light_.beam[1]);light_.ready();
-        const float a_[3]={k_.x.v[0],k_.y.v[0],k_.z.v[0]},b_[3]={s_.x.v[0],s_.y.v[0],s_.z.v[0]};Camera asks=eye;light_.own=civcity::ownRise(place,asks,a_,b_);here=was;
-        const auto& v=h.level[h.levels-1];double q=0;
-        for(int j=0;j<3;++j)q+=std::pow(double(v.cell)*8*v.bricks[j],2);
-        size_=2*std::min(std::sqrt(q)*.5,1.6*double(h.half));
-        speckLevel=std::max(store->ready.load(std::memory_order_acquire),std::max(0,h.levels-3));
-    }
-    // A town spanning four or more pixels uses the directional cells
-    // alone. Integrate the whole town only on its first nonzero weight.
-    void integrate(){
-        const auto& h=*store->file->head;const auto& v=h.level[h.levels-1];
-        const double half_=.5*size_;double mid[3];
-        for(int j=0;j<3;++j)mid[j]=h.low[j]+v.cell*4.*v.bricks[j];
-        const auto in=[&](const V& v,float (&to)[3]){for(int j=0;j<3;++j)to[j]=v.x.v[0]*axes[j][0]+v.y.v[0]*axes[j][1]+v.z.v[0]*axes[j][2];};
-        float w[3],u_[3],v_[3];in(V(m[0],m[1],m[2]),w);in(V(a[0],a[1],a[2]),u_);in(V(b[0],b[1],b[2]),v_);
-        double base[3];{double z=0;for(int j=0;j<3;++j)z+=(mid[j]-from[j])*w[j];for(int j=0;j<3;++j)base[j]=mid[j]-w[j]*(z>4*half_?4*half_:0.);}
-        constexpr int n=24;for(int i=0;i<n*n;++i){const double x=((i%n+.5)/n*2-1)*half_,y=((i/n+.5)/n*2-1)*half_;double o[3];for(int j=0;j<3;++j)o[j]=base[j]+u_[j]*x+v_[j]*y;const auto s=peri::farstore::ray(*store->file,speckLevel,o,w,1e9,light_);for(int k=0;k<3;++k)speck[k]+=s.colour[k]/(n*n);speck[3]+=s.cover/(n*n);}
-        speckLevel=-1;
-    }
-    // The file's answer for one packet: light, covered share and depth (times share), each the mean over the pixel.
-    void read(const V& e,const V& off,const F& depth,F width,const V& way,const V& one,const V& two,const F& beyond,V& sum,F& cover,F& deep,const pelagic::Eclipse& eclipse,float now){
-        if(!lit)lightUp(eclipse,now);const auto& h=*store->file->head;const float thin=width.v[0],wide=metres(thin);sum=V(0.f);cover=F(0.f);deep=F(0.f);
-        const V x_(axes[0][0],axes[0][1],axes[0][2]),y_(axes[1][0],axes[1][1],axes[1][2]),z_(axes[2][0],axes[2][1],axes[2][2]);
-        const float small=std::min(std::max(std::log2(wide/float(size_))+2.f,0.f),1.f);      // 1 from half the town's own width on
-        if(small>0){if(speckLevel>=0)integrate();const F p=dot(off,one)*(far*1.e6f),q=dot(off,two)*(far*1.e6f);const float half_=float(size_)*.5f;
-            for(int i=0;i<lanes;++i)if(beyond.v[i]>0.f){const auto lap=[&](float c){return std::max(0.f,std::min(c+wide*.5f,half_)-std::max(c-wide*.5f,-half_))/wide;};const float g=lap(p.v[i])*lap(q.v[i])*small;if(!(g>0))continue;sum.x.v[i]+=speck[0]*g;sum.y.v[i]+=speck[1]*g;sum.z.v[i]+=speck[2]*g;cover.v[i]+=speck[3]*g;}}
-        if(small<1){const float level=std::min(std::max(std::log2(wide/h.finest)-1.f,0.f),float(h.levels-1));const int low=int(level);FarStore::it().ask(*store,low);const int ready=store->ready.load(std::memory_order_acquire);const float mix_=level-low;constexpr int looks_=4;static const float at[4][2]={{-.375f,-.125f},{.125f,-.375f},{.375f,.125f},{-.125f,.375f}};
-            for(int j=0;j<looks_;++j){const V d=norm(way+(off+one*(at[j][0]*thin)+two*(at[j][1]*thin))*grow);const F c=dot(d,way),to=hi(F(0.f),(near+beyond)/c)*1.e6f,dx=dot(d,x_),dy=dot(d,y_),dz=dot(d,z_);
-                for(int i=0;i<lanes;++i){if(!(to.v[i]>1.f))continue;const float d_[3]={dx.v[i],dy.v[i],dz.v[i]};
-                    // Two adjacent requests can resolve to the same loaded
-                    // level. Keep both interpolation weights and trace it once.
-                    int last=-1;peri::farstore::Seen s;
-                    for(int k=0;k<2;++k){const float g=(k?mix_:1-mix_)*(1-small)/looks_;if(!(g>0))continue;
-                        const int l=std::min(std::max(low+k,ready),h.levels-1);
-                        if(last!=l){s=peri::farstore::ray(*store->file,l,from,d_,to.v[i],light_);last=l;}
-                        if(!(s.cover>0))continue;
-                        sum.x.v[i]+=s.colour[0]*g;sum.y.v[i]+=s.colour[1]*g;sum.z.v[i]+=s.colour[2]*g;cover.v[i]+=s.cover*g;deep.v[i]+=(s.far*1.e-6f*c.v[i]-near)*s.cover*g;}}}}
-    }
-    float looks_=64.f;static float close(){static const float n=[]{const char* q=std::getenv("PERI_CIV_FARTOWN_CLOSE");const float x=q?float(std::atof(q)):1.f;return std::min(std::max(x,1.f),64.f);}();return n;}
-    static float looks(){static const float n=[]{const char* q=std::getenv("PERI_CIV_FARTOWN_LOOKS");const float x=q?float(std::atof(q)):192.f;return std::min(std::max(x,1.f),1024.f);}();return n;}
-    static bool told(){static const bool on=std::getenv("PERI_CIV_FARTOWN_TELL")!=nullptr;if(on){static const bool once=[]{tally();std::atexit([]{for(const auto& [p,k]:tally())std::fprintf(stderr,"PERI_CIV far town place %d pixel %ld: %.0f m2 covered as seen, %.0f lanes with houses\n",p.first,p.second,k.first,k.second);});return true;}();(void)once;}return on;}
-    static std::map<std::pair<int,long>,std::pair<double,double>>& tally(){static std::map<std::pair<int,long>,std::pair<double,double>> t;return t;}
-    // One look for every wall-sized piece of the pixel (3 m), however wide the town is in the picture: 1 as soon as a house has pixels of its own. At most 64, up to 256 while the whole town is small.
-    static float wall(){static const float n=[]{const char* q=std::getenv("PERI_CIV_FARTOWN_WALL");const float x=q?float(std::atof(q)):3.f;return std::min(std::max(x,.5f),1000.f);}();return n;}
-    static F lum(V c){return c.x*.2126f+c.y*.7152f+c.z*.0722f;}
-    static bool again(){static const bool on=[]{const char* q="1";return !(q&&*q=='0');}();return on;}
-    static bool toldBright(){static const bool on=std::getenv("PERI_CIV_FARTOWN_BRIGHT")!=nullptr;return on;}
-    FarOne(const Camera& q,const civcity::FarTown& t):place(t.place),eye(q){
-        const double l=std::sqrt(t.way[0]*t.way[0]+t.way[1]*t.way[1]+t.way[2]*t.way[2]),stand=std::min(l,64.*t.half);double w[3],u[3],v[3];for(int k=0;k<3;++k)w[k]=t.way[k]/std::max(l,1.);
-        const int low=std::abs(w[1])<.9?1:0;double z=w[low];for(int k=0;k<3;++k)u[k]=(k==low)-z*w[k];z=std::sqrt(u[0]*u[0]+u[1]*u[1]+u[2]*u[2]);for(double& x:u)x/=z;for(int k=0;k<3;++k)v[k]=w[(k+1)%3]*u[(k+2)%3]-w[(k+2)%3]*u[(k+1)%3];
-        for(int k=0;k<3;++k)m[k]=float(w[k]),a[k]=float(u[k]),b[k]=float(v[k]),eye.nearEye[k]=q.nearEye[k]+w[k]*(l-stand)*1e-6;
-        far=float(l*1e-6);near=float(stand*1e-6);grow=float(l/std::max(stand,1.));const double pixel=2.*q.tanHalf/q.h;sine=l<=1.5*t.half?2.f:float(1.5*t.half/l+2.*pixel);across=float(2.*t.half/l);      // radians
-        const double wide=across/pixel*1.5;eye.tanHalf=q.tanHalf*grow;      // the same metres per pixel at the town
-        if(wide<q.h&&l>stand){const int n=std::max(16,int(wide)+2&~1);eye.w=eye.h=n;eye.tanHalf=float(pixel*grow*n*.5);eye.forward={m[0],m[1],m[2]};eye.up={a[0],a[1],a[2]};eye.right={b[0],b[1],b[2]};}      // a small picture that holds the town alone
+    struct Kept {
+        City::CameraKey key;
+        std::once_flag once;
+        City city;
+        civcity::dusk::Suns suns;
+        geo::Frame frame;
+        decltype(geo::skylight::Dome::forGround(std::declval<geo::Frame&>(),0.)) dome;
+        std::shared_ptr<geo::Horizon> horizon;
+    };
+    int place;
+    Vec way;
+    float radius,sine,far,near,grow,across,level;
+    Camera eye;
+    // The prepared town on this world's camera belongs to scene.cpp's
+    // enclosing strip and lives through this Remote's last call.
+    const City* direct=nullptr;
+    std::shared_ptr<Kept> kept;
+    City city;
+
+    FarOne(const Camera& q,const civcity::FarTown& t,double spread):place(t.place),eye(q){
+        const double l=std::max(1.,std::hypot(t.way[0],t.way[1],t.way[2]));
+        const double stand=std::max(1.,std::min(l,64.*t.half));
+        double w[3];
+        for(int k=0;k<3;++k){
+            w[k]=t.way[k]/l;
+            eye.nearEye[k]=q.nearEye[k]+w[k]*(l-stand)*1.e-6;
+        }
+        way={float(w[0]),float(w[1]),float(w[2])};
+        far=float(l*1.e-6);near=float(stand*1.e-6);grow=float(l/stand);
+        const double pixel=2.*q.tanHalf/q.h;
+        radius=float(t.half/l)+2.e-7f;
+        sine=radius+float(2.*pixel);
+        across=float(2.*t.half/l);
+        level=samples::level(float((2.*spread/l)/pixel));
+        eye.tanHalf=q.tanHalf*grow;
+        if(l>stand){
+            // Preserve roll from the detector, including near the poles.
+            const auto unit=[](Vec p){
+                const float n=std::sqrt(p.x*p.x+p.y*p.y+p.z*p.z);
+                return Vec{p.x/n,p.y/n,p.z/n};
+            };
+            const auto cross_=[](Vec p,Vec q){
+                return Vec{p.y*q.z-p.z*q.y,p.z*q.x-p.x*q.z,p.x*q.y-p.y*q.x};
+            };
+            eye.forward=way;eye.right=unit(cross_(q.up,way));eye.up=unit(cross_(way,eye.right));
+            eye.w=eye.h=std::max(16,int(std::ceil(1.5*across/pixel)+2)&~1);
+            eye.tanHalf=float(pixel*grow*eye.h*.5);
+        }
     }
     bool make(const pelagic::Eclipse& e,float now){
-        const V k_=key(),s_=sunlight();std::vector<double> mine{double(place),eye.nearEye[0],eye.nearEye[1],eye.nearEye[2],eye.preciseTime(),double(now),double(eye.nearBody),double(eye.tanHalf),double(eye.w),double(eye.h),eye.forward.x,eye.forward.y,eye.forward.z,eye.up.x,eye.up.y,eye.up.z,k_.x.v[0],k_.y.v[0],k_.z.v[0],s_.x.v[0],s_.y.v[0],s_.z.v[0]};
-        {static std::mutex door;static std::vector<std::shared_ptr<Kept>> held;std::lock_guard<std::mutex> hold(door);for(size_t i=0;i<held.size();++i)if(held[i]->key==mine){kept=held[i];held.erase(held.begin()+std::ptrdiff_t(i));break;}
-            if(!kept){kept=std::make_shared<Kept>();kept->key=mine;if(held.size()>=16)held.erase(held.begin());}held.push_back(kept);}
-        std::call_once(kept->once,[&]{struct Only {int was;Only(int p):was(civcity::onlyPlace){civcity::onlyPlace=p;}~Only(){civcity::onlyPlace=was;}} only(place);kept->city=City::remote(eye,e,now,kept->suns);kept->city.eclipse=nullptr;if(!kept->city)return;
-            kept->frame.camera(eye.nearBody,eye);if(eye.nearBody!=2){kept->dome=geo::skylight::Dome::forGround(kept->frame,eye.preciseTime());kept->frame.dome=kept->dome.get();}kept->horizon=geo::horizonFor(eye,kept->frame,&kept->frame.detector);});
+        struct Only {
+            int was;
+            Only(int p):was(civcity::onlyPlace){civcity::onlyPlace=p;}
+            ~Only(){civcity::onlyPlace=was;}
+        } only(place);
+        const auto mine=City::cameraKey(eye,now);
+        {
+            static std::mutex door;
+            static std::vector<std::shared_ptr<Kept>> held;
+            std::lock_guard<std::mutex> hold(door);
+            for(size_t i=0;i<held.size();++i)if(held[i]->key==mine){
+                kept=held[i];held.erase(held.begin()+std::ptrdiff_t(i));break;
+            }
+            if(!kept){
+                kept=std::make_shared<Kept>();kept->key=mine;
+                if(held.size()>=16)held.erase(held.begin());
+            }
+            held.push_back(kept);
+        }
+        std::call_once(kept->once,[&]{
+            kept->city=City::remote(eye,e,now,kept->suns);kept->city.eclipse=nullptr;
+            if(!kept->city)return;
+            kept->frame.camera(eye.nearBody,eye);
+            if(eye.nearBody!=2){
+                kept->dome=geo::skylight::Dome::forGround(kept->frame,eye.preciseTime());
+                kept->frame.dome=kept->dome.get();
+            }
+            kept->horizon=geo::horizonFor(eye,kept->frame,&kept->frame.detector);
+        });
         city=kept->city;city.eclipse=&e;return bool(city);
     }
-    IN_NEWCITY void draw(V e,F width,F pixel,V& color,F& depth,const pelagic::Eclipse& eclipse,float now)
-#ifdef PART_NEWCITY
-    {
-        const V way(m[0],m[1],m[2]),one(a[0],a[1],a[2]),two(b[0],b[1],b[2]);const F along=dot(e,way);const V off=e-way*along;const auto inside=(along>0.f)&(dot(off,off)<sine*sine);if(!any(inside))return;
-        const float byFile=stored(width.v[0]);V fromFile(0.f);F fileCover(0.f),fileDeep(0.f);
-        if(byFile>0){const F beyond=sel(depth<F(farT),depth*along-far+depth*(2.f*width)+F(3.e-5f),F(1.e3f));read(e,off,depth,width,way,one,two,sel(inside,near+beyond,F(-1.f))-near,fromFile,fileCover,fileDeep,eclipse,now);
-            if(byFile>=1){const auto some=fileCover>0.f;if(!any(some))return;const V mixed=color*color*(1.f-fileCover)+fromFile;color=sel(some,V(sqrtF(hi(F(0.f),mixed.x)),sqrtF(hi(F(0.f),mixed.y)),sqrtF(hi(F(0.f),mixed.z))),color);depth=sel(fileCover>.5f,lo(depth,far+fileDeep/hi(fileCover,F(1.e-3f))),depth);return;}}
-        if(!kept)make(eclipse,now);if(!city)return;
-        const int was=here,wasShade=shadeHere;const auto sunsWere=civcity::dusk::suns();civcity::dusk::suns()=kept->suns;std::optional<metropolis::LampScope> own;city.alone(own);
-        const float thin=width.v[0],each=far*1.e6f*thin/wall(),wide=across/std::max(thin,1.e-12f);
-        const float area=std::max(wide*wide,1.f);
-        const float most=std::min(std::max(1.e6f*looks()/192.f/area,looks_),256.f);
-        const float nominal=std::min(std::max(each*each,1.f),most);
-        // Keep the original geometric footprint and bright-source refinement.
-        // Bound the integration work by a 6x6 grid per pixel plus a 64x64
-        // allowance per projected town. Very small outlines retain every ray.
-        const float budget=36.f+4096.f/area;
-        const float base=1.f+(nominal-1.f)*whole,count=std::min(base,budget);
-        const float rim=std::min(1.f,count-1.f)*.5642f*thin;
-        const float fine=grow/std::sqrt(base);
-        // The land's way to the plane through the town, seen from the stand-in eye; a little behind the land, as in Remote.
-        const F beyond=sel(depth<F(farT),depth*along-far+depth*(2.f*width)+F(3.e-5f),F(1.e3f));
-        V sum(0.f);F cover(0.f),deep(0.f);float all=0;static thread_local std::vector<V> each_;static thread_local std::vector<F> part_;each_.clear();part_.clear();
-        for(int j=0;j<int(std::ceil(count));++j){
-            const float w=std::min(1.f,count-j),r=rim*std::sqrt((j+.5f)/count),t=2.399963f*j;const V d=norm(way+(off+one*(r*std::cos(t))+two*(r*std::sin(t)))*grow);const F c=dot(d,way);
-            F far_=sel(inside,hi(F(1.e-6f),(near+beyond)/c),F(1.e-6f));const F asked=far_;V seen=color;City::Held held;city.draw(kept->frame,kept->horizon.get(),d,width*fine,pixel*fine,seen,far_,held);
-            const F hit=sel(far_<asked,F(w),F(0.f));sum=sum+seen*seen*hit;each_.push_back(seen*seen);part_.push_back(hit);cover=cover+hit;deep=deep+(far_*c-near)*hit;all+=w;
-        }
-        // One look that outshines the rest of its pixel has met something small and very bright, a bulb or its mirror image, and gives it the look's whole area. It is asked again
-        // in sixteen places of its own cell, so the thing counts with the area it really has.
-        if(again()&&count>=2.f){const V had=sum;const F bright=lum(had);for(size_t j=0;j<each_.size();++j){
-            const F mine=lum(each_[j])*part_[j];const auto loud=(mine>.25f*all)&(mine*(all-1.f)>8.f*hi(bright-mine,F(0.f)));if(!any(loud))continue;
-            const float r=rim*std::sqrt((j+.5f)/count),t=2.399963f*j,cell=.5642f*thin/std::sqrt(count);const V mid=off+one*(r*std::cos(t))+two*(r*std::sin(t));V more(0.f);F met(0.f);
-            for(int k=0;k<16;++k){const float q=cell*std::sqrt((k+.5f)/16.f),g=2.399963f*k+1.f;const V d=norm(way+(mid+one*(q*std::cos(g))+two*(q*std::sin(g)))*grow);const F c=dot(d,way);
-                F far_=sel(loud,hi(F(1.e-6f),(near+beyond)/c),F(1.e-6f));const F asked=far_;V seen=color;City::Held held;city.draw(kept->frame,kept->horizon.get(),d,width*(fine*.25f),pixel*(fine*.25f),seen,far_,held);
-                const F hit=sel(far_<asked,F(1.f),F(0.f));more=more+seen*seen*hit;met=met+hit;}
-            const F ok=sel(loud,F(1.f),F(0.f))*sel(met>0.f,F(1.f),F(0.f));const V mean=more*(1.f/hi(met,F(1.f)));sum=sum+(mean-each_[j])*(part_[j]*ok);
-            if(toldBright()){const F after=lum(mean);for(int i=0;i<lanes;++i)if(ok.v[i]>0)std::fprintf(stderr,"PERI_CIV bright look place %d looks %.1f: %.3f %.3f %.3f of a pixel mean %.3f, after sixteen %.4f\n",place,double(count),double(each_[j].x.v[i]),double(each_[j].y.v[i]),double(each_[j].z.v[i]),double(bright.v[i])/all,double(after.v[i]));}
-        }}
-        if(byFile>0){const float g=1.f-byFile;sum=sum*g+fromFile*(byFile*all);cover=cover*g+fileCover*(byFile*all);deep=deep*g+fileDeep*(byFile*all);}
-        here=was;shadeHere=wasShade;civcity::dusk::suns()=sunsWere;const auto some=cover>0.f;if(!any(some))return;
-        if(told()){double s=0,l=0;for(int i=0;i<lanes;++i){s+=double(cover.v[i])/all;l+=cover.v[i]>0;}static std::mutex door;std::lock_guard<std::mutex> hold(door);auto& k=tally()[{place,long(double(thin)*1e15)}];k.first+=s*double(thin)*thin*double(far)*far*1e12;k.second+=l;}
-        const F share=cover*(1.f/all);const V mixed=color*color*(1.f-share)+sum*(1.f/all);color=sel(some,V(sqrtF(hi(F(0.f),mixed.x)),sqrtF(hi(F(0.f),mixed.y)),sqrtF(hi(F(0.f),mixed.z))),color);
-        depth=sel(share>.5f,lo(depth,far+deep/hi(cover,F(1.e-3f))),depth);
+    Mask overlaps(V d,float support)const{
+        if(radius>=1.f)return 0xffff;
+        const V m(way);const F c=dot(d,m);const V off=d-m*c;
+        return (c>0.f)&(dot(off,off)<support*support);
     }
-#else
-    ;
-#endif
+    F density(V d,F width)const{
+        if(radius>=1.f)return F(level);
+        const V m(way);const F c=dot(d,m);const V off=d-m*c;
+        const F a=sat(2.f+(radius-len(off))/hi(width,1.e-12f));
+        return mask(level*a*a*(3.f-2.f*a),c>0.f);
+    }
+    // A child owns one real direction. Test and light it with the very
+    // same kit, moving actors, shadow rays, lamps and material as a close view.
+    void leaf(const geo::Frame& f,const geo::Horizon* h,V d,F width,F pixel,Mask used,
+              V& color,F& depth,const pelagic::Eclipse& eclipse,float now,bool refine){
+        Mask inside=used&overlaps(d,radius);
+        if(!inside)return;
+        const V m(way);
+        const F along=dot(d,m);
+        const bool shifted=!direct&&grow>1.f;
+        const V v=shifted?norm(m*along+(d-m*along)*grow):d;
+        const F c=shifted?dot(v,m):along;
+        const F limit=shifted?((depth*along-far)+near)/hi(c,1.e-8f):depth;
+        inside&=limit>0.f;
+        if(!inside)return;
+        if(!direct&&!kept)make(eclipse,now);
+        if(!direct&&!city)return;
+        const City& source=direct?*direct:city;
+        const auto& frame=direct?f:kept->frame;
+        const auto* horizon=direct?h:kept->horizon.get();
+        const auto previous=civcity::dusk::suns();
+        if(!direct)civcity::dusk::suns()=kept->suns;
+        std::optional<metropolis::LampScope> own;source.alone(own);
+        landFrame=&frame;
+        City::Held held;
+        V seen=color;
+        const F asked=sel(inside,limit,F(1.e-6f));
+        F stop=asked;
+        const float k=shifted?grow:1.f;
+        source.first(frame,horizon,v,width*k,pixel*k,seen,stop,held,refine);
+        if(!direct)civcity::dusk::suns()=previous;
+        color=sel(inside,seen,color);
+        const F actual=shifted?(far+(stop*c-near))/hi(along,1.e-8f):stop;
+        depth=sel(inside&(stop<asked),lo(depth,actual),depth);
+    }
 };
+
 // One other world with places in this picture.
 struct Remote {
     // What the usual way draws already is not drawn a second time.
@@ -1582,14 +1777,26 @@ struct Remote {
     // On the camera's own world a town small in the picture gets the same average as one on another world; the wide ones stay with the usual way.
     IN_NEWCITY void share(City& city,const Camera& q)
 #ifdef PART_NEWCITY
-    {city.averaged.clear();for(size_t i=towns.size();i--;){FarOne& t=towns[i];const float wide=t.across/(2.f*q.tanHalf/q.h);t.whole=1.f-std::min(std::max((wide-96.f)/96.f,0.f),1.f);if(t.whole<1.f&&FarOne::close()>1.f){const float each=t.metres(2.f*q.tanHalf/q.h)/FarOne::wall();t.looks_=t.whole*64.f+(1.f-t.whole)*FarOne::close();t.whole=std::max(t.whole,each>1.f?1.f:0.f);}if(t.whole>0.f||t.stored(2.f*q.tanHalf/q.h)>0.f)city.averaged.push_back(t.place);else towns.erase(towns.begin()+std::ptrdiff_t(i));}}
+    {
+        city.averaged.clear();
+        for(size_t i=towns.size();i--;){
+            FarOne& t=towns[i];
+            const auto select=[&](const City& candidate){
+                if(candidate.view&&civcity::numberOf(*candidate.view)==t.place)t.direct=&candidate;
+            };
+            select(city);for(const City& c:city.others)select(c);
+            if(t.direct&&!(t.level>0.f)){
+                towns.erase(towns.begin()+std::ptrdiff_t(i));
+            }else if(t.direct)city.averaged.push_back(t.place);
+        }
+    }
 #else
     ;
 #endif
     std::vector<FarOne> towns;const pelagic::Eclipse* dark=nullptr;float moment=0;
     IN_NEWCITY bool apart(const Camera& q,const pelagic::Eclipse& e,float now)
 #ifdef PART_NEWCITY
-    {std::vector<civcity::FarTown> to;const int n=civcity::seenTowns(q,to);if(n<0)return false;std::sort(to.begin(),to.end(),[](const auto& a,const auto& b){const auto l=[](const auto& t){return t.way[0]*t.way[0]+t.way[1]*t.way[1]+t.way[2]*t.way[2];};return l(a)>l(b);});for(const auto& t:to)towns.emplace_back(q,t);dark=&e;moment=now;return true;}
+    {std::vector<civcity::FarTown> to;const int n=civcity::seenTowns(q,to);if(n<0)return false;right=q.right;up=q.up;forward=q.forward;std::sort(to.begin(),to.end(),[](const auto& a,const auto& b){const auto l=[](const auto& t){return t.way[0]*t.way[0]+t.way[1]*t.way[1]+t.way[2]*t.way[2];};return l(a)>l(b);});for(const auto& t:to)towns.emplace_back(q,t,samples::aperture(t,to));dark=&e;moment=now;return true;}
 #else
     ;
 #endif
@@ -1602,9 +1809,171 @@ struct Remote {
     // Sines, not cosines: between the planets a town is a hundred-thousandth of a radian wide, and single numbers near one end far above that.
     void aim(const Camera& q){const auto one=[&](const City& t){int b=0;double m[3],half=0;if(!civcity::placeAt(civcity::numberOf(*t.view),b,m,half))return;double l=0;for(int k=0;k<3;++k){m[k]-=q.nearEye[k]*1e6;l+=m[k]*m[k];}l=std::sqrt(l);balls.push_back({float(m[0]/l),float(m[1]/l),float(m[2]/l),l<=1.5*half?2.f:float(1.5*half/l+4.*q.tanHalf/q.h+1e-6)});};one(city);for(const City& t:city.others)one(t);}
     V turn(V d)const{return turned?V(x)*d.x+V(y)*d.y+V(z)*d.z:d;}
+    Vec right,up,forward;
+    struct Group {std::vector<size_t> member;};
+    std::vector<Group> groups;
+    // Overlapping projected outlines must share a detector and a depth
+    // test, even when their centres sort in the opposite order.
+    void partition(){
+        groups.clear();
+        for(size_t i=0;i<towns.size();++i){
+            const auto touches=[&](size_t k){
+                const auto& a=towns[i];const auto& b=towns[k];
+                const float x=a.way.x-b.way.x,y=a.way.y-b.way.y,z=a.way.z-b.way.z;
+                const float radius=a.sine+b.sine;
+                return radius>=1.f||x*x+y*y+z*z<=2.f*radius*radius;
+            };
+            Group g{{i}};
+            for(size_t j=groups.size();j--;){
+                const auto& v=groups[j].member;
+                if(!std::any_of(v.begin(),v.end(),touches))continue;
+                g.member.insert(g.member.end(),v.begin(),v.end());
+                groups.erase(groups.begin()+std::ptrdiff_t(j));
+            }
+            groups.push_back(std::move(g));
+        }
+    }
+
+    // One world may already have contributed terrain or a foreground object.
+    // Keep that receiver available independently to every child.
+    struct Receiver {
+        V key,warm,sky,bounce;
+        F gap,overhead,cool,mask,soil;
+        static Receiver get(){
+            const auto& f=foliage::flux;
+            return {f.soilKey,f.soilWarm,f.soilSky,f.groundBounce,
+                    f.standGap,f.overhead,f.cool,f.receiverMask,f.soil};
+        }
+        void set(F depth)const{
+            auto& f=foliage::flux;
+            f.soilKey=key;f.soilWarm=warm;f.soilSky=sky;f.groundBounce=bounce;
+            f.standGap=gap;f.overhead=overhead;f.cool=cool;f.receiverMask=mask;
+            f.soil=soil;f.soilDepth=depth;
+        }
+        Receiver operator+(const Receiver& b)const{
+            return {key+b.key,warm+b.warm,sky+b.sky,bounce+b.bounce,
+                    gap+b.gap,overhead+b.overhead,cool+b.cool,mask+b.mask,soil+b.soil};
+        }
+        Receiver operator*(F s)const{
+            return {key*s,warm*s,sky*s,bounce*s,gap*s,overhead*s,cool*s,mask*s,soil*s};
+        }
+        Receiver lit(V power)const{
+            return {key*power,warm*power,sky*power,bounce,gap,overhead,cool,mask,soil};
+        }
+    };
+    struct Return {
+        samples::Return<V,F> front;
+        Receiver receiver;
+        Return operator+(const Return& b)const{return {front+b.front,receiver+b.receiver};}
+        Return operator*(F s)const{return {front*s,receiver*s};}
+    };
+    IN_NEWCITY void project(const geo::Frame& f,const geo::Horizon* h,V e,F width,F pixel,V& color,F& depth)
+#ifdef PART_NEWCITY
+    {
+        if(groups.empty())partition();
+        for(const auto& group:groups){
+            Mask active=0;
+            for(size_t j:group.member)active|=towns[j].overlaps(e,towns[j].sine);
+            if(!active)continue;
+            // Only a pixel that can actually touch the smaller place
+            // needs its denser quadrature. Neighbouring lanes and a
+            // remote town at the other end of a cluster cannot alter it.
+            F density(0.f);
+            for(size_t j:group.member)density=hi(density,towns[j].density(e,width));
+            const V x(right),y(up),z(forward);
+            F x0=-.5f,y0=-.5f,dx=1.f,dy=1.f;
+            // A subpixel town can fall between every regularly spaced ray.
+            // Restrict the quadrature to a conservative perspective bounding
+            // box. Its omitted area transmits the background in full.
+            if(any(density>0.f)){
+                F l=.5f,b=.5f,r=-.5f,t=-.5f;
+                const F centre=dot(e,z),step=1.f/hi(width,1.e-12f);
+                for(size_t j:group.member){
+                    const auto& town=towns[j];
+                    const V m(town.way);
+                    const float c=dot(m,z).v[0],radius=town.across*.5f;
+                    if(!(c>radius)){l=b=-.5f;r=t=.5f;break;}
+                    const Mask touches=town.overlaps(e,town.sine);
+                    const auto span=[&](V axis,F& low,F& high){
+                        const float q=dot(m,axis).v[0]/c;
+                        const F u=(centre*q-dot(e,axis))*step;
+                        const F half=(radius*(1.f+std::abs(q))/(c-radius))*centre*step;
+                        low=sel(touches,lo(low,hi(-.5f,u-half)),low);
+                        high=sel(touches,hi(high,lo(.5f,u+half)),high);
+                    };
+                    span(x,l,r);span(y,b,t);
+                }
+                const F weight=sat(density);
+                x0=-.5f+weight*(l+.5f);y0=-.5f+weight*(b+.5f);
+                dx=hi(0.f,1.f+weight*(r-l-1.f));dy=hi(0.f,1.f+weight*(t-b-1.f));
+            }
+            const F portion=mask(dx*dy,active);
+            if(!any(portion>0.f))continue;
+            const int was=here,shade=shadeHere;
+            const auto before=landFrame;
+            const auto dome=vesperDome;const auto open=openSky;
+            const Receiver ground=Receiver::get();
+            const F soilDepth=foliage::flux.soilDepth;
+            const V behind=color*color;
+            std::optional<Return> sample;
+            for(int n=0;n<=3;++n){
+                const F d=absF(density-float(n));
+                const Mask used=(d<1.f)&(portion>0.f);
+                if(!used)continue;
+                const auto read=[&](samples::Cell q){
+                    const F u=x0+dx*(q.x+.5f),v=y0+dy*(q.y+.5f);
+                    const V direction=e+x*(u*width)+y*(v*width);
+                    const Mask middle=(absF(u)+absF(v))<1.e-10f;
+                    const F k=sel(middle,F(1),1.f/hi(len(direction),1.e-8f));
+                    const V ray=sel(middle,e,direction*k);
+                    const F scale=q.side*sqrtF(hi(dx*dy,1.e-12f));
+                    ground.set(soilDepth);
+                    V seen=color;F stop=depth;
+                    for(size_t j:group.member)
+                        towns[j].leaf(f,h,ray,width*k*scale,pixel*scale,used,seen,stop,*dark,moment,true);
+                    const Mask hit=(stop<depth);
+                    const V power=seen*seen;
+                    const F clear=sel(hit,F(0),F(1));
+                    const Return value{{{power-behind*clear,clear},mask(stop,hit)},Receiver::get().lit(power)};
+                    return footprint::integrate(value,k*k*k*(q.side*q.side));
+                };
+                const F a=sat(1.f-d);
+                const auto value=samples::integral({0,0,1},n,read).value()*(a*a*(3.f-2.f*a));
+                sample=sample?*sample+value:value;
+            }
+            if(!sample)continue;
+            const auto& s=*sample;
+            here=was;shadeHere=shade;landFrame=before;vesperDome=dome;openSky=open;
+            // Include the complement of the clipped aperture. Averages of
+            // normals or unassociated colours would darken partial roof edges.
+            const auto front=s.front*portion;
+            // A packet of entirely clear children has no surface at all,
+            // even if two independent sums of solid angles round apart.
+            const F cover=mask(sat(portion-front.light.clear),front.range>0.f);
+            const V power=front.light.power+behind*(1.f-cover);
+            const Mask changed=(cover>0.f)|(front.light.power.x>0.f)|
+                (front.light.power.y>0.f)|(front.light.power.z>0.f);
+            color=sel(changed,foliage::display(power),color);
+            // Subsequent atmospheric transport uses a continuous
+            // apparent distance. Interpolate inverse range, so even a
+            // roof against an infinitely distant sky has a finite limit.
+            const F surface=front.range/hi(cover,1.e-10f);
+            const F receiver=surface*(1.f-cover)+depth*cover;
+            depth=sel(cover>0.f,lo(depth,depth*(surface/hi(receiver,1.e-10f))),depth);
+            const auto parts=(ground.lit(behind)*(1.f-portion)+s.receiver*portion);
+            const V inverse(1.f/hi(power.x,1.e-8f),1.f/hi(power.y,1.e-8f),1.f/hi(power.z,1.e-8f));
+            const Receiver restored=parts.lit(inverse);
+            const F weight=sel(changed,F(1),F(0));
+            (ground*(1.f-weight)+restored*weight).set(sel(cover>0.f,depth,soilDepth));
+        }
+    }
+#else
+    ;
+#endif
+
     // The land over there is as coarse as a pixel, the place is not: look a little behind the land, so that the land's own rounding does not swallow streets.
     void draw(const geo::Frame& f,const geo::Horizon* horizon,V d,F width,F pixel,V& color,F& depth){
-        if(!towns.empty()){const V e_=turn(d);for(FarOne& t:towns)t.draw(e_,width,pixel,color,depth,*dark,moment);return;}
+        if(!towns.empty()){project(f,horizon,turn(d),width,pixel,color,depth);return;}
         const V e=turn(d);bool near=false;for(const auto& q:balls){const V m(q[0],q[1],q[2]);const F along=dot(e,m);const V off=e-m*along;near|=any((along>0.f)&(dot(off,off)<q[3]*q[3]));if(near)break;}if(!near)return;if(later){make();if(!city)return;}
         const int was=here,wasShade=shadeHere;const auto sunsWere=civcity::dusk::suns();civcity::dusk::suns()=suns;std::optional<metropolis::LampScope> own;if(city.others.empty())city.alone(own);V seen=color;const F land=depth;F far=sel(depth<F(farT),depth*(1.f+2.f*width)+F(3.e-5f),depth);City::Held held;const F asked=far;
         city.draw(f,horizon,e,width,pixel,seen,far,held);const auto hit=far<asked;color=sel(hit,seen,color);depth=sel(hit,lo(far,land),land);here=was;shadeHere=wasShade;civcity::dusk::suns()=sunsWere;

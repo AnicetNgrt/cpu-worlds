@@ -30,13 +30,13 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 
-struct CivCopy {const char* name;int version;void *prepare,*trace,*veils,*shadow,*touch,*lamps,*chart,*middle,*blocked,*shaded,*lampsIn,*openTo,*lampShade,*points,*distant,*air,*taken,*lightOnly,*lightSize,*shares,*lampsAt,*hasLampsAt;};
+struct CivCopy {const char* name;int version;void *prepare,*trace,*veils,*shadow,*touch,*lamps,*chart,*middle,*blocked,*shaded,*lampsIn,*openTo,*lampShade,*points,*distant,*air,*taken,*lightOnly,*lightSize,*shares,*emitterBounds,*traceEmission,*lampsAt,*hasLampsAt;};
 extern const CivCopy civCopies[];extern const int civCopyCount;extern const int civCopyWide;      // functions per place in the table: an older link-places.py has no such name and does not link, one with another number stops below
 extern "C" __attribute__((weak)) void peri_civ_open(const double* at,double* share);      // the renderer: civ-city-draw.hpp
 namespace civcity {
 inline namespace v11 {struct View {int place;std::shared_ptr<const void> own;float rise=1;bool far=false;float zoom=1;float share=-1;};}
 namespace {
-struct Place {std::string name,folder;int copy=-1,body=0;std::map<std::string,std::string> set;double middle[3]{},half=1500;bool ready=false;std::shared_ptr<void> kept[2];std::string light;bool lit=false;int twin=-1;double from=0;};
+struct Place {std::string name,folder;int copy=-1,body=0;std::map<std::string,std::string> set;double middle[3]{},half=1500;bool ready=false;std::shared_ptr<void> kept[2];std::string light;bool lit=false,mirrorsModel=false;int twin=-1;double from=0;};
 struct All {bool listed=false,bad=false;std::vector<Place> place;std::vector<int> ofCopy;std::string said;std::atomic<bool> done{false},good{false};};
 All& all(){
     static All* const a=[]{if(civCopyWide!=int((sizeof(CivCopy)-offsetof(CivCopy,prepare))/sizeof(void*))){std::fprintf(stderr,"PERI_CIV: places-table.cpp has %d functions per place, civ-places.cpp expects %d: link-places.py is of another version\n",civCopyWide,int((sizeof(CivCopy)-offsetof(CivCopy,prepare))/sizeof(void*)));std::exit(9);}auto* a=new All;a->ofCopy.assign(civCopyCount,-1);const char* file=::getenv("PERI_CIV_PLACES");
@@ -54,7 +54,22 @@ All& all(){
         }
         int host=-1;for(int i=0;i<civCopyCount;++i)if(!std::strcmp(civCopies[i].name,"lights")&&civCopies[i].lightOnly)host=i;const size_t real=a->place.size();
         if(!lights.empty()&&host<0)a->said+="no program for towns as light only\n";
-        else for(Place& p:lights){size_t i=0;while(i<real&&a->place[i].name!=p.name)++i;if(i<real&&!(p.from>0))a->place[i].twin=int(a->place.size());p.copy=host;a->place.push_back(p);}
+        else for(Place& p:lights){
+            // A compiled place supplies its own visible lamps, room lights,
+            // shadows and reflected light at every distance. An old sibling
+            // file can name a light that has since moved or disappeared.
+            // Keep separately authored light-only regions as self-contained
+            // sources when no surface programme supplies that place.
+            bool modeled=false;
+            if(!(p.from>0))for(size_t i=0;i<real;++i){
+                const auto& q=a->place[i];
+                if(q.name==p.name&&q.body==p.body){modeled=true;break;}
+            }
+            // Keep its package validation and readiness accounting intact.
+            // No second lighting path may draw a copy of the same model.
+            p.mirrorsModel=modeled;
+            p.copy=host;a->place.push_back(p);
+        }
         return a;}();
     return *a;
 }
@@ -802,37 +817,43 @@ float ownLightShare(int place,const Camera& c){if(place<0||size_t(place)>=all().
     const double x=std::clamp((toLamps(all().place[size_t(p.twin)],c)-lampsNear)/450,0.,1.);if(x>=1)return byPixel;const float far=float(x*x*(3-2*x));return x<=0?1.f:1-(1-byPixel)*far;}
 bool several(){static const bool on=[]{const char* q=::getenv("PERI_CIV_SEVERAL");return q&&*q=='1';}();return on;}
 static void measureOnce(){static std::once_flag once;std::call_once(once,measurePlaces);}      // one flag for everybody who asks
-// By the place's outline alone, for every world the same: at least a pixel wide, some of it inside the picture's cone, some of it above the planet's edge.
+// Even an entire settlement can be smaller than a detector pixel. The
+// clipped aperture in the renderer accounts for the projected area.
+// Sparse downward observations can enlarge the declared region, never
+// disqualify an unobserved spire, bridge or later addition to the town.
+static double extentOf(const Place& p,const std::vector<Seen>& seen,size_t i){
+    return i<seen.size()?std::max(p.half,seen[i].size):p.half;
+}
 static bool shows(const Camera& c,const Place& p,double half){
     const double* m=p.middle;double to[3],d=0,z=0,e=0,r=0,me=0;const double f[3]={c.forward.x,c.forward.y,c.forward.z};for(int k=0;k<3;++k){const double eye=c.nearEye[k]*1e6;to[k]=m[k]-eye;d+=to[k]*to[k];z+=to[k]*f[k];e+=eye*eye;r+=m[k]*m[k];me+=m[k]*eye;}
-    d=std::sqrt(d);e=std::sqrt(e);r=std::sqrt(r);if(d<=half)return true;if(peri::screen::radius(c,half,d)<.5)return false;
+    d=std::sqrt(d);e=std::sqrt(e);r=std::sqrt(r);if(d<=half)return true;
     const double wide=double(c.tanHalf)*c.w/c.h,corner=std::atan(std::sqrt(wide*wide+double(c.tanHalf)*c.tanHalf));if(std::acos(std::clamp(z/d,-1.,1.))-std::asin(std::min(1.,half/d))>corner*1.02+2.*c.tanHalf/c.h)return false;
     const double ground=(r-half)*.99;if(!(ground>0)||e<=ground)return true;      // .99: valleys and the flat poles lie lower than the place
     return std::acos(std::clamp(me/(e*r),-1.,1.))-std::asin(std::min(1.,half/r))<std::acos(ground/e)+std::acos(std::min(1.,ground/(r+half)));
 }
 thread_local int onlyPlace=-1;
-bool farTowns(){static const bool on=[]{const char* q=::getenv("PERI_CIV_FARTOWN");return (q&&*q=='1')||peri::screen::by("towns");}();return on;}
-static bool unseen(const Camera& c,int i){                     // on another world and less than a pixel wide, by its measured outline
+bool farTowns(){return true;}
+static bool unseen(const Camera& c,int i){
     if(onlyPlace>=0)return i!=onlyPlace;
     const Place& p=all().place[size_t(i)];
     if(!elsewhere){      // PERI_CIV_OWNSEEN=1: on the camera's own world the same rule, but only beyond 50 of its own radii: nearer, its shadow and light may reach the picture while the place itself does not
         static const bool on=[]{const char* q=::getenv("PERI_CIV_OWNSEEN");return q&&*q=='1';}();if(!on||!allWorlds())return false;
         double d=0;for(int k=0;k<3;++k){const double q=p.middle[k]-c.nearEye[k]*1e6;d+=q*q;}return d>2500.*p.half*p.half&&!shows(c,p,p.half);
     }
-    const auto& s=seenPlaces();const double half=size_t(i)<s.size()&&s[size_t(i)].size>0?s[size_t(i)].size:p.half;return !shows(c,p,half);
+    const auto& s=seenPlaces();const double half=extentOf(p,s,size_t(i));return !shows(c,p,half);
 }
 int seenTowns(const Camera& c,std::vector<FarTown>& to){
     const All& s=all();if(!s.listed||!s.done.load(std::memory_order_acquire))return -1;measureOnce();const auto& seen=seenPlaces();
-    for(size_t i=0;i<s.place.size();++i){const Place& p=s.place[i];if(!p.ready||!p.light.empty()||p.body!=c.nearBody)continue;const double half=i<seen.size()&&seen[i].size>0?seen[i].size:p.half;
+    for(size_t i=0;i<s.place.size();++i){const Place& p=s.place[i];if(!p.ready||!p.light.empty()||p.body!=c.nearBody)continue;const double half=extentOf(p,seen,i);
         if(shows(c,p,half))to.push_back({int(i),{p.middle[0]-c.nearEye[0]*1e6,p.middle[1]-c.nearEye[1]*1e6,p.middle[2]-c.nearEye[2]*1e6},half});}
     return int(to.size());
 }
 int seenBalls(const Camera& c,std::vector<std::array<double,4>>& balls){
     const All& s=all();if(!s.listed||!s.done.load(std::memory_order_acquire))return -1;measureOnce();const auto& seen=seenPlaces();
-    for(size_t i=0;i<s.place.size();++i){const Place& p=s.place[i];if(!p.ready||p.body!=c.nearBody)continue;const double half=i<seen.size()&&seen[i].size>0?seen[i].size:p.half;if(shows(c,p,half))balls.push_back({p.middle[0]-c.nearEye[0]*1e6,p.middle[1]-c.nearEye[1]*1e6,p.middle[2]-c.nearEye[2]*1e6,std::max(half,p.half)});}
+    for(size_t i=0;i<s.place.size();++i){const Place& p=s.place[i];if(!p.ready||p.body!=c.nearBody)continue;const double half=extentOf(p,seen,i);if(shows(c,p,half))balls.push_back({p.middle[0]-c.nearEye[0]*1e6,p.middle[1]-c.nearEye[1]*1e6,p.middle[2]-c.nearEye[2]*1e6,std::max(half,p.half)});}
     return int(balls.size());
 }
-bool anySeen(const Camera& c){const All& s=all();if(s.listed&&!s.done.load(std::memory_order_acquire))return true;if(onlyPlace>=0)return true;measureOnce();const auto& seen=seenPlaces();for(size_t i=0;i<s.place.size();++i){const Place& p=s.place[i];if(p.ready&&p.body==c.nearBody&&shows(c,p,i<seen.size()&&seen[i].size>0?seen[i].size:p.half))return true;}return false;}
+bool anySeen(const Camera& c){const All& s=all();if(s.listed&&!s.done.load(std::memory_order_acquire))return true;if(onlyPlace>=0)return true;measureOnce();const auto& seen=seenPlaces();for(size_t i=0;i<s.place.size();++i){const Place& p=s.place[i];if(p.ready&&p.body==c.nearBody&&shows(c,p,extentOf(p,seen,i)))return true;}return false;}
 static std::vector<int> inPicture(const Camera& c,int but){             // places in the picture that may be large enough, the largest first; their balls are generous, each place decides itself in prepare()
     static const double least=[]{const char* q=::getenv("PERI_CIV_SMALL");return (q?std::atoi(q):12)*1e-3;}();const All& s=all();const double wide=double(c.tanHalf)*c.w/c.h,corner=std::atan(std::sqrt(wide*wide+double(c.tanHalf)*c.tanHalf));std::vector<std::pair<double,int>> in;
     for(int i=0;i<int(s.place.size());++i){const Place& p=s.place[i];if(i==but||!p.ready||p.body!=c.nearBody||unseen(c,i))continue;const double x=p.middle[0]-c.nearEye[0]*1e6,y=p.middle[1]-c.nearEye[1]*1e6,z=p.middle[2]-c.nearEye[2]*1e6,l=std::sqrt(x*x+y*y+z*z);if(l<=p.half){in.push_back({-1e9,i});continue;}
@@ -873,10 +894,13 @@ std::shared_ptr<const View> prepare(const Camera& c,const float a[3],const float
 static unsigned traceAll(const View& v,const Rays& r,int lanes,Hits& h);
 bool handsOver(const View& v){return v.far;}
 float shareOf(const View& v){return v.share;}
-unsigned trace(const View& v,const Rays& r,int lanes,Hits& h){
-    const unsigned bits=traceAll(v,r,lanes,h);const bool rule=starRule()&&starSense>0;if(!bits||!(v.far||darkness()||rule))return bits;
-    for(int i=0;i<lanes;++i)if(bits>>i&1){float k=darkness()&1?0:v.share>=0?v.share:v.far?nearShare(h.t[i]*v.zoom):1;if(rule&&k>0)k*=asStar(h.t[i]);if(k!=1)for(int c=0;c<3;++c)h.glow[c][i]*=k;}
+static unsigned exposed(const View& v,int lanes,Hits& h,unsigned bits){
+    if(!bits||!(v.far||darkness()))return bits;
+    for(int i=0;i<lanes;++i)if(bits>>i&1){float k=darkness()&1?0:v.share>=0?v.share:v.far?nearShare(h.t[i]*v.zoom):1;if(k!=1)for(int c=0;c<3;++c)h.glow[c][i]*=k;}
     return bits;
+}
+unsigned trace(const View& v,const Rays& r,int lanes,Hits& h){
+    return exposed(v,lanes,h,traceAll(v,r,lanes,h));
 }
 static unsigned traceAll(const View& v,const Rays& r,int lanes,Hits& h){
     const CivCopy& c=of(v);if(c.version==11)return ((unsigned(*)(const void*,const Rays&,int,Hits&))c.trace)(in(v),r,lanes,h);
@@ -926,7 +950,7 @@ static float riseAt(const Place& p,const float a[3],const float b[3]){
 std::vector<std::shared_ptr<const View>> faraway(const Camera& q,const float a[3],const float b[3],float ra,float rb,const View* but){
     std::vector<std::shared_ptr<const View>> to;All& s=all();if(elsewhere||(s.listed&&!s.done.load(std::memory_order_acquire)))return to;typedef std::shared_ptr<const void>(*Make)(const Camera&,const float*,const float*,float,float);
     for(int i=0;i<int(s.place.size());++i){const Place& p=s.place[i];const CivCopy& c=civCopies[p.copy];
-        if(!p.light.empty()){typedef std::shared_ptr<const void>(*Light)(const char*,const Camera&,const float*,const float*,float,float);if(!p.lit||p.body!=q.nearBody||(!lightsAlone&&toLamps(p,q)<=lampsNear))continue;bool alone=true;float rest_=1,with_=0;if(!lightsAlone)for(int k:drawnNow)if(s.place[size_t(k)].twin==i){if(byPixels()){with_=ownLightShare(k,q);rest_=1-with_;}else alone=false;}
+        if(!p.light.empty()){typedef std::shared_ptr<const void>(*Light)(const char*,const Camera&,const float*,const float*,float,float);if(p.mirrorsModel||!p.lit||p.body!=q.nearBody||(!lightsAlone&&toLamps(p,q)<=lampsNear))continue;bool alone=true;float rest_=1,with_=0;if(!lightsAlone)for(int k:drawnNow)if(s.place[size_t(k)].twin==i){if(byPixels()){with_=ownLightShare(k,q);rest_=1-with_;}else alone=false;}
             const float rise=riseAt(p,a,b);if(with_>0&&rise>0&&inSight(q,p,false))if(auto v=((Light)c.lightOnly)(p.light.c_str(),q,a,b,ra,rb))to.push_back(std::make_shared<const View>(View{i,std::move(v),rise*with_}));
             if(!(rest_>0)||!inSight(q,p,alone))continue;const float up=rise*rest_;if(up>0)if(auto v=((Light)c.lightOnly)(p.light.c_str(),q,a,b,alone?-ra:ra,rb))to.push_back(std::make_shared<const View>(View{i,std::move(v),up}));continue;}
         if(lightsAlone)continue;
@@ -948,6 +972,23 @@ int bodyOf(const View& v){return all().place[v.place].body;}
 int numberOf(const View& v){return v.place;}
 bool middle(const View& v,double (&o)[3]){return all().place[size_t(v.place)].light.empty()&&middleOf(v.place,o);}
 bool stands(const View& v,const double a[3],const double d[3],double far,double* at){double t=far,n[3];bool holds;const auto ask=(bool(*)(const double*,const double*,double,double&,double*,bool&))civCopies[all().place[size_t(v.place)].copy].touch;if(!ask||!ask(a,d,far,t,n,holds))return false;if(at)*at=t;return true;}
+bool sourceOnly(const View& v){
+    const auto& c=of(v);
+    return c.version==11&&c.traceEmission;
+}
+unsigned traceEmission(const View& v,const Rays& r,int lanes,Hits& h){
+    const auto& c=of(v);
+    if(c.version!=11||!c.traceEmission)return trace(v,r,lanes,h);
+    const auto bits=((unsigned(*)(const void*,const Rays&,int,Hits&))c.traceEmission)(in(v),r,lanes,h);
+    return exposed(v,lanes,h,bits);
+}
+void emitterBounds(const View& v,void* context,EmitterVisit visit){
+    if(darkness()&1)return;
+    if(const auto f=of(v).emitterBounds)
+        // A reference to the callback is an ordinary object reference,
+        // including through the erased interface used by language ports.
+        ((void(*)(const void*,void*,const EmitterVisit&))f)(in(v),context,visit);
+}
 bool searches(const View& v){return of(v).lampsIn!=nullptr;}
 bool opens(const View& v){return of(v).openTo!=nullptr;}
 std::shared_ptr<void>& keptFor(const View& v,int which){return all().place[size_t(v.place)].kept[which&1];}

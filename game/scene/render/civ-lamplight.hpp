@@ -297,9 +297,8 @@ struct LampLight {
     bool stored=false;                                                         // the town is far: its stored light takes over from 25 to 55 km
     metropolis::LampFlux incident(V p,V n,V view,F rough,F receiver=F(-1),const V* wall=nullptr)const{
         if(Front::now)receiver=sel(receiver<0.f,*Front::now,receiver);else if(metropolis::SolidAsk::now)receiver=sel(receiver<0.f,F(1),receiver);
-        const bool rule=civcity::starRule()&&civcity::starSense>0;if(!stored&&!rule)return incidentAll(p,n,view,rough,receiver,wall);
+        if(!stored)return incidentAll(p,n,view,rough,receiver,wall);
         const F away_=len(p);F own(1);if(ownShare==0)return {};if(stored){const F x=sat((55000.f-away_*std::min(1.f,zoom))*(1.f/30000.f));own=x*x*(3.f-2.f*x);if(!any(own>0.f))return {};if(ownShare>0)own=own*std::min(1.f,ownShare);}
-        if(rule){alignas(64) float m[civcity::most],k[civcity::most]{};std::memcpy(m,&away_,sizeof away_);bool some=false;for(int i=0;i<int(sizeof(F)/sizeof(float));++i)some|=(k[i]=civcity::asStar(m[i]))!=1;if(some){F lift;std::memcpy(&lift,k,sizeof lift);own=own*lift;}else if(!stored)return incidentAll(p,n,view,rough,receiver,wall);}
         metropolis::LampMirror* const glass=metropolis::LampMirror::now;const V was=glass?glass->sum:V(0);auto sum=incidentAll(p,n,view,rough,receiver,wall);sum.front=sum.front*own;sum.back=sum.back*own;if(glass)glass->sum=was+(glass->sum-was)*own;return sum;
     }
     IN_CITYLIGHT metropolis::LampFlux incidentAll(V p,V n,V,F,F receiver=F(-1),const V* wall_=nullptr)const

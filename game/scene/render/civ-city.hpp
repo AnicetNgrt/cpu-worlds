@@ -97,13 +97,9 @@ void coneOf(const Camera& c,const View& v,float (&q)[4]);
 float riseOf(const View& v);
 bool anyLights();
 bool lightsAt(int body);float metresTo(const Camera& c,const View& v);std::vector<std::shared_ptr<const View>> lightsFrom(const Camera& c,const float a[3],const float b[3],float ra,float rb);      // the towns of light alone, for a camera in the frame of another world
-// One rule for stars and lamps (PERI_CIV_STARRULE=1), see put-rule.py. starSense: iris.starlight of this picture; lineAngle: what one line of a plain picture of 1080 lines covers.
-inline thread_local float starSense=0,lineAngle=0;
-inline bool starRule(){static const bool on=[]{const char* q="1";return q&&*q=='1';}();return on;}
-inline float asStar(float metres){
-    const float full=727.3f*starSense,line=metres*lineAngle;if(!(line>50.f)||!(full>1.f))return 1;
-    const float x=std::log2(line/50.f),stops=1.5f*(x<1.f?.5f*x*x:x-.5f);return std::exp2(std::min(stops,std::log2(full)));      // begins without a kink
-}
+// Town sources and any surface they illuminate carry physical radiance.
+// The camera integrates that field over its detector, then applies the iris.
+// An unresolved fixture already has its projected area in this integral.
 // One measure for all hand-overs: the place's own measured radius in pixels of this picture. The share of its night light a town still sends itself; the rest is its light file's.
 // c: the camera in the frame of the place's OWN body (c.nearBody is that body, nearEye the eye there); for any other body the answer is 0. It does not know whether the town is drawn: if it is not, the caller takes 0.
 float ownLightShare(int place,const Camera& c);

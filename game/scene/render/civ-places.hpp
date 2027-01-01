@@ -4,6 +4,16 @@
 //   PERI_CIV_PLACES=FILE  one line per place: place NAME FOLDER      (FOLDER beside the file; in it settings.txt with NAME=VALUE, @/x = file x of that folder)
 //   without it: one place, all its settings from the environment, built at the first picture (the picture tool)
 namespace civcity {
+// A city with a source-only entry point refines just its luminous
+// solids. Otherwise refine glow, including reflections and rooms,
+// by the full material trace. All other hit channels are unspecified.
+bool sourceOnly(const View& v);
+unsigned traceEmission(const View& v,const Rays& r,int lanes,Hits& out);
+// Additional glowing faces in custom geometry. A bound is a centre and
+// three half-axes in the same east, up, north chart as a LampSpot. It
+// describes where a ray may hit a luminous object, never its brightness.
+using EmitterVisit=void(*)(void*,const double box[12]);
+void emitterBounds(const View& v,void* context,EmitterVisit visit);
 bool searches(const View& v);                                   // this place has lampsIn()
 bool opens(const View& v);                                      // and openTo()
 std::shared_ptr<void>& keptFor(const View& v,int which);        // two things that belong to the place and go with it (0, 1: its lamp cells by night and by day). The caller locks

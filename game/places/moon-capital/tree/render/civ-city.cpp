@@ -932,7 +932,11 @@ static Gathered evened(const View& v,P d,P p,P flat){
     }
     if(!(all>0))return gather(v,p,flat,place);const double u=1/all;sum.seen*=u;sum.around=sum.around*u;sum.aroundLand=sum.aroundLand*u;sum.toward=sum.toward*u;for(int q=0;q<2;++q)sum.back[q]=sum.back[q]*u;return sum;
 }
-unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
+// Both paths meet the same living emitters through the same glazing.
+// Only resolve the direct source term when refining its support. The
+// original surface still supplies reflection, sun, shadow and room light.
+template<bool emissionOnly>
+static unsigned traceSurface(const View& v,const Rays& r_,int lanes,Hits& out){
     // Our great bodies ask for the sun after the loop, all lanes together: one direction, neighbouring points. a, b: which point stands for the hit itself and for what is outside its group, -1: turned away.
     struct Waits {int lane;double groups,lit;int a,b;};const bool wide8=sun8On()&&v.rays==1&&!v.list;Waits waits[2][most];P sunAt[2][2*most];int waitN[2]={0,0},sunN[2]={0,0};
     unsigned all=0;const Forest& f=v.at.kit.lib.f;Rays bare;if(v.test&2){bare=r_;for(int i=0;i<lanes;++i)if(bare.far[i]>.05f)bare.far[i]=1e6f;}const Rays& r=v.test&2?bare:r_;      // test 2: as if the engine's land were not there
@@ -963,6 +967,10 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
             if(!v.forms->empty()&&met()){own=found=true;lift=open_>0&&form.t>r.far[i]?std::max(0.,cover-(v.eye+d*form.t).y):0;if(form.t<r.far[i])hall=nullptr;h.t=form.t;h.n=form.flat;}}
         double glassT=0;P glassN{0,1,0};if(found&&v.at.clear>=0&&!(own&&form.pane)){Found g;g.t=h.t;if(f.trace(v.at.clear,v.eye,d,.02,g)){glassT=g.t;glassN=g.n;}}      // the eye looks through it
         if(!found)continue;
+        // Resolve ownership, room cuts, breaks, clear films and foreground
+        // occlusion with the normal primary solver. A receiver can only
+        // reflect. The caller retains its original reflected and room light.
+        if constexpr(emissionOnly)if(!own&&h.mat!=Lamp)continue;
         double closed=0;                                            // the seam between two pieces of a way is no slot: what lies in it is lit as if level with the paving
         const double t=h.t,px=t*r.pixel[i]/std::max(.15,std::abs(h.n.dot(d)));Surface s;wall::Cause cause;way::Ground paved;track::Track soil;soil.kind=0;double seenSoil=0,asked=0,shift=0;bool onWay=false,thin=false,laid=false;sett::Lane lane;const square::Square* ground=nullptr;double gx=0,gz=0,worn=0;const Solid* plate=nullptr;P spot;Drape veil;Piece piece;
         P flat=h.n;if(flat.dot(d)>0)flat=flat*-1.;
@@ -1039,6 +1047,13 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         if(!own&&h.mat==Lamp&&((h.what&&h.what->kind==Cylinder)?true:!ShopFronts::on()?dark(v):dark(v)?v.at.shopList.burnsAt(p,v.hour):v.at.shopList.byDay(p,v.hour))){own=true;form.glow=v.at.tint(p,h.what?std::max({h.what->h.x,h.what->h.y,h.what->h.z}):0,h.what&&h.what->kind==Cylinder)*((h.what&&h.what->kind==Cylinder?double(peri::civ::lampvalue::tubeBrightness(float(peri::civ::lampvalue::workTube*(2*h.what->h.y/1.2)),float(h.what->h.x),float(2*h.what->h.y))):Place::shining)*M_PI/250);s.colour={.6,.6,.6};s.metal=0;}      // the body that gives the light
         if(glassT>0){const int how_=glassMirror();const double k=how_==0?glass::through(glassN.dot(d)):how_==3?0.:1-glassBoth(glassN.dot(d));s.colour=s.colour*k;form.glow=form.glow*k;form.lamp=form.lamp*k;}
         put(out.flat,v.at.outside(flat));put(out.normal,v.at.outside(n));put(out.colour,s.colour);put(out.glow,own?dark(v)?form.glow+form.lamp:form.glow:P{0,0,0});
+        if constexpr(emissionOnly){
+            if(out.glow[0][i]>0.f||out.glow[1][i]>0.f||out.glow[2][i]>0.f){
+                out.t[i]=float(t);
+                all|=1u<<i;
+            }
+            continue;
+        }
         if(!(out.bare[i]>0))out.bare[i]=own?form.piece:civ::piece::mark(h.what,cause.under,v.at.hollows.depth(p));      // see civ-city.hpp: people, vehicles, boats; what the weather asks of this piece
         out.t[i]=float(t);out.rough[i]=float(s.rough);out.metal[i]=float(s.metal);out.height[i]=float(p.y+v.at.zero);
         out.lift[i]=float(lift+(v.test&1?.5:0));                      // test 1: the land's own shadow asked for half a metre higher
@@ -1111,6 +1126,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
             put(out.around,sky_.around);put(out.aroundLand,sky_.aroundLand);for(int k=0;k<2;++k)put(out.bounce[k],sky_.back[k]);}
         all|=1u<<i;
     }
+    if constexpr(emissionOnly)return all;
     if(wide8){for(int k=0;k<2;++k){double seen[2*most];
         for(int a=0;a<sunN[k];a+=8){const int m=std::min(8,sunN[k]-a);P o[8],d[8];for(int j=0;j<8;++j)o[j]=sunAt[k][a+(j<m?j:0)],d[j]=v.sun[k];const unsigned shut=blocked8(v,o,d,(1u<<m)-1);
             for(int j=0;j<m;++j){const float free=shut>>j&1?0.f:1.f;seen[a+j]=free>0&&!v.forms->empty()?free*float(thinned(v,o[j],v.sun[k])):free;}}
@@ -1126,6 +1142,12 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         for(int i=0;i<lanes;++i)if(later>>i&1){out.sky[i]=out.skySeen[i]=out.landSeen[i]=sky[i];if(!(out.rough[i]<.3f))out.mirror[i]=sky[i];for(int c=0;c<3;++c){out.around[c][i]=round[c][i];for(int k=0;k<2;++k)out.bounce[k][c][i]=back[k][c][i];}}
     }
     return all;
+}
+unsigned trace(const View& v,const Rays& r,int lanes,Hits& out){
+    return traceSurface<false>(v,r,lanes,out);
+}
+unsigned traceEmission(const View& v,const Rays& r,int lanes,Hits& out){
+    return traceSurface<true>(v,r,lanes,out);
 }
 int veils(const View& v,const Rays& r,int lanes,Veil out[veilsMost]){
     int used=0;if(v.forms->empty())return 0;
@@ -1245,6 +1267,10 @@ unsigned nearest(const Probe& q,int count,float t[],float normal[3][most],int ma
         const P n=h.n.dot(d)>0?h.n*-1.:h.n;bits|=1u<<i;t[i]=float(h.t);normal[0][i]=float(n.x);normal[1][i]=float(n.y);normal[2][i]=float(n.z);material[i]=h.mat;
     }
     return bits;
+}
+void emitterBounds(const View& v,void* context,void(*const& visit)(void*,const double*)){
+    for(const Posed& q:v.forms->all)
+        q.form->emitterBounds({context,visit,q.at,q.back({1,0,0}),q.back({0,1,0}),q.back({0,0,1})});
 }
 int lamps(const View& v,const LampSpot*& first){const auto& l=v.lit?*v.lit:v.forms->light;first=l.data();return int(l.size());}
 bool air(const View& v,const Rays& r,int lanes,float add[3][most]){

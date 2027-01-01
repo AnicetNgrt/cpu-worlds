@@ -3827,14 +3827,18 @@ struct VisualRun90 {
 };
 }
 #endif
-unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
+// Both paths meet the same living emitters through the same glazing.
+// Only resolve the direct source term when refining its support. The
+// original surface still supplies reflection, sun, shadow and room light.
+template<bool emissionOnly>
+static unsigned traceSurface(const View& v,const Rays& r_,int lanes,Hits& out){
     RadialDirect stellarPacket(v,lanes);
     unsigned thin8=0;P thinO[most],thinF[most],thinS[most],thinU[most],thinC[most];
     unsigned all=0;const Forest& f=v.at.kit.lib.f;Rays bare;if(v.test&2){bare=r_;for(int i=0;i<lanes;++i)if(bare.far[i]>.05f)bare.far[i]=1e6f;}const Rays& r=v.test&2?bare:r_;      // test 2: as if the engine's land were not there
     const peri::civ::SkyStore* store=v.kept?v.kept->store.get():nullptr;unsigned later=0;alignas(64) float at[3][most]{},up[3][most]{},away_[most]{};
     Request88 requests88[most];
     unsigned pending88=0;
-    Lanes88 packet88(v,!store&&lanes>0&&lanes<=16&&v.at.root>=0&&v.at.hullAs.empty());
+    Lanes88 packet88(v,!emissionOnly&&!store&&lanes>0&&lanes<=16&&v.at.root>=0&&v.at.hullAs.empty());
 #ifdef __AVX2__
     const VisualRun90 run90(v,f,r,lanes);
 #endif
@@ -3884,6 +3888,10 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         if(brink.bent){h.t+=brink.go;h.local=brink.local;}
         bool air=false;if(!found&&v.at.clear>=0){Found g;g.t=std::min(double(r.far[i]),1e5);if(f.trace(v.at.clear,v.eye,d,.02,g)){h=g;found=air=true;lift=0;hall=nullptr;}}      // rooms: a pane with only sky or land behind it
         if(!found){if(civ::slim::on())thinHit(v,d,r.pixel[i],std::min(double(r.far[i]),longest()),false,nullptr);continue;}
+        // Resolve ownership, room cuts, breaks, clear films and foreground
+        // occlusion with the normal primary solver. A receiver can only
+        // reflect. The caller retains its original reflected and room light.
+        if constexpr(emissionOnly)if(!own&&h.mat!=Lamp)continue;
         double closed=0;                                            // the seam between two pieces of a way is no slot: what lies in it is lit as if level with the paving
         double slimShare_=0,slimAt_=0;P slimSide_{0,0,0};double skyShare_=0;P skySide_{0,0,0},skyAt_{0,0,0};double moved_=0,above_=own?form.sideLift:0;P movedN{0,0,0};      // above_: how far the front lies above the narrow side that the ray met
               // PERI_CIV_THINFACE: a hit on a side narrower than half the pixel goes to the front of the same body
@@ -3999,6 +4007,13 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
             s.rough=-std::max(0.,s.rough)-.001;                        // told by a roughness below zero (civwash::sheltered reads it): this hull has its own wet line, the one from the water is for walls
         }
         put(out.flat,v.at.outside(flat));put(out.normal,v.at.outside(n));put(out.colour,s.colour);put(out.glow,own?form.glow:P{0,0,0});
+        if constexpr(emissionOnly){
+            if(out.glow[0][i]>0.f||out.glow[1][i]>0.f||out.glow[2][i]>0.f){
+                out.t[i]=float(t);
+                all|=1u<<i;
+            }
+            continue;
+        }
         if(!(out.bare[i]>0))out.bare[i]=own?-0.f:civ::piece::mark(h.what,cause.under,v.at.hollows.depth(p));      // see civ-city.hpp: people, vehicles, boats; what the weather asks of this piece
         out.t[i]=float(t);out.rough[i]=float(s.rough);out.metal[i]=float(s.metal);out.height[i]=float(p.y+v.at.zero);
         out.lift[i]=float(lift+(v.test&1?.5:0));                      // test 1: the land's own shadow asked for half a metre higher
@@ -4094,6 +4109,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
             put(out.around,sky_.around);put(out.aroundLand,sky_.aroundLand);for(int k=0;k<2;++k)put(out.bounce[k],sky_.back[k]);}
         all|=1u<<i;
     }
+    if constexpr(emissionOnly)return all;
     if(packet88.started){
         packet88.finish();
         Gathered answers[most];
@@ -4127,6 +4143,12 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         for(int i=0;i<lanes;++i)if(later>>i&1){out.sky[i]=out.skySeen[i]=out.landSeen[i]=sky[i];if(!(out.rough[i]<.3f))out.mirror[i]=sky[i];for(int c=0;c<3;++c){out.around[c][i]=round[c][i];for(int k=0;k<2;++k)out.bounce[k][c][i]=back[k][c][i];}}
     }
     return all;
+}
+unsigned trace(const View& v,const Rays& r,int lanes,Hits& out){
+    return traceSurface<false>(v,r,lanes,out);
+}
+unsigned traceEmission(const View& v,const Rays& r,int lanes,Hits& out){
+    return traceSurface<true>(v,r,lanes,out);
 }
 int veils(const View& v,const Rays& r,int lanes,Veil out[veilsMost]){
     int used=0;if(v.forms->empty()&&!civ::slim::on())return 0;

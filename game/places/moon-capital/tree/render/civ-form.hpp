@@ -27,7 +27,27 @@ struct FormHit {
 #define CIV_VEILS
 struct FormVeil {double t=0,share=0;P flat{0,1,0},colour{.5,.5,.5},glow{0,0,0};double rough=.8,metal=0;};
 struct FormLamp {P at,power,aim{0,-1,0};double size=.1,edge=-1,full=-.99,reach=60;};      // as LampSpot in civ-city.hpp, in the frame of the form
+// A form may have lights visible well beyond their local lighting reach.
+// Push their geometric support through each instance transform. The
+// native ray test still determines occlusion, material and emitted power.
+struct Emission {
+    void* context;
+    void (*visit)(void*,const double*);
+    P at,u,v,w;
+    P turn(P p)const{return u*p.x+v*p.y+w*p.z;}
+    Emission child(P p,P a,P b,P c)const{
+        return {context,visit,at+turn(p),turn(a),turn(b),turn(c)};
+    }
+    void body(P p,P a,P b,P c)const{
+        const Emission q=child(p,a,b,c);
+        const double box[12]={q.at.x,q.at.y,q.at.z,q.u.x,q.u.y,q.u.z,
+                              q.v.x,q.v.y,q.v.z,q.w.x,q.w.y,q.w.z};
+        visit(context,box);
+    }
+};
 struct Form {
+    virtual void emitterBounds(const Emission&)const{}
+
     P lo,hi;                                                   // box around everything trace() can hit
     virtual ~Form()=default;
     // Nearest surface with from < t < far. pixel: width of one pixel per metre, so t*pixel is what a pixel covers there:
