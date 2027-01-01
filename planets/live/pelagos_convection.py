@@ -16,9 +16,9 @@ from pelagos_sky import checked
 DECKS = (
     ("land", "fair", (40, 76, 140), (52, 78, 90), "26d76582e800ea8bce26af47d5957e5e3041d83ba0c4e0f6aebc0ca687eefb48"),
     ("marine", "trade", (40, 64, 96), (42, 62, 74), "cb14a8ef5afd3d27dc0ed30d57c448ba4a9f997dc6995146f9e4fcbb83037057"),
-    ("cirrus", "ice", (28, 38, 40), (18, 30, 40), "70c9b4061eed4afd50ad7f8c1e9502d3a1de27c6234e2d7a8ce00b73c499115d"),
+    ("cirrus", "ice", (28, 38, 40), (18, 30, 40), "6af3636ad7ce5df1517fb5a53779e795701da6ea15d945980486a71e6e0ab6fd"),
 )
-RESULT = "cd938fb311778ad34cf7082057c2e23a488aa8425e243de9b86604eab7338fe5"
+RESULT = "d24634a1d8b28fe517e2319643412949bd0e3fc146c2777ecd3637dd7b74e7b5"
 
 
 def integrate(executables, work, name, heights, times, tile):

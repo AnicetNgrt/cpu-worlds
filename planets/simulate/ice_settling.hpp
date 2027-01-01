@@ -10,7 +10,7 @@ static void deposit(const CloudBlock& b, const SkyTile::Head& t, vector<float>& 
   const int n=t.n,m=t.m,nn=n*n,w=n-1;
   using Slice=vector<float>;
   constexpr int radius=7, smooth=4;
-  constexpr double age=250., persist=.98, gust=.12;
+  constexpr double persist=.98;
   // Separable periodic tent. Its symmetry gives the same weights on
   // sending and receiving cells, including across both periodic seams.
   auto tent=[&](const Slice& a,int r) {
@@ -27,70 +27,87 @@ static void deposit(const CloudBlock& b, const SkyTile::Head& t, vector<float>& 
     }
     return c;
   };
-  // Only the ascent in excess of the neighbourhood drives this
-  // redistribution. Weight the kinetic energy by local suspended ice.
-  Slice generating(nn);
-  vector<double> profile(m);
-  double sum=0;
-  for(int z=0;z<m;z++){
-    Slice resolved(nn);
-    for(int i=0;i<nn;i++){
+  // Preserve the vertical origin of each plume. A single projected
+  // source would leave a copy of the same horizontal shape at every
+  // height, including air that never crossed a generating cell.
+  vector<Slice> source(m),airU(m),airV(m);
+  vector<double> decay(m),activity(m);
+  #pragma omp parallel for schedule(dynamic)
+  for(int z=0;z<m;++z){
+    Slice resolved(nn),along(nn),across(nn);
+    for(int i=0;i<nn;++i){
       const auto a=b.at(i%n,i/n,z);
       resolved[i]=.5f*(b.now[W][a]+(z+1<b.m?b.now[W][a+b.sheet]:0.f));
+      along[i]=float(b.now[U][a]-u[z]);
+      across[i]=float(b.now[V][a]-v[z]);
     }
     const auto broad=tent(resolved,smooth);
-    for(int i=0;i<nn;i++){
-      const auto a=b.at(i%n,i/n,z);
-      const double q=b.rho[z]*std::max(0.f,b.now[CLOUD][a]);
+    auto& cells=source[z]; cells.resize(nn);
+    double sum=0.;
+    for(int i=0;i<nn;++i){
+      const double q=b.rho[z]*std::max(0.f,b.now[CLOUD][b.at(i%n,i/n,z)]);
       const double lift=std::max(0.,double(resolved[i])-broad[i]);
       const double potential=q*lift*lift;
-      generating[i]+=potential;profile[z]+=potential;sum+=potential;
+      cells[i]=float(potential);sum+=potential;
     }
+    activity[z]=sum;
+    if(sum>0.){
+      const auto local=tent(cells,radius);
+      for(int i=0;i<nn;++i){
+        const double ratio=cells[i]/(local[i]+.07*(sum/nn));
+        cells[i]=float(ratio*ratio);
+      }
+    }
+    // A trajectory follows its resolved shear for about one local
+    // eddy turnover. Average the air over the same pressure scale.
+    airU[z]=tent(along,smooth);
+    airV[z]=tent(across,smooth);
+    double energy=0.;
+    for(int i=0;i<nn;++i)energy+=airU[z][i]*airU[z][i]+airV[z][i]*airV[z][i];
+    decay[z]=smooth*t.wide/std::max(.01,std::sqrt(energy/nn));
   }
-  if(!(sum>0))return;
-  // A representative source near the upper edge of that flux.
-  int src=0;double total=0;
-  for(;src<m-1;++src)if((total+=profile[src])>=sum*.85)break;
-  const auto local=tent(generating,radius);
-  for(int i=0;i<nn;i++){
-    const double ratio=generating[i]/(local[i]+.07*(sum/nn));
-    generating[i]=float(ratio*ratio);
-  }
-  auto at=[&](double x,double y){
+  auto at=[&](const Slice& field,double x,double y){
     const int l=int(std::floor(x)),b=int(std::floor(y));
     const float h=float(x-l),g=float(y-b);
-    auto row=[&](int j){int i=(j&w)*n;return (1-h)*generating[i+(l&w)]+h*generating[i+((l+1)&w)];};
+    auto row=[&](int j){int i=(j&w)*n;return (1-h)*field[i+(l&w)]+h*field[i+((l+1)&w)];};
     return (1-g)*row(b)+g*row(b+1);
   };
-  vector<double> errors(m),dx(m),dy(m),factor(m);
-  // The maximum age is half a conversion lifetime. Use a five-point
-  // cell integral where wind shear carries crystals across a voxel.
-  constexpr int samples=5;
-  for(int z=0;z<m;z++){
-    const double seconds=age*-std::expm1(-std::max(0.,double(src-z)*t.step)/(age*std::max(speed[z],.25)));
-    factor[z]=.5*seconds/t.wide;
-    dx[z]=factor[z]*(u[z]-u[src]);dy[z]=factor[z]*(v[z]-v[src]);
-  }
+  vector<double> errors(m);
+  constexpr double lifetime=500.; // inverse bulk conversion rate
   #pragma omp parallel for schedule(dynamic)
-  for(int z=0;z<m;z++) {
+  for(int z=0;z<m;z++){
     auto* a=spread.data()+z*nn;
-    const int lo=std::max(z-1,0),hi=std::min(z+1,m-1);
-    const double ddx=.5*(dx[hi]-dx[lo]),ddy=.5*(dy[hi]-dy[lo]);
     Slice aff(nn),out(nn);
-    for(int i=0;i<nn;i++){
-      const int x=i%n,y=i/n;
-      const auto c=b.at(x,y,z);
-      if(a[i]<=0.f)continue;
-      const double sx=dx[z]+factor[z]*gust*(b.now[U][c]-u[z]);
-      const double sy=dy[z]+factor[z]*gust*(b.now[V][c]-v[z]);
-      float mix=0.f;
-      for(int j=0;j<samples;j++){
-        const double offset=(j+.5)/samples-.5;
-        mix+=at(x-sx-offset*ddx,y-sy-offset*ddy);
+    // A surviving crystal traverses successive layers. Integrate
+    // their mean wind relative to the source with a trapezoidal rule.
+    // Fraction lost in each slab gives the weight of that source.
+    double age=0.,dx=0.,dy=0.,survive=1.;
+    for(int j=z;j<m && survive>1.e-4;++j){
+      const double dt=t.step/std::max(.13,speed[j]);
+      if(j>z){
+        const double across=.5*(dt+t.step/std::max(.13,speed[j-1]));
+        dx+=(age+.5*across)*(u[j-1]-u[j])/t.wide;
+        dy+=(age+.5*across)*(v[j-1]-v[j])/t.wide;
+        age+=across;
       }
-      mix/=samples;
-      aff[i]=std::sqrt(a[i])*mix;
+      const double next=std::exp(-(age+.5*dt)/lifetime);
+      const double weight=survive-next;
+      survive=next;
+      if(!(activity[j]>0.))continue;
+      const double eddy=.5*(decay[z]+decay[j]);
+      const double local=-.5*eddy*std::expm1(-age/eddy)/t.wide;
+      for(int i=0;i<nn;++i){
+        if(a[i]<=0.f)continue;
+        // Correct the path for the actual velocity difference between
+        // the receiving parcel and the predicted updraft, without
+        // advecting the bulk wind a second time.
+        const double x=i%n-dx,y=i/n-dy;
+        const double px=x-local*(airU[z][i]-at(airU[j],x,y));
+        const double py=y-local*(airV[z][i]-at(airV[j],x,y));
+        aff[i]+=float(weight*at(source[j],px,py));
+      }
     }
+    for(int i=0;i<nn;++i)aff[i]*=std::sqrt(a[i]);
     // Proposal i -> j is out[i] * K(i,j) * aff[j]. Each destination
     // accepts only what fits, leaving the balance at the source. Apply
     // both sides of every transfer with that same reduced affinity.
@@ -108,7 +125,7 @@ static void deposit(const CloudBlock& b, const SkyTile::Head& t, vector<float>& 
     if(before>0)errors[z]=std::abs(after-before)/before;
   }
   const auto e=*std::max_element(errors.begin(),errors.end());
-  printf("generating level %d at %.1fm, per-plane conservation error %.3g\n",src,b.height(src),e);
+  printf("height-resolved generating cells, per-plane conservation error %.3g\n",e);
   if(!(e<1.e-5))throw std::runtime_error("ice mass changed during deposition");
 }
 // One fall speed in the bulk equations represents many crystal sizes.
