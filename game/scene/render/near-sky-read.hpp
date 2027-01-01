@@ -350,7 +350,10 @@ static inline F held(const Border& b,const Round::Held* all,int k,F U,F V_){
 }
 static inline F gone(const Sky& s,Round& r,int deck,int k,F x,F y,F u,F v,F off,Mask m){
     r.ranks(deck,k,m);const Round::Held& h=r.held[deck][k];const F soft=pick(s.soft,h.kind);
-    if(!(m&((off>0.f-widest)|(h.corner[0]<1.f)|(h.corner[1]<1.f)|(h.corner[2]<1.f)|(h.corner[3]<1.f))))return hi(F(-24.f),(1.f-mix(mix(h.corner[0],h.corner[1],u),mix(h.corner[2],h.corner[3],u),v))*24.f);
+    const Mask detail=m&((off>0.f-widest)|(h.corner[0]<1.f)|(h.corner[1]<1.f)|(h.corner[2]<1.f)|(h.corner[3]<1.f));
+    const F simple=hi(F(-24.f),(1.f-mix(mix(h.corner[0],h.corner[1],u),mix(h.corner[2],h.corner[3],u),v))*24.f);
+    if(!detail)return simple;
+    m=detail;
     const F X=x*.25f-.5f,Y=y*.25f-.5f,fx=floorF(X),fy=floorF(Y),a=X-fx,b=Y-fy,most=pick(s.most,h.kind),size=pick(s.wide,h.kind)*(4.e6f/cell);const I N=pick(s.N,h.kind),wrap=addi(N,ivec(-1)),at=pick(s.columns,h.kind);F o[4];
     const Mask sheet=m&~(soft<widest);Border edge;if(sheet)edge=border(s,r,deck,k,sheet);
     for(int e=0;e<4;e++){
@@ -361,7 +364,7 @@ static inline F gone(const Sky& s,Round& r,int deck,int k,F x,F y,F u,F v,F off,
         if(part)c=sel(part,(1.f-daylight::transmission(0.f-w*ln(1.f-lo(.998f,lo(c,1.f)*most))))/most+hi(c-1.f,0.f)*sel(soft<widest,w,sat(4.f*w))-.2f*sat(1.f-w*10.f),c);
         o[e]=sel(c<1.f,hi(0.f,byte(q,16)*(1/255.f)+.06f-c)*700.f,hi(F(-24.f),(1.f-c)*24.f));
     }
-    return mix(mix(o[0],o[1],a),mix(o[2],o[3],a),b)+mask(sat((off-pick(s.fade,h.kind)+.05f)*20.f)*150.f,soft<widest);
+    return sel(detail,mix(mix(o[0],o[1],a),mix(o[2],o[3],a),b)+mask(sat((off-pick(s.fade,h.kind)+.05f)*20.f)*150.f,soft<widest),simple);
 }
 // The cell of the weather under a place, and where in it: fetches its pieces.
 static inline void stand(const Sky& s,Round& r,V pos,Mask who,F& u,F& v){
@@ -386,7 +389,9 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
     }
     for(int k=0;k<4;k++){
         const F dx=u-float(k&1),dy=v-float(k>>1),off=hi(absF(dx),absF(dy))-.5f;const Mask near_=who&(off<widest);
-        out.free=sel(near_,out.free,lo(out.free,(off-widest)*.0125f+.0001f));if(!near_)continue;
+        // A ray already outside the cloud layers must keep its own safe step even
+        // while another lane is still inside. The bank may extend that lane later.
+        out.free=sel(who&~near_,lo(out.free,(off-widest)*.0125f+.0001f),out.free);if(!near_)continue;
         for(int deck=0;deck<2;deck++){
             const auto& h=r.at(deck,k,near_);const F fade=pick(s.fade,h.kind);const Mask on=near_&h.there&(off<fade)&~(h.oneX&(absF(dx)>.5f))&~(h.oneY&(absF(dy)>.5f));if(!on)continue;
             if(deck)lid=sel(on,lo(lid,h.q[13]),lid);
