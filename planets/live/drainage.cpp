@@ -15,9 +15,10 @@ int main(int argc, char** argv) {
   const std::vector<char> old = read(argv[1]), again = argc > 3 ? read(argv[3]) : old;
   const auto& was = *reinterpret_cast<const store::Header*>(old.data()); if (old.size() < sizeof was || was.length() != old.size()) { fprintf(stderr, "not an archive\n"); return 1; }
   const auto* page = reinterpret_cast<const store::Entry*>(&was + 1); const auto* second = reinterpret_cast<const store::Entry*>(again.data() + sizeof was); const auto* kept = reinterpret_cast<const store::Record*>(page + was.tiles); const int64_t n = was.tiles; if (again.size() < was.start()) return 1; std::vector<std::vector<store::Record>> arcs(static_cast<size_t>(n));
+  if (argc > 3 && was.revision != PERI_WATERSHED_REV) return fprintf(stderr, "solver changed, rebuild the archive without an old comparison\n"), 1;
   auto pick = [](uint32_t x) { int v = 0; for (int b = 0; b < 13; b++) v |= int(x >> 2 * b & 1) << b; return v - 4096; };
 #pragma omp parallel for schedule(dynamic, 16)
-  for (int64_t k = 0; k < n; k++) { const uint32_t c = page[k].key; const auto t = std::make_unique<Tile>(Key{int(c >> 26), pick(c), pick(c >> 1)}); for (const Arc& a : t->arcs) arcs[size_t(k)].push_back(store::Record::freeze(a)); }
+  for (int64_t k = 0; k < n; k++) { const uint32_t c = page[k].key; const auto t = std::make_unique<Tile>(Key{int(c >> 26), pick(c), pick(c >> 1)}, true); for (const Arc& a : t->arcs) arcs[size_t(k)].push_back(store::Record::freeze(a)); }
   std::vector<store::Entry> list; std::vector<store::Record> all; int64_t same = 0;
   for (int64_t k = 0; k < n; k++) { auto& r = arcs[size_t(k)]; if (r.size() == second[k].count && store::check(r.data(), r.size() * sizeof r[0]) == second[k].crc) r.assign(kept + page[k].first, kept + page[k].first + page[k].count);
     const store::Entry e{page[k].key, uint32_t(all.size()), uint32_t(r.size()), store::check(r.data(), r.size() * sizeof r[0])}; same += e.count == page[k].count && e.crc == page[k].crc; list.push_back(e); all.insert(all.end(), r.begin(), r.end()); }

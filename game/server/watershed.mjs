@@ -805,7 +805,7 @@ function throat(r,t,mouth){
   return [.57+.86*clip(.5+0.413*pool-0.445*neck+.37*mouth),cover]
 }
 const keep=true,bankSize=Number(process.env.PERI_RIVER_NODES)||12288
-export function catchment(sample) {
+export function catchment(sample,drainageNode=null) {
   // Bounded caches cover a local flight path, independent of tick count.
   // PERI_RIVER_KEEP=1: two halves. Once the young half is full, only the old one
   // goes, and whatever is asked for again moves over. Without it a full cache
@@ -836,6 +836,16 @@ export function catchment(sample) {
     if(p)return hot[slot]=p
     if(oldNodes&&(p=oldNodes.get(id))){nodeBank.set(id,p);return hot[slot]=p}
     const code=imul(i,0x793f5b77)+imul(j,0x62d2cbb3)+imul(face,0x27bb2ee7)
+    // A survey of the live world follows the renderer's immutable
+    // catchment. Standalone samples and open ocean need no native page.
+    const input=drainageNode?.(face,i,j)
+    if(input){
+      const q={i,j,face,id,h:input[3],x:input[4],y:input[5],z:input[6],code,
+               rain:input[7],limit:input[8],tie:input[9],limestone:input[10],head:input[11],
+               direction:input[12],drop:input[13],slope:input[14],receiver:null,pred:null,solved:0,
+               recharge:0,baseflow:0,groundwater:0,pressure:0,runoff:0,silt:0,infiltration:0,cut:0,deposit:0,water:0}
+      nodeBank.set(id,q);return hot[slot]=q
+    }
     let s=(i+.5+.552*(noise(code)-.5))*span
     let t=(j+.5+.552*(noise(code+0x2da1982b)-.5))*span
     if(broad){
@@ -974,6 +984,11 @@ export function catchment(sample) {
   }
   function flow(p){
     if(p.receiver)return
+    if(p.direction!==undefined){
+      const d=p.direction
+      p.receiver=d<0?p:point(p.face,p.i+d%3-1,p.j+floor(d/3)-1)
+      return
+    }
     let best=p,grade=0
     if(boundSpill)spill(p)
     if(p.h>sea&&p.tie>=0)for(const d of neighbors){

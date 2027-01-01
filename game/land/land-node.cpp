@@ -171,4 +171,26 @@ static napi_value waiting(napi_env e,napi_callback_info i){
     if(ioctl(fd,SIOCOUTQ,&bytes))bytes=0; // the connection is gone
     napi_create_int32(e,bytes,&out);return out;
 }
-NAPI_MODULE_INIT(){coming();napi_value f;napi_create_function(env,"glacia",6,glacia,nullptr,&f);napi_set_named_property(env,exports,"glacia",f);napi_create_function(env,"waiting",7,waiting,nullptr,&f);napi_set_named_property(env,exports,"waiting",f);napi_create_function(env,"island",6,island,nullptr,&f);napi_set_named_property(env,exports,"island",f);napi_create_function(env,"footing",7,footing,nullptr,&f);napi_set_named_property(env,exports,"footing",f);napi_create_function(env,"brook",5,brook,nullptr,&f);napi_set_named_property(env,exports,"brook",f);napi_create_function(env,"rise",4,rise,nullptr,&f);napi_set_named_property(env,exports,"rise",f);napi_create_function(env,"sand",4,sand,nullptr,&f);napi_set_named_property(env,exports,"sand",f);napi_create_function(env,"tree",4,tree,nullptr,&f);napi_set_named_property(env,exports,"tree",f);napi_create_function(env,"state",5,state,nullptr,&f);napi_set_named_property(env,exports,"state",f);return exports;}
+// The gateway's river survey uses the same elevation, spill stencil
+// and receiver as terrainContact and the renderer. Pass one node in
+// a scratch array. Each caller copies it before asking for the next.
+static napi_value drainageNode(napi_env e,napi_callback_info i){
+    double* p=asked(e,i,15);if(!p)return nullptr;
+    using namespace peri::geo::hydro;
+    p[3]=NAN;
+    if(!peri::plates::pelagos().bed||!(p[0]>=0.&&p[0]<6.&&
+       p[1]>=-cells&&p[1]<cells&&p[2]>=-cells&&p[2]<cells))return nullptr;
+    constexpr int size=Drain::size;
+    int x=int(p[1])+Drain::shift,y=int(p[2])+Drain::shift;
+    int a=x&~(size-1),b=y&~(size-1);
+    auto page=Drain::get({int(p[0]),a/size,b/size});
+    if(!page->cells)return nullptr;
+    const auto& n=page->cells[(y-b)*size+x-a].node;
+    p[3]=n.h;p[4]=n.x;p[5]=n.y;p[6]=n.z;p[7]=n.rain;
+    p[8]=n.limit;p[9]=n.tie;p[10]=n.limestone;p[11]=n.head;
+    p[12]=n.receiver;p[13]=n.drop;p[14]=n.slope;
+    return nullptr;
+}
+NAPI_MODULE_INIT(){coming();napi_value f;
+    napi_create_function(env,"drainageNode",12,drainageNode,nullptr,&f);napi_set_named_property(env,exports,"drainageNode",f);
+    napi_create_function(env,"glacia",6,glacia,nullptr,&f);napi_set_named_property(env,exports,"glacia",f);napi_create_function(env,"waiting",7,waiting,nullptr,&f);napi_set_named_property(env,exports,"waiting",f);napi_create_function(env,"island",6,island,nullptr,&f);napi_set_named_property(env,exports,"island",f);napi_create_function(env,"footing",7,footing,nullptr,&f);napi_set_named_property(env,exports,"footing",f);napi_create_function(env,"brook",5,brook,nullptr,&f);napi_set_named_property(env,exports,"brook",f);napi_create_function(env,"rise",4,rise,nullptr,&f);napi_set_named_property(env,exports,"rise",f);napi_create_function(env,"sand",4,sand,nullptr,&f);napi_set_named_property(env,exports,"sand",f);napi_create_function(env,"tree",4,tree,nullptr,&f);napi_set_named_property(env,exports,"tree",f);napi_create_function(env,"state",5,state,nullptr,&f);napi_set_named_property(env,exports,"state",f);return exports;}

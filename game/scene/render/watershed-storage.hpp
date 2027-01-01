@@ -168,14 +168,11 @@ struct Reader {
         (e?hits:miss).fetch_add(1,std::memory_order_relaxed);
 #endif
         if(!e)return false;
-        if(!e->count){t.local.index.resize(1);t.wide.index.resize(1);return true;}
+        if(!e->count)return true;
         t.arcs.resize(e->count);
         t.sections=std::make_unique<Section[]>(e->count);
         for(unsigned j=0;j<e->count;j++)records[e->first+j].install(t.arcs[j],t.sections[j]);
-        // Both lookup meshes use the original in-order culling scatter.
-        // Omitting those redundant index vectors saves a large fraction
-        // of a wet page and keeps every caller's Mesh API unchanged.
-        t.local.build(t.arcs);t.wide.build(t.arcs);
+        // Tile::finish builds both meshes once the physical sections are fitted.
         return true;
     }
 };

@@ -1315,9 +1315,7 @@ inline const drainageStorage::Reader drainageArchive(std::getenv("PERI_DRAINAGE_
 // The pages of new land (PERI_RANGES), written once by rangerivers.cpp in the same format. Read only where the archive knows open sea.
 inline const drainageStorage::Reader rangeRivers(std::getenv("PERI_RANGES_RIVERS"),drainageRivers,false);
 #endif
-// Adjacent catchments share raw substrate. Centre each 16-cell
-// patch on a drainage page corner, so its eight-cell halo and
-// sixteen-cell core span exactly four patches.
+// Adjacent catchments share the same 16-cell substrate patches.
 struct Patch {
     static constexpr int size=16,shift=0;
     Key key;
@@ -1403,11 +1401,11 @@ struct Patch {
     }
 };
 // A 16-cell catchment page owns one complete set of incoming edges.
-// Eight surrounding cells give each neighbour a six-step spill stencil.
+// Each neighbour sees a complete spill stencil including the bends.
 // The graph is immutable. A result is published only after every input
 // has arrived and can be reused by an arbitrary neighbouring tile.
 struct Drain {
-    static constexpr int size=Patch::size,shift=size/2;
+    static constexpr int size=Patch::size,shift=Patch::shift;
     // Mobile groundwater follows the same acyclic receivers. Keep
     // the lower hydraulic head at a merge: mixing can dissipate
     // available energy but cannot pressurise a weaker feeder.
@@ -1448,11 +1446,11 @@ struct Drain {
     Key key;
     std::unique_ptr<Entry[]> cells;
     explicit Drain(Key k):key(k){
-        constexpr int row=size+16;
+        constexpr int direct=6,bends=5,pad=direct+bends+2,row=size+2*pad;
         Node nodes[row*row];
         // A submerged page plus its halo has neither a source nor an
         // incoming segment. Avoid allocating or flooding the marine bed.
-        if(!Patch::seed<row>(k,k.i*size-shift-8,k.j*size-shift-8,nodes))return;
+        if(!Patch::seed<row>(k,k.i*size-shift-pad,k.j*size-shift-pad,nodes))return;
         cells=std::make_unique<Entry[]>(size*size);
         // Finite minimax flood. Every path progresses toward one edge,
         // with a small minimum grade toward the spillway. Read only
@@ -1468,7 +1466,7 @@ struct Drain {
         }
         for(const auto& d:fronts){
             std::copy(ground,ground+row*row,prior);
-            for(int k=0;k<6;k++){
+            for(int k=0;k<direct;k++){
                 const double* from=prior;
                 double* to=layer;
                 const double* base=ground;
@@ -1483,10 +1481,50 @@ struct Drain {
             }
             for(int t=0;t<row*row;t++)head[t]=std::min(head[t],prior[t]);
         }
-        for(int t=0;t<row*row;t++)nodes[t].head=head[t];
+        // Preserve the established grade at built sites and each bank
+        // protected by a regional channel. A local stream cannot find
+        // an outlet by tunnelling under a larger river.
+        erosion::Origin places;
+        const auto& middle=nodes[(row/2)*(row+1)];
+        places.init(middle.x,middle.y,middle.z);
+        for(int j=direct+1;j<row-direct-1;j++)for(int i=direct+1;i<row-direct-1;i++){
+            const int t=j*row+i;
+            if(head[t]<=ground[t])continue;
+            const auto& n=nodes[t];
+            if(places.count)ground[t]+=(head[t]-ground[t])*(1.-erosion::free(n.x,n.y,n.z));
+            if(trunks::atlas.data)for(int d=0;d<9;d++)if(d!=4){
+                const auto& m=nodes[t+d%3-1+row*(d/3-1)];
+                if(m.tie>=0.&&m.h+.28515625<head[t]&&
+                   trunks::crosses(k.face,k.i*size-shift-pad+i,k.j*size-shift-pad+j,n,m)){
+                    ground[t]=head[t];break;
+                }
+            }
+        }
+        // The four straight searches supply the spill heights of known
+        // paths. Follow those paths around bends too. Lower a head only
+        // to an already lower neighbour plus one grade, never below this
+        // cell's own bed. A lower neighbour is thus still available when
+        // the next layer is complete. A true closed hollow stays closed.
+        // Consume one ring per pass, leaving two for both ends of a link.
+        prior=head;layer=a;
+        for(int k=direct+1;k<=direct+bends;k++){
+            const double* from=prior;
+            double* to=layer;
+            for(int j=k;j<row-k;j++){
+                #pragma omp simd
+                for(int t=j*row+k;t<(j+1)*row-k;t++){
+                    const double north=std::min(from[t-row],std::min(from[t-row-1],from[t-row+1]));
+                    const double south=std::min(from[t+row],std::min(from[t+row-1],from[t+row+1]));
+                    const double floor=std::min(std::min(north,south),std::min(from[t-1],from[t+1]));
+                    to[t]=std::min(from[t],std::max(ground[t],floor+.28515625));
+                }
+            }
+            std::swap(prior,layer);
+        }
+        for(int t=0;t<row*row;t++)nodes[t].head=prior[t];
         // Direct each catchment to its steepest lower receiver. Measuring
         // the full 3D edge length accounts for projection near the poles.
-        for(int j=7;j<row-7;j++)for(int i=7;i<row-7;i++){
+        for(int j=pad-1;j<row-pad+1;j++)for(int i=pad-1;i<row-pad+1;i++){
             int t=i+j*row;
             Node& n=nodes[t];
             if(n.h<=sea||n.tie<0.)continue;
@@ -1500,14 +1538,14 @@ struct Drain {
                 double grade=drop/std::sqrt(len2);
                 if(grade>n.slope){
                     if(m.tie>=0.&&trunks::atlas.data&&
-                       trunks::crosses(k.face,k.i*size-shift-8+i,k.j*size-shift-8+j,n,m))continue;
+                       trunks::crosses(k.face,k.i*size-shift-pad+i,k.j*size-shift-pad+j,n,m))continue;
                     n.receiver=u;n.slope=grade;n.drop=n.head-m.head;
                 }
             }
         }
 
         for(int y=0;y<size;y++)for(int x=0;x<size;x++){
-            int t=(y+8)*row+x+8;
+            int t=(y+pad)*row+x+pad;
             auto& e=cells[y*size+x];
             e.node=nodes[t];
             e.node.receiver=-1;
@@ -1663,7 +1701,9 @@ struct Tile {
     Mesh<32,31> local;
     Mesh<128,176> wide;
     std::unique_ptr<trunks::Receiver> channel;
-    explicit Tile(Key k):key(k){
+    // The archive writer needs the solved geometry before the one-time
+    // conversion to open flow, bank width and tidal extension in fit().
+    explicit Tile(Key k,bool rawGeometry=false):key(k){
         if(trunks::present(k)){
             channel=std::make_unique<trunks::Receiver>(k);
             if(channel->arcs.empty())channel.reset();
@@ -1671,14 +1711,14 @@ struct Tile {
 #ifdef PERI_WATERSHED_REV
         Node middle;middle.locate(k.face,k.i*side+side/2,k.j*side+side/2);
         const bool cut=valleys::stands(middle.x,middle.y,middle.z,width);
-        if(drainageArchive.restore(*this)){
+        if(!rawGeometry&&drainageArchive.restore(*this)){
             // The archive knows this page as open sea, or as it was before its land was refined. Solve it if new land stands here.
-            if(!cut&&!ranges::covers(0,middle.x,middle.y,middle.z,.75*width,!arcs.empty())){fit();return;}
+            if(!cut&&!ranges::covers(0,middle.x,middle.y,middle.z,.75*width,!arcs.empty())){finish();return;}
             arcs.clear();sections.reset();
             local=Mesh<32,31>();wide=Mesh<128,176>();
         }
         // Written once for the new land (PERI_RANGES_RIVERS); without the file the page is solved here.
-        if(!cut&&ranges::enabled()&&rangeRivers.restore(*this)){fit();return;}
+        if(!rawGeometry&&!cut&&ranges::enabled()&&rangeRivers.restore(*this)){finish();return;}
 #endif
         auto nodes=std::make_unique<Node[]>(row*row);
         auto now=std::make_unique<Cargo[]>(row*row);
@@ -2024,6 +2064,11 @@ struct Tile {
         // A canonical order keeps the channel mixture invariant when a
         // neighbouring face evaluates the same overlap in a rotated grid.
         std::sort(arcs.begin(),arcs.end(),[](const Arc& a,const Arc& b){return a.order<b.order;});
+        if(!rawGeometry)finish();
+    }
+    void finish(){
+        // Both freshly solved and restored geometry must use the final
+        // flow threshold and any marine extension when building bins.
         fit();
         local.build(arcs);wide.build(arcs);
     }
@@ -2051,7 +2096,6 @@ struct Tile {
             const auto b=Drain::yield(page.get(),(i-k.i*S)+(j-k.j*S)*S,pending).amount.basin;
             return b.rain>0.?b:law::Basin{a.flow,1.};
         };
-        bool extended=false;
         for(auto& a:arcs){
             const Vec p{float((double(a.base.x)-x)+a.rest.x),float((double(a.base.y)-y)+a.rest.y),float((double(a.base.z)-z)+a.rest.z)},e{p.x+a.length*a.along.x,p.y+a.length*a.along.y,p.z+a.length*a.along.z};
             const double q=a.flow,r=double(a.flow)+a.df,soil=1.-fade((std::abs(double(a.dz))/a.length-.12)/.25);
@@ -2074,14 +2118,8 @@ struct Tile {
                 // The largest chart dilation is sqrt(2). The archived
                 // 202 m guard still holds 64 m beyond this extra reach.
                 const float pad=1.42f*a.shoal;
-                a.x0-=pad;a.x1+=pad;a.y0-=pad;a.y1+=pad;extended=true;
+                a.x0-=pad;a.x1+=pad;a.y0-=pad;a.y1+=pad;
             }
-        }
-        if(extended&&!local.index.empty()){
-            // Restored geometry already has bins. Newly solved tiles build
-            // them once the physical sections are known.
-            local=Mesh<32,31>();wide=Mesh<128,176>();
-            local.build(arcs);wide.build(arcs);
         }
     }
 };
@@ -2687,8 +2725,6 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
         T distance=root(.01f+blur+r2),reached=root(.01f+r2);
         T q=arc.flow+arc.df*t;
         if(!humid(q))continue;
-        // A small brook has not sawn through the hard beds: it runs over the steps with the land. The more water, the deeper its own bed lies below them.
-        const T keep=1.f-ramp(confined((q-40.f)*(1.f/260.f))),bed=landBed-lift*keep;
         T qRoot=root(q);
         T nominal=lower(1.43f+.936f*qRoot,21.f);
         T radius=nominal+7.56f*(confined(.5f+banks*(1.f/5.4f))-.5f);
@@ -2730,6 +2766,10 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
             scar=path.cut+step*t;
             scour=scar*reserve;
         }
+        // Dry rock keeps its steps. As the hydraulic section takes
+        // over, its solved stage owns the bed. Otherwise the relief
+        // can lift a flowing reach above its own upstream water.
+        const T keep=1.f-strength,bed=landBed-lift*keep;
         Transfer<T> diverted;
         auto [water,neck,release,neckT,releaseT,fall,rapid,roller,air,crossT,opening,runout,issued]=releaseAt<material>(arc,v0,across,&diverted);
         // A receiving lake or ocean sets the final horizontal water

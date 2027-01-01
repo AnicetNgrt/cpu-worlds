@@ -1,7 +1,7 @@
 import {paleoterrain,records as paleoRecords} from "./paleo.mjs"
 import {riftBed} from './vault.mjs'
 import {clearedBoulder} from './boulder-sites.mjs'
-import {rise,sand,brooks,glacia,terrainContact,raiseIsle} from './landforms.mjs'
+import {rise,sand,brooks,glacia,terrainContact,raiseIsle,drainageNode} from './landforms.mjs'
 import {seaIce,iceOn} from './banquise.mjs'
 import {terraceHeight,terraces} from "./terrace.mjs"
 import {solid} from './plate-store.mjs'
@@ -691,7 +691,7 @@ function substrate(id,nx,ny,nz,count=height.length,detail=null){
 export const lithosphere=generate((x,y,z)=>substrate(0,x,y,z,2))
 import {catchment} from './watershed.mjs'
 import {poolAt,reservoir,backfill,lakeShore,settle,lowered} from './catchment.mjs'
-export const river=catchment(brooks?(id,x,y,z,count,info)=>{const h=substrate(id,x,y,z,count,info);return h<7790?h+rise(id,x,y,z):h}:substrate)
+export const river=catchment(brooks?(id,x,y,z,count,info)=>{const h=substrate(id,x,y,z,count,info);return h<7790?h+rise(id,x,y,z):h}:substrate,drainageNode)
 // Metres relative to mean sea on Pelagos. Negative values are marine
 // depths. Sample the full channel profile at the 3D direction, however
 // far above ground the caller is. This is the calm reference surface,

@@ -28,7 +28,7 @@ CLANG = ['clang++-18', '-fwrapv', *(f'-fno-builtin-{f}f' for f in KNOWN)]
 EXACT = ['-ffp-contract=off', '-fno-fast-math', '-fno-math-errno']
 HOST = [*GNU, '-std=c++17', '-O3', *EXACT, '-mavx2', '-mfma', '-fopenmp']
 WORLD = ['-DPERI_SOLAR_WING', '-DPERI_GAS_ROWS', '-DPERI_COLUMNS', '-DPERI_SKY_REV=0x985723214b044a8aULL',
-         '-DPERI_WATERSHED_REV=0x9a84d5d6fad46157ULL', '-DPERI_CIVIC', '-DPERI_WEATHER', '-DPERI_NATIVE']
+         '-DPERI_WATERSHED_REV=0x4718b3e77effa0fdULL', '-DPERI_CIVIC', '-DPERI_WEATHER', '-DPERI_NATIVE']
 SCENE = [*HOST[:1], '-include', 'fstream', *WORLD, '-I.', *HOST[1:], '-Irender', '-Iparts', '-Ikit/civ/history/shared6', '-Ikit', '-Ikit/extra',
          '-march=x86-64-v4', '-w']
 SIM = ('climate', 'circulation', 'hydrometeors', 'spindle', 'city', 'metro', 'kestrel', 'braid')

@@ -20,6 +20,11 @@ export function glacia(x,y,z,older){place(4,x,y,z);p[4]=older;native.glacia(p);r
 // Third fjord version: brooks on land cut by ice, from the picture's own ranges.hpp (land.node). Exactly 1 everywhere else and without PERI_RANGES_JOINTS=1
 export const jointed=solved&&true&&brooks
 if(jointed&&typeof native.brook!=='function')throw Error('landforms: PERI_RANGES_JOINTS=1 needs the land.node of the third fjord version')
+// Borrowed scratch valid until the next landforms call, as for terrainContact.
+export function drainageNode(face,i,j){
+  p[0]=face;p[1]=i;p[2]=j;native.drainageNode(p)
+  return Number.isFinite(p[3])?p:null
+}
 export function soaked(x,y,z){if(!jointed)return 1;place(0,x,y,z);native.brook(p);return p[4]}
 export function gathered(x,y,z){if(!jointed)return 1;place(0,x,y,z);native.brook(p);return p[5]}
 // Metres of sand on the land so far. land: metres above the water
