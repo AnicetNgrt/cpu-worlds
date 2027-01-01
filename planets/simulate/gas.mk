@@ -1,6 +1,6 @@
 FAST = -ffast-math
 DRAWN = -std=c++20 -O2 -march=x86-64-v4 -fopenmp -w -DPERI_WEATHER -DPERI_NATIVE -I../game/scene -I../game/scene/render -I../game/scene/kit/civ/history/shared6 -I../game/scene/kit -I../game/scene/kit/extra  # with the game's own way of drawing
-.PHONY: aurelia rings gas_clouds heaps cloud_sheet globe_air globe_air_view skies sky_tile sky_view near_sky two_skies cloud_prefix clouds air ring_blocks ring_view gas_deep eddies
+.PHONY: aurelia rings gas_clouds heaps cloud_sheet globe_air globe_air_view skies sky_tile sky_view near_sky two_skies cloud_prefix cloud_projection clouds air ring_blocks ring_view gas_deep eddies
 aurelia: $(OUT)/aurelia
 rings: $(OUT)/rings
 gas_clouds: $(OUT)/gas_clouds
@@ -39,3 +39,5 @@ two_skies: $(OUT)/two_skies
 $(OUT)/two_skies: check/two_skies.cpp $(wildcard simulate/cloud-globe*.hpp ../game/scene/render/near-sky*.hpp ../game/scene/render/radial.hpp); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
 cloud_prefix: $(OUT)/cloud_prefix
 $(OUT)/cloud_prefix: check/cloud_prefix.cpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
+cloud_projection: $(OUT)/cloud_projection
+$(OUT)/cloud_projection: check/cloud_projection.cpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
