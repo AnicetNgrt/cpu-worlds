@@ -163,12 +163,49 @@ struct Suit {
 }
 #ifdef CIV_SUIT_LAMP
 #include "glow-form.hpp"
+#include <map>
+#include <mutex>
+#include <optional>
 #endif
 namespace civ::life {
 #ifdef CIV_SUIT_LAMP
 struct SuitForm final : civcity::Form, civcity::glow::Bright {
-    // The light comes from the figure at rest (time 0): a lamp that sways a centimetre with the breath would have the whole town's lamps sorted anew in every picture (6 to 9 s a strip in the gorge).
-    std::vector<civ::glow::Spot> spots()const override{const Suit q(seed_,0,pose_);if(q.dark)return {};const V o=q.lampAt(),a=unit(q.p.hd.out(V{0,-.62f,-1})-q.p.hd.out(V{0,0,0}));const Q at=out(o+a*.035f),aim=out(a);civ::glow::Spot s;s.at=decltype(s.at){at.x,at.y,at.z};s.aim=decltype(s.aim){aim.x,aim.y,aim.z};s.power=decltype(s.power){1.4,1.4*.90,1.4*.74};s.size=.018;s.edge=.643;s.full=1.;s.reach=16;return {s};}
+    // Lamps use the resting pose, even for an animated suit. Store just the local
+    // emitter, including the off state. The town still places it anew on each visit.
+    using Lamp=std::optional<civ::glow::Spot>;
+    static Lamp restingLamp(uint32_t seed,int pose){
+        const Suit rest(seed,0,pose);
+        if(rest.dark)return {};
+        const V o=rest.lampAt(),a=unit(rest.p.hd.out(V{0,-.62f,-1})-rest.p.hd.out(V{0,0,0}));
+        const Q at=out(o+a*.035f),aim=out(a);
+        civ::glow::Spot s;
+        s.at=decltype(s.at){at.x,at.y,at.z};
+        s.aim=decltype(s.aim){aim.x,aim.y,aim.z};
+        s.power=decltype(s.power){1.4,1.4*.90,1.4*.74};
+        s.size=.018;s.edge=.643;s.full=1.;s.reach=16;
+        return s;
+    }
+    static Lamp lampFor(uint32_t seed,int pose){
+        using Key=std::pair<uint32_t,int>;
+        static std::mutex guard;
+        static std::map<Key,Lamp> lamps;
+        const Key key{seed,pose};
+        {
+            std::lock_guard<std::mutex> lock(guard);
+            auto it=lamps.find(key);
+            if(it!=lamps.end())return it->second;
+        }
+        // Two workers can miss together. Solve without the lock and let the first
+        // publish. Beyond the bound new identities keep the original exact solve.
+        Lamp lamp=restingLamp(seed,pose);
+        std::lock_guard<std::mutex> lock(guard);
+        if(lamps.size()<4096)lamps.try_emplace(key,lamp);
+        return lamp;
+    }
+    std::vector<civ::glow::Spot> spots()const override{
+        if(auto lamp=lampFor(seed_,pose_))return {*lamp};
+        return {};
+    }
 #else
 struct SuitForm final : civcity::Form {
 #endif

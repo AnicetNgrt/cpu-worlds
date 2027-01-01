@@ -896,13 +896,84 @@ int pick(Dice& d,bool ground,bool work){const double q=d.of(0,1);if(ground)retur
     // LIGHT OF THE LAMPS THE ENGINE'S LIST NO LONGER HOLDS: every lamp is lit by one of the two, never by both
     std::vector<Bulb> every;std::unordered_map<long long,std::vector<int>> square;static constexpr double side_=32;
     static long long cellOf(int i,int k){return (long long)i*1000003ll+k;}
-    void spread(){bulbs(root,{0,0,0},1e9,every);for(size_t n=0;n<every.size();++n){const Bulb& q=every[n];const double r=reachOf(q.area);for(int i=int(std::floor((q.c.x-r)/side_));i<=int(std::floor((q.c.x+r)/side_));++i)for(int k=int(std::floor((q.c.z-r)/side_));k<=int(std::floor((q.c.z+r)/side_));++k)square[cellOf(i,k)].push_back(int(n));}std::fprintf(stderr,"rim-city lamps: %zu, in %zu squares\n",every.size(),square.size());}
+    // The daylight paths already need every lamp in world coordinates.
+    // Reuse that immutable list wherever all existing traversal bounds
+    // are provably open. Outside the certified box use the ordinary walk.
+    struct LampEyes {
+        P lo,hi;
+        bool inside(P eye)const{
+            return lo.x<=eye.x&&eye.x<=hi.x&&lo.y<=eye.y&&eye.y<=hi.y&&lo.z<=eye.z&&eye.z<=hi.z;
+        }
+        LampEyes through(const civ::Copy& e)const{
+            const P l=lo-e.at,h=hi-e.at;
+            auto edge=[&](P v,double scale,bool upper){
+                const bool high=upper!=(scale<0);
+                const P r{(v.x>=0)==high?h.x:l.x,(v.y>=0)==high?h.y:l.y,(v.z>=0)==high?h.z:l.z};
+                return r.dot(v)/scale;
+            };
+            return {{edge(e.u,e.sx,false),edge(e.v,e.sy,false),edge(e.w,e.sz,false)},
+                    {edge(e.u,e.sx,true),edge(e.v,e.sy,true),edge(e.w,e.sz,true)}};
+        }
+    };
+    LampEyes nearby{{1,1,1},{-1,-1,-1}};
+    bool lightsReach(int which,const LampEyes& eye,double far)const{
+        const auto& q=f.part[size_t(which)];
+        if(q.node.empty()||!lampIn[size_t(which)])return true;
+        // Transformation extrema use the same subtractions, dot products
+        // and divisions as bulbs(). Their arguments are monotone between
+        // these endpoints, including with round-to-nearest arithmetic.
+        for(const auto& c:q.node){
+            const double x=std::max({c.lo[0]-eye.lo.x,0.,eye.hi.x-c.hi[0]});
+            const double y=std::max({c.lo[1]-eye.lo.y,0.,eye.hi.y-c.hi[1]});
+            const double z=std::max({c.lo[2]-eye.lo.z,0.,eye.hi.z-c.hi[2]});
+            if(!(x*x+y*y+z*z<=far*far))return false;
+        }
+        for(const auto& e:q.copy)if(lampIn[size_t(e.part)]){
+            if(!(std::abs(e.sx)>0&&std::abs(e.sy)>0&&std::abs(e.sz)>0))return false;
+            if(!lightsReach(e.part,eye.through(e),far))return false;
+        }
+        return true;
+    }
+    void lightsZone(){
+        const double far=lampFar();
+        if(!(far>0&&far<=1e9)||every.empty())return;
+        // Find an interior region around the physical light distribution.
+        // Include the origin used by spread() to collect every lamp.
+        civ::Box3 bounds;
+        for(const auto& l:every)bounds.add(l.c,l.c);
+        const P c=(bounds.lo+bounds.hi)*.5;
+        double yes=0,no=far;
+        for(int i=0;i<8;++i){
+            const double a=(yes+no)*.5;
+            LampEyes region{{std::min(0.,c.x-a),std::min(0.,c.y-a),std::min(0.,c.z-a)},
+                            {std::max(0.,c.x+a),std::max(0.,c.y+a),std::max(0.,c.z+a)}};
+            if(lightsReach(root,region,far)){nearby=region;yes=a;}
+            else no=a;
+        }
+    }
+
+    void spread(){bulbs(root,{0,0,0},1e9,every);lightsZone();for(size_t n=0;n<every.size();++n){const Bulb& q=every[n];const double r=reachOf(q.area);for(int i=int(std::floor((q.c.x-r)/side_));i<=int(std::floor((q.c.x+r)/side_));++i)for(int k=int(std::floor((q.c.z-r)/side_));k<=int(std::floor((q.c.z+r)/side_));++k)square[cellOf(i,k)].push_back(int(n));}std::fprintf(stderr,"rim-city lamps: %zu, in %zu squares\n",every.size(),square.size());}
     static double ease(double a,double b,double x){const double q=std::clamp((x-a)/(b-a),0.,1.);return q*q*(3-2*q);}
     P farLamps(P eye,P e,P n)const{static const bool on=[]{const char* q=getenv("PERI_CIV_RIMFAR");return !q||std::atoi(q)!=0;}();P sum{0,0,0};if(!on)return sum;const auto it=square.find(cellOf(int(std::floor(e.x/side_)),int(std::floor(e.z/side_))));if(it==square.end())return sum;
         double light=0;const double start=.02+2e-5*(e-eye).size();const P from=e+n*start;for(const int i:it->second){const Bulb& q=every[size_t(i)];if((q.c-eye).size()<=lampFar())continue;const P to=q.c-e;const double r=to.size(),reach=reachOf(q.area);if(r>=reach||r<1e-3)continue;const P way=to*(1/r);const double lean=n.dot(way);if(lean<=0)continue;const double give=candela(q.area)*lean*q.beam(way)*ease(reach,reach*2/3,r)/(r*r+q.area/M_PI);if(give<std::max(.5,.04*light))continue;
             const P go=q.c-from;const double L=go.size();civ::Found h;h.t=L-.05;if(L>.1&&f.trace(root,from,go*(1/L),1e-3,h,true))continue;light+=give;sum=sum+hueOf(q.hue)*double(peri::civ::lampvalue::listCandela(float(give)));}
         return sum;}
-    void lamps(P eye,std::vector<FormLamp>& out)const override{std::vector<Bulb> all;bulbs(root,eye,lampFar(),all);all.erase(std::remove_if(all.begin(),all.end(),[&](const Bulb& q){return (q.c-eye).size()>lampFar();}),all.end());for(const Bulb& q:all){FormLamp l;const double I=2500*q.area*4;l.at=q.c;l.power=hueOf(q.hue)*peri::civ::lampvalue::listCandela(float(I));l.size=std::max(.02,std::sqrt(q.area/M_PI));l.aim=q.wall?wallAim(q.out):P{0,-1,0};l.edge=q.wall?wallEdge:-.05;l.full=q.wall?wallFull:.8;l.reach=reachOf(q.area);out.push_back(l);}
+    void lamps(P eye,std::vector<FormLamp>& out)const override{
+        std::vector<Bulb> selected;
+        const bool local=nearby.inside(eye);
+        if(!local)bulbs(root,eye,lampFar(),selected);
+        const auto& list=local?every:selected;
+        out.reserve(out.size()+list.size());
+        for(const Bulb& q:list){
+            if((q.c-eye).size()>lampFar())continue;
+            FormLamp l;
+            const double I=2500*q.area*4;
+            l.at=q.c;l.power=hueOf(q.hue)*peri::civ::lampvalue::listCandela(float(I));
+            l.size=std::max(.02,std::sqrt(q.area/M_PI));
+            l.aim=q.wall?wallAim(q.out):P{0,-1,0};
+            l.edge=q.wall?wallEdge:-.05;l.full=q.wall?wallFull:.8;
+            l.reach=reachOf(q.area);out.push_back(l);
+        }
         if(rimBeam()){const double c=std::cos(spin),s=std::sin(spin);const P sun{rimSun.x*c-rimSun.z*s,rimSun.y,rimSun.x*s+rimSun.z*c};const auto q=fan_(sun);const double k=.9*rimPower*moonfield::soft(-.115,.047,sun.y)/peri::civ::lampvalue::gain();
             for(size_t i=0;i<q->all.size();++i){const Blade& b=q->all[i];if(!b.lit)continue;const double r=(aims[i]-b.at).size(),lean=std::abs(b.n.dot(b.to)),wide=std::sqrt(b.w*b.h*lean*4/M_PI),soft_=.5+r*.0047;FormLamp l;l.at=b.at+b.to*7;const double R=r-7;l.power=P{1.084,1.032,.978}*(k*(R*R+.01));l.size=.1;l.aim=b.to;l.edge=std::cos(std::atan((wide+soft_)/R));l.full=std::cos(std::atan(std::max(1.,wide-soft_)/R));l.reach=R*3;out.push_back(l);}}}
     static std::shared_ptr<const Form> make(unsigned seed,double){static std::mutex lock;static std::map<unsigned,std::shared_ptr<const Form>> all;const std::lock_guard<std::mutex> hold(lock);auto& q=all[seed];if(!q)q=std::make_shared<RimCity>(seed);return q;}
