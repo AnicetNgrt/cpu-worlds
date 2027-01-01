@@ -27,7 +27,46 @@ namespace nearsky { inline void condensed(I,double,F& low,F& high){low=high=F(1.
 #include "near-sky-read.hpp"
 }
 using namespace peri;
+// Two equal-area patches. The opaque columns overlap in the first patch
+// and alternate in the second. Averaging the slabs before stacking would
+// incorrectly make both patches transmit the same light.
+static bool projectedColumns(){
+    nearsky::Kind k{};
+    k.n=32;k.m=5;k.levels=3;k.most=.04f;k.step=32.f;
+    constexpr int bricks=16+4+1,perBrick=9*9*9*2;
+    std::vector<int32_t> backing(bricks+(bricks*perBrick+3)/4);
+    auto* data=reinterpret_cast<uint8_t*>(backing.data());
+    int first=0;
+    for(int l=0;l<3;l++){
+        const int length=(4>>l)*(4>>l);
+        k.bricks[l]=4*first;k.cells[l]=4*bricks+perBrick*first;
+        for(int i=0;i<length;i++){
+            backing[first+i]=i;
+            auto* p=data+k.cells[l]+i*perBrick;
+            for(int z=0;z<9;z++)for(int y=0;y<9;y++)for(int x=0;x<9;x++){
+                const bool dark=(x%2==0)^(x>=4&&z>=2&&z<4);
+                *p++=l?1:(dark?80:0);
+                *p++=17;
+            }
+        }
+        first+=length;
+    }
+    nearsky::Sky::filter(k,data);
+    const double unit=double(k.most)*k.step/(127.*127.),tau=unit*(80.+16.)*(80.+16.);
+    auto stored=[&](double transmission,int height){
+        const double d=std::sqrt(-std::log(transmission)/(unit*height));
+        return int((d>=20.?d-16.:.2*d)+.5);
+    };
+    const auto* p=data+k.cells[2];
+    const int aligned=stored((1.+std::exp(-4.*tau))*.5,4);
+    const int alternate=stored(std::exp(-2.*tau),4);
+    const int last=stored((1.+std::exp(-tau))*.5,1);
+    // The final slab has just one real voxel. The periodic border copies
+    // column zero, and the original rain byte stays intact.
+    return p[0]==aligned&&p[2]==alternate&&p[2*81]==last&&p[2*8]==p[0]&&p[1]==17;
+}
 int main(){
+    if(!projectedColumns()){std::fprintf(stderr,"Cloud slab projection changed\n");return 1;}
     if(!nearsky::there()){std::fprintf(stderr,"Set PERI_NEAR_SKY to a packed cloud atlas.\n");return 2;}
     const double time=nearsky::sky().head.time;
     const V sun=norm(V(sunDir));

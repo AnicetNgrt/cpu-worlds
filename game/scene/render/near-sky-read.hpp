@@ -29,9 +29,9 @@ struct Sky {
     alignas(64) float gain[16]={},fade[16]={},low[16]={},reach[16]={},inside[16]={},wide[16]={},step[16]={},soft[16]={},most[16]={},first[16]={};float roof=0;std::vector<uint32_t> room,veil,weather;
     alignas(64) float rank[16*256+1]={};
     alignas(64) int light[16]={};
-    // Build the projected transmission of each slab from the finest voxels. A vertical
-    // ray crosses the two voxels above one another, then the four columns contribute
-    // equal area. Quantisation is only for the reader, never input to the next level.
+    // A vertical beam traverses a fixed column of the finest voxels. Multiply
+    // within that column before averaging equal areas: averaging slabs first
+    // would let a beam change columns between them. Quantise only for reading.
     // Preserve the signed clearance in air and the original rain column.
     static void filter(const Kind& q,uint8_t* file){
         if(!q.n||q.levels<2)return;
@@ -48,20 +48,27 @@ struct Sky {
             float* row=prior.data()+(z*n+y)*n+x;
             for(int j=0;j<8;j++)row[j]=beam[std::max(0,int(v[2*j]))];
         }
+        const int plane=q.n*q.n;
         for(int l=1;l<q.levels;l++){
-            const int w=n/2,h=(m+1)/2;
-            std::vector<float> next(size_t(w)*w*h);
-            std::vector<int8_t> density(next.size());
-            const float length=unit*float(1<<l);
-            for(int z=0;z<h;z++)for(int y=0;y<w;y++){
-                const float* a=prior.data()+(z*2*n+y*2)*n;
-                const float* b=z*2+1<m?a+n*n:a;
-                for(int x=0;x<w;x++){
-                    const int u=x*2,v=u+n,i=(z*w+y)*w+x;
-                    const float t=.25f*((a[u]*b[u]+a[u+1]*b[u+1])+(a[v]*b[v]+a[v+1]*b[v+1]));
-                    next[i]=t;
+            const int w=n/2,h=(m+1)/2,side=1<<l;
+            std::vector<int8_t> density(size_t(w)*w*h);
+            for(int z=0;z<h;z++){
+                // Keep one beam per finest column, in place. The top slab can be
+                // thinner than the others and has no cloud above it.
+                float* slab=prior.data()+z*plane;
+                const float* a=prior.data()+(2*z)*plane;
+                if(z*2+1<m)for(int i=0;i<plane;i++)slab[i]=a[i]*a[i+plane];
+                else if(a!=slab)std::copy_n(a,plane,slab);
+                const float length=unit*float(std::min(side,q.m-z*side));
+                for(int y=0;y<w;y++)for(int x=0;x<w;x++){
+                    float sum=0;
+                    for(int j=0;j<side;j++){
+                        const float* row=slab+(y*side+j)*q.n+x*side;
+                        for(int i=0;i<side;i++)sum+=row[i];
+                    }
+                    const float t=std::min(1.f,sum/float(side*side));
                     const float d=std::sqrt(-std::log(std::max(t,1.e-24f))/length);
-                    density[i]=int8_t(std::min(127.f,(d>=20.f?d-16.f:.2f*d)+.5f));
+                    density[(z*w+y)*w+x]=int8_t(std::min(127.f,(d>=20.f?d-16.f:.2f*d)+.5f));
                 }
             }
             // Write the periodic halo as well. This is a private mapping sealed before publication.
@@ -74,7 +81,7 @@ struct Sky {
                     for(int x=0;x<=8;x++,v+=2)if(*v>0)*v=density[r+((i+x)&(w-1))];
                 }
             }
-            prior.swap(next);n=w;m=h;
+            n=w;m=h;
         }
     }
     explicit Sky(const char* path){
