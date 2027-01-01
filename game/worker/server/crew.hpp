@@ -17,7 +17,7 @@
 #include <vector>
 
 namespace crew {
-constexpr unsigned wide = 64, high = 16; // a tile, what one thread takes at a time
+constexpr unsigned wide = 32, high = 8; // the smallest tile, up to four side by side go to one thread
 
 // Picture needs a number. Light collects what a piece shines into the lens.
 template <class Picture, class Light> class Crew {
@@ -127,6 +127,19 @@ private:
     return best;
   }
 
+  // Share the setup of a strip while there is plenty of work. As the picture ends,
+  // leave the last strips small so more threads help with the slowest piece.
+  unsigned span(const Piece &a, unsigned k) const {
+    size_t waiting = 0;
+    for (const auto &p : line) {
+      if (p->of != at) break;
+      waiting += p->tiles() - p->next;
+      if (waiting > 5 * hands.size()) break;
+    }
+    const unsigned n = waiting > 5 * hands.size() ? 4 : waiting > 2 * hands.size() ? 2 : 1;
+    return std::min(n, a.across() - k % a.across());
+  }
+
   // turns: changes to the next picture. Always the same thread does, for each that ever did would keep a team of its own for it.
   void hand(bool turns, int64_t &since) {
     std::shared_ptr<Piece> mine;
@@ -153,7 +166,8 @@ private:
       }
       const auto next = pick(mine.get());
       const auto a = mine = *next;
-      const unsigned k = a->next++;
+      const unsigned k = a->next++, count = span(*a, k);
+      a->next += count - 1;
       if (!k) a->drawn = good, a->idle = idle, idle = 0;
       if (a->next == a->tiles()) line.erase(next);
       const bool draw = a->drawn;
@@ -163,13 +177,14 @@ private:
       const int64_t began = clock(CLOCK_THREAD_CPUTIME_ID);
       if (draw) {
         const unsigned x = a->x + k % a->across() * wide, y = a->y + k / a->across() * high;
-        work.tile(*a, x, std::min(x + wide, a->x + a->w), y, std::min(y + high, a->y + a->h));
+        work.tile(*a, x, std::min(x + count * wide, a->x + a->w), y, std::min(y + high, a->y + a->h));
       }
       l.lock();
       a->cpu += clock(CLOCK_THREAD_CPUTIME_ID) - began;
       since = 0;
       if (!--busy) wake.notify_all();
-      if (--a->left) continue;
+      a->left -= count;
+      if (a->left) continue;
       ++packing;
       l.unlock();
       work.done(*a);

@@ -32,7 +32,7 @@ using Bytes = std::vector<uint8_t>;
 using Clock = std::chrono::steady_clock;
 inline double since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 
-constexpr unsigned tile = 64 * 16; // pixels a thread of a VM takes at a time, see crew.hpp
+constexpr unsigned tile = 128 * 8; // maximum pixels a thread of a VM takes at a time, see crew.hpp
 
 struct View { // what a picture shows
   uint16_t w = 0, h = 0, quality = 0;
@@ -369,7 +369,7 @@ private:
   static bool back(VM &v, uint32_t kind, uint32_t picture, uint16_t x = 0, uint16_t y = 0) {
     for (size_t k = v.sent ? 1 : 0; k < v.line.size(); k++) {
       const Line &l = v.line[k];
-      if (l.kind == kind && l.picture == picture && l.x == x && l.y == y) return v.line.erase(v.line.begin() + long(k)), true;
+      if (l.kind == kind && l.picture == picture && (kind == pieces::look || (l.x == x && l.y == y))) return v.line.erase(v.line.begin() + long(k)), true;
     }
     return false;
   }
@@ -430,7 +430,12 @@ private:
     // When views compete for the same VMs, those spare slots belong to
     // the other views. Keep the full cost in the shared budget.
     const bool alone = players.size() == 1;
-    const double spare = alone ? .5 * std::min(p.beside, set.more) : 0;
+    // A worker normally reports the beginning of each piece. Fall back
+    // to the usual pacing while any busy worker misses several refreshes.
+    const bool waiting = alone && std::any_of(vms.begin(), vms.end(), [&](const VM *v) {
+      return !v->holds.empty() && since(v->heard) > .06 + 2 * v->way;
+    });
+    const double spare = alone ? (waiting ? .5 : 1.) * std::min(p.beside, set.more) : 0;
     const auto service = [&](size_t n) { return needs(n) - spare; };
     // Everybody's pictures together take the time of all VMs. Of a view that costs more there are a little fewer.
     const auto work = [&](size_t n) { return service(n) * double(n) / double(vms.size()); };
@@ -442,7 +447,10 @@ private:
     size_t n = free.size();
     const double one = needs(n) + step(n, &Player::whole) / 2;
     p.whole = work(n);
-    for (size_t k = n; --k;) if (needs(k) + step(k, &Player::work) / 2 <= one + set.more && step(k, &Player::work) < step(n, &Player::work)) n = k;
+    // With several views leave at most two refreshes of extra latency
+    // for the smaller groups that share the VMs.
+    const double extra = alone ? set.more : std::min(.033, set.more);
+    for (size_t k = n; --k;) if (needs(k) + step(k, &Player::work) / 2 <= one + extra && step(k, &Player::work) < step(n, &Player::work)) n = k;
     p.work = work(n);
     const double wide = std::min(60., 60 * step(n, &Player::work)); // he looks again after a second at the latest
     if (early) { // only when they have become much cheaper does it start sooner: small changes would make him fly unevenly
@@ -462,9 +470,15 @@ private:
     double busy = 0, draws = 0, fast = 0;
     for (size_t k = 0; k < n; k++) busy += free[k].first / double(n), draws += free[k].first * speed(*free[k].second), fast += speed(*free[k].second);
     // The last answers can still be in transit while the VMs have no work.
-    // Give the next orders at most half a refresh earlier for that delay.
-    const double lead = alone ? std::min({2 * set.busy * p.beside, set.more, 1. / 120}) : 0;
-    if (busy > set.busy * needs(n) + lead) return;
+    // Let idle VMs fetch the next camera while other VMs finish their
+    // last pieces. Each VM still draws only one camera at a time.
+    const double overlap = alone && !waiting ? std::min(.22, 2.2 * set.busy) : set.busy;
+    const double lead = alone ? std::min({2 * overlap * p.beside, set.more, 1. / 60}) : 0;
+    if (busy > overlap * needs(n) + lead) return;
+    // Do not queue a third camera for a large group while an earlier
+    // camera still waits on a slow reply.
+    // A very fast view can have more than two small independent groups.
+    if (alone && shots.size() >= 2 && n >= vms.size() / 4 && (waiting || p.work > .035)) return;
     p.beat = p.beat && wide > .5 * p.beat ? .7 * p.beat + .3 * wide : wide;
     // A single view can try the nearest refresh. With other views round
     // up, so one player cannot use the slack of all the others.
@@ -492,6 +506,17 @@ private:
         s.pieces.push_back({uint16_t(x), uint16_t(y), uint16_t(w), uint16_t(h), {}});
       }
     }
+    // Keep each VM close to a rectangle. Walk down one column and up
+    // the next, turning back at the edge for the next third of the picture.
+    // The order stays fixed as VMs join and leave, so costs keep their places.
+    const unsigned cols = (s.view.w + set.wide - 1) / set.wide;
+    const unsigned rows = ((s.view.h + set.high - 1) / set.high + 2) / 3;
+    const auto index = [&](const Piece &p) {
+      const unsigned x = p.x / set.wide, y = p.y / set.high, band = y / rows;
+      const unsigned col = band % 2 ? cols - 1 - x : x;
+      return (band * cols + col) * rows + (col % 2 ? rows - 1 - y % rows : y % rows);
+    };
+    std::sort(s.pieces.begin(), s.pieces.end(), [&](const Piece &a, const Piece &b) { return index(a) < index(b); });
     s.fresh = s.left = unsigned(s.pieces.size());
     if (p.cost.size() != s.pieces.size()) p.cost.assign(s.pieces.size(), .01);
     runs(s, p.cost);
@@ -561,7 +586,14 @@ private:
     const auto &cost = players.at(s.player).cost;
     // Usually this VM still has pieces of its own. Count other VMs' work
     // only when it is about to take some.
-    for (Piece &p : s.pieces) if (p.run == v.id && p.holders.empty() && !p.done) return &p;
+    // Put the costliest piece near the front of a lone player's run.
+    // Other VMs can help it while there is still work for everyone.
+    Piece *best = nullptr;
+    for (Piece &p : s.pieces) if (p.run == v.id && p.holders.empty() && !p.done) {
+      if (players.size() != 1) return &p;
+      if (!best || cost[size_t(&p - s.pieces.data())] > cost[size_t(best - s.pieces.data())]) best = &p;
+    }
+    if (best) return best;
     std::map<unsigned, double> left;
     for (size_t k = 0; k < s.pieces.size(); k++) {
       const Piece &p = s.pieces[k];
@@ -584,7 +616,10 @@ private:
   bool full(const VM &v) const {
     double cost = 0;
     for (const Hold &h : v.holds) if (h.waits) cost += h.cost;
-    return v.waiting >= set.ahead * v.cores && cost >= 1.2 * v.way * speed(v);
+    // Limit orders that another VM could otherwise take sooner. Always
+    // cover the round trip, including when a VM is far from the gateway.
+    const double ahead = players.size() == 1 ? .5 * set.ahead : set.ahead;
+    return v.waiting >= ahead * v.cores && cost >= 1.2 * v.way * speed(v);
   }
 
   bool silent(const std::vector<unsigned> &ids) const {
@@ -688,6 +723,12 @@ private:
   bool again(VM &v, bool idle, bool quiet) {
     for (Shot &s : shots) {
       if (s.fresh && !idle) return false;
+      const bool alone = players.size() == 1;
+      // Use this VM for fresh work before repeating a piece that is still
+      // on schedule. A silent VM or a lost order still has priority.
+      if (alone && !quiet && !idle && std::any_of(shots.begin(), shots.end(), [&](const Shot &later) {
+        return s.number < later.number && later.fresh && in(later, v) && !barred(later, v);
+      })) return false;
       if (barred(s, v) || !(idle ? may(s, v) && reaches(v, s) : in(s, v)) || !enters(players.at(s.player), v)) continue;
       // Keep a VM outside the group ready for a fresh picture. Only send it
       // the old camera to rescue a piece that is really late or has stalled.
@@ -704,11 +745,13 @@ private:
         const double dt = std::chrono::duration<double>(now - p.due).count();
         const bool stalled = (quiet && silent(p.holders)) || (old && dt > 0 && overdue(s, p));
         if (outside && !stalled && dt < set.more) continue;
+        if (alone && !stalled && dt < -.003) continue;
         const double left = stalled ? 1e9 : p.holders.size() > 1 ? 0 : std::abs(dt);
         if (left > theirs) theirs = left, late = &p;
       }
       // A piece just given to a VM of the same speed is left alone.
-      if (!late || theirs < (idle ? 1 : 2) * takes(v, cost[size_t(late - s.pieces.data())])) continue;
+      const double margin = alone ? 2.25 : 1;
+      if (!late || theirs < margin * (idle ? 1 : 2) * takes(v, cost[size_t(late - s.pieces.data())])) continue;
       give(v, s, *late);
       return true;
     }

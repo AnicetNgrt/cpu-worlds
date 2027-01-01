@@ -16,6 +16,8 @@ Rules:
 
 A packet to the page has a header in JSON with `config`, `light` and the camera, then the decoder description (`config` bytes, key pictures only), the lights for the glow (`light` bytes), and the NAL units with their lengths in front. `page/video.js` shows it.
 
+The page prepares the glow in parallel with decoding. A worker can take up to three requests. Each reply belongs to one packet and expires as soon as the page shows it. If the reply is late the page applies the identical filter immediately. The software edge filter can take a copy of the decoded frame directly.
+
 ## The dealer
 
 `deal.hpp` hands out the pieces, and `deal.cpp` makes a program of it for the gateway, whose other end is `server/deal.mjs`. It contains the joiner. `game/build.py deal` makes it, as `~/cpuw-build/deal`. It must lie beside the gateway's `server` folder, or `PERI_DEALER` says where. The gateway only says what each player should see now: `see`, as often as it likes.
@@ -23,7 +25,9 @@ A packet to the page has a header in JSON with `config`, `light` and the camera,
 - Drawing VMs connect to it over the private network and keep a few pieces waiting (`worker/server/pieces.hpp`), so their cores never wait for an answer. `worker/server/crew.hpp` is the crew of threads on the VM.
 - The VMs draw in groups, each one picture at a time, because every VM has to prepare for a picture and two side by side only make both late. What the page shows is as old as a picture takes and half the time to the next one. The dealer takes the group size with the most pictures a second that keeps this near (`more`) what all VMs together would reach. With `most` in `see` never more than so many VMs draw for a player.
 - The pictures of a player start on a grid of sixtieths of a second, with the camera of that moment. A single view takes the nearest refresh. When views compete the interval rounds up, so one view cannot use the time of the others. A group still busy tries again one refresh later.
-- The last tile and the return trip can delay a picture while other VMs are free. When a single view has the VMs to itself, the dealer discounts half that delay, up to half of `more`. The estimate of picture age still includes all of it. The next orders can reach a group up to half a refresh earlier than its usual `busy` threshold.
+- For a single view the dealer lets idle VMs start the next picture while others finish the previous one. It discounts the last tile and return trip delay up to `more` when deciding when to start, while the estimate of picture age still includes all of it. If a VM goes quiet with pieces pending, the lead shrinks and the dealer limits the number of pictures in flight.
+- The dealer winds through columns in three horizontal bands so each VM usually gets a compact rectangle. A worker prepares one projection for the camera. Any thread that picks up a piece from a different VM shares that projection.
+- Heavy pieces go first for a single view. A thread draws up to four adjacent 32 by 8 tiles per job and takes smaller jobs as the queue empties. This keeps more threads busy at the end of each picture.
 - With several players the groups are small and draw side by side. Everybody gets nearly the same number of pictures a second: a view that costs 16 times as much gets half as many. Who has waited longest comes first, and the VMs he waits for start nothing else.
 - When a player presses or lets go a key (`hurry`), his older pictures are given up if nobody has begun three quarters of them, and the picture with the new view starts as soon as VMs are free. That one is kept, however fast he taps.
 - What one more VM adds to the cost of a picture is learned from groups of different sizes. While all are of one size it is taken as .4 CPU-seconds.
