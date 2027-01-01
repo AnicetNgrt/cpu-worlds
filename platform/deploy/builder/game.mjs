@@ -401,7 +401,7 @@ async function start(slot, ...asked) {
   if (read(slot)) await through(slot, 'front', false).catch(() => {}); // the version before may have been tested there
   await leaves(slot, read(slot)?.banks ?? []);
   await stop(slot);
-  await Promise.all([gateway(slot, s, at), draw(slot, s, at, banks, files), files.all]);
+  await Promise.all([gateway(slot, s, at), draw(slot, s, at, banks, files, front), files.all]);
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({version: VERSION, banks}));
 }
 
@@ -409,7 +409,7 @@ async function add(slot, ...asked) {
   if (read(slot)?.version !== VERSION) throw Error(`Slot ${slot} runs ${read(slot)?.version}, not ${VERSION}`);
   await build();
   const banks = await chosen(asked);
-  await draw(slot, 100 * slot, `${THERE}/slot${slot}`, banks, copies(banks));
+  await draw(slot, 100 * slot, `${THERE}/slot${slot}`, banks, copies(banks), gate(slot));
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...read(slot), banks: [...new Set([...read(slot).banks, ...banks])]})); // the watch may have changed it meanwhile
 }
 
@@ -418,7 +418,9 @@ const linked = slot => `cd ${FULL}/slot${slot}; for f in keys aircache flux; do 
 // After quiet hours VMs read hundreds of MB from their disks, and a player waited 10 s. With these a VM keeps 1 GB free, never stops a thread to make large pages, and reads 2 MB at once.
 // 20 minutes with three players: nothing was put on the disk, and nothing was killed. They hold after a restart of the VM
 const MEMORY = `printf 'vm.min_free_kbytes=1048576\\nvm.compaction_proactiveness=0\\n' | sudo tee /etc/sysctl.d/98-cpuw.conf >/dev/null; printf 'w /sys/kernel/mm/transparent_hugepage/defrag - - - - never\\nw /sys/block/vd*/queue/read_ahead_kb - - - - 2048\\n' | sudo tee /etc/tmpfiles.d/cpuw.conf >/dev/null; sudo sysctl -q -p /etc/sysctl.d/98-cpuw.conf; sudo systemd-tmpfiles --create /etc/tmpfiles.d/cpuw.conf`;
-async function draw(slot, s, at, banks, files) {
+async function draw(slot, s, at, banks, files, destination) {
+  if (destination !== front && (!book.spare || destination !== book.spare)) throw Error('Unknown destination for workers');
+  const way = road(slot), direct = destination === front ? way.back : way.there;
   for (const other of SLOTS.filter(o => o !== slot)) { // a bank has the memory for one version
     const there = read(other);
     if (!there?.banks.some(b => banks.includes(b))) continue;
@@ -434,6 +436,9 @@ async function draw(slot, s, at, banks, files) {
     await put(a, at + '/env', settings('worker', shared.includes(a) ? {} : {PERI_PLACE_LIMIT: 24500}));
     // The live game's own services on a shared bank come first
     await on(a, `mkdir -p ${FULL}/cache/heads; ${linked(slot)}; printf '[Slice]\\nCPUWeight=10\\nIOWeight=10\\n' | sudo tee /etc/systemd/system/cpuw.slice >/dev/null`);
+    // A worker dropped during a test can still point at the spare gateway.
+    // Restore this slot's route on the assigned machine before its first connection.
+    await direct(a);
     await unit(a, `cpuw-worker${slot}`, `WorkingDirectory=${FULL}/slot${slot}\nEnvironmentFile=${FULL}/slot${slot}/env\nExecStart=${FULL}/slot${slot}/worker ${front} ${9443 + s} 16\nLimitSTACK=32M\nLimitCORE=0\nSlice=cpuw.slice\nMemoryMax=${shared.includes(a) ? 24 : 30}G\nMemorySwapMax=0`);
   };
   // Each begins as soon as it has its files and the program: six good ones once waited four minutes for the slow line of one
