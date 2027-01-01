@@ -139,7 +139,7 @@ const server=http.createServer((req,res)=>{
   }
   if(path==='/health'){
     res.setHeader('Content-Type','application/json')
-    const streams=live().map(c=>({fps:c.fps,format:c.h264&&c.codec!=='jpeg'?'video':'jpeg',ack:Math.round(c.ackDelay||0),capacity:capacity(c),inFlight:c.outstanding.length,drawing:c.works?.size??0,elastic:{active:c.drew?.size??0,ms:Math.round(c.drawMs??0)},client:c.client,player:c.socket.player,...(c.socket.robot?{robot:true}:{}),sinceShown:c.wholeAt?Math.round(now()-c.wholeAt):null,sendPeak:Math.max(...c.sendPeaks)}))
+    const streams=live().map(c=>({fps:c.fps,format:c.h264&&c.codec!=='jpeg'?'video':'jpeg',ack:Math.round(c.ackDelay||0),capacity:capacity(c),inFlight:c.outstanding.length,drawing:c.works?.size??0,elastic:{active:c.drew?.size??0,team:show.teams.limit(c),ms:Math.round(c.drawMs??0)},client:c.client,player:c.socket.player,...(c.socket.robot?{robot:true}:{}),sinceShown:c.wholeAt?Math.round(now()-c.wholeAt):null,sendPeak:Math.max(...c.sendPeaks)}))
     return res.end(JSON.stringify({version:cfg.version,landing,pictures,drawing:{...show.health(),lost:gone.count,held:held()},retirement,dayClock:daylight.state(),handoff:transfer?.info(),world:worldReport(),solvers:solverStats(),gravity:orbitStats(),ice:iceStats(),batch,pilots:pilots.size,reserved:people.reserved,streams,
       connected:[...both(nodes).values()].sort((a,b)=>a.id-b.id).map(n=>({id:n.id,cores:n.cores,syncing:!!n.syncing,solver:!!n.solving,fields:n.activeFields,path:travel(n,now())})),
       // Those that get pieces now. delayMs: how far away each is. oldest: ms since it got the piece that it has owed longest
@@ -389,6 +389,7 @@ function schedule(){
   // Carry fractional timer error into the next tick without catch-up bursts.
   lastStart=Math.max(time-1.6,lastStart+1000/cfg.fps)
   batch++
+  show.teams.update(clients,group.length,time)
   for(const c of ready){
     if(occupied(c)>=capacity(c)&&!c.turned){c.ackAt=time;c.outstanding.shift()}      // taken for lost
     if(!show.see(c,view(c,actors,step*STEP*.001),cfg,group,bodies[c.p.near])||c.landAt===undefined||!c.h264)continue

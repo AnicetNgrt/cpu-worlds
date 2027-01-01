@@ -2,6 +2,7 @@
 // newest view whenever the drawing VMs have room. The finished picture comes back coded and gets its header here.
 import {performance} from 'node:perf_hooks'
 import {Dealer} from './deal.mjs'
+import {CameraTeams} from './camera-teams.mjs'
 import {cameras,follow} from './pool.mjs'
 import {stamp} from './world-stamp.mjs'
 import {mapped} from './loadmap.mjs'
@@ -13,6 +14,7 @@ const stream=(c,k)=>4*c.stream+k
 export const pictures={begun:0,made:0,lost:0,passed:0,wide:0,stopped:0,cpu:0} // lost: begun and never whole, so never shown. stopped: see #stopped
 
 export class Pictures{
+  teams=new CameraTeams()
   // cores: of a VM by its number. send(c,header,parts): a packet for the page
   constructor(program,address,port,{cores,send}){
     this.cores=cores;this.send=send
@@ -34,8 +36,9 @@ export class Pictures{
     c.views??=new Map();c.works??=new Set()
     this.players.set(c.stream,c)
     if(c.stops?.ids.size&&this.#elsewhere(c,v)){for(const id of c.stops.ids)this.dealer.resume(id);c.stops.ids.clear()}
-    const still=!c.h264||c.codec==='jpeg',n=c.views.at=(c.views.at??0)+1,most=c.vms?.wish?.[1]??ANY
-    c.views.set(n,{v,still})
+    const cost=this.teams.view(c,elsewhere)
+    const still=!c.h264||c.codec==='jpeg',n=c.views.at=(c.views.at??0)+1,most=c.vms?.wish?.[1]??this.teams.limit(c)??ANY
+    c.views.set(n,{v,still,cost})
     this.dealer.see(stream(c,0),n,{w:v.w,h:v.h,quality:still?cfg.quality:Math.round(cfg.videoCrf*10),still,most,elsewhere},world,camera)
     if(c.turned){c.turned=false;this.dealer.hurry(stream(c,0))}
     if(!c.surround)return true
@@ -85,6 +88,7 @@ export class Pictures{
     pictures.cpu+=d.cpu/1000
     const c=this.players.get(id>>2),x=c&&!(id&3)&&c.views.get(frame)
     if(!x)return
+    this.teams.drawn(x.cost,d.cpu,now())
     x.drawn=d
     mapped(c.p.id,d.areas,id=>this.cores(id))
   }
@@ -130,6 +134,7 @@ export class Pictures{
   #lost(){
     for(const c of this.players.values()){pictures.lost+=c.works.size;c.views.clear();c.works.clear();c.stops?.ids.clear()}
     this.report={rows:[]}
+    this.teams=new CameraTeams()
   }
   health(){return {twice:this.report.twice,refused:this.report.refused,wrong:this.report.wrong,late:this.report.late,stuck:this.report.stuck,vms:this.report.rows.map(({vm,cores,pieces,cpu,oldest})=>({vm,cores,pieces,cpu:Math.round(cpu),oldest:Math.round(1000*oldest),load:this.load.get(vm)}))}}
 }
