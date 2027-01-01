@@ -300,7 +300,11 @@ struct GasPath {
         F v=lo(ny-2,floorF(y));
         auto sample=[&](int source,F d){
             if constexpr(pair)if(!any(d>0))return V(0);
-            F x=lo(nx-1,d/(d+float(step))*(nx-1)*extent);
+            // A missed surface may have an unordered direction. The
+            // packet still gathers every lane when a neighbour is lit.
+            // MAXPS chooses its second argument on unordered input, so
+            // put zero last, before forming either table address.
+            F x=hi(lo(nx-1,d/(d+float(step))*(nx-1)*extent),0.f);
             F u=lo(nx-2,floorF(x));
             F slot=u+nx*v;
             if(all(absF(slot-slot.v[0])<.5f)){
