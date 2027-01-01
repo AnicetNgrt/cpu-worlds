@@ -546,6 +546,8 @@ IN_GROUND Intersection trace(const Frame& frame,V d,F pixel,Horizon* horizon,int
                 if(all((dot(u,u)<frame.offshoreFocus2)&(x>200000.f)&(band<4096.f)))
                     water=!hydro::trunks::atlas.data||!hydro::regional::possible(frame.chart,p.dp,band);
             }
+            // No polar chart follows a camera below the sea surface.
+            if(!water)water=MarinePressure::nearSea(frame,p.dp,x,band);
             h=water?F(0.f):evaluate<false>(frame,p.dp,x,band).bed;
             previous=x;priorBed=h;
         }

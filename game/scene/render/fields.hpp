@@ -1372,6 +1372,10 @@ struct Frame {
     float offshore2=0.f;
     float offshoreFocus2=0.f;
     Vec offshoreAim{};
+    // Nearby probes retain a proof that the entire volume lies
+    // below the local sea and no mapped river crosses it.
+    struct LocalSea {float radius2=0.f,range=0.f;} localSea;
+    void certifySea();
     void offshoreFocus(const Camera& c){
         // A narrow ray can remain deep in the sea while looking
         // hundreds of kilometres away from the point under the eye.
@@ -1432,7 +1436,7 @@ struct Frame {
 #if defined(PART_FRAME)||defined(PART_LOFT)
     {
         id=rooting?0:which;
-        offshore2=0.f;offshoreFocus2=0.f;isled=false;
+        offshore2=0.f;offshoreFocus2=0.f;isled=false;localSea={};
         quadratics=false;
         const double radius=planets[id][0]*1.e6;
         double len=std::sqrt(x*x+y*y+z*z);
@@ -1903,6 +1907,7 @@ struct Frame {
             if(chart.active&&clearance*catchmentScale()<10750.f&&level+raw>7730.f)chart.prepare();
         }
         for(auto& layer:layers)layer.prepareCorners();
+        if(i==0&&clearance<5800.f)certifySea();
     }
 #else
     ;

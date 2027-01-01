@@ -70,6 +70,15 @@ struct MarinePressure {
         int j=int(std::floor(py*(1.f/hydro::width)));
         return !hydro::trunks::present({c.face,c.i+i,c.j+j});
     }
+    // Local contact on either side of the water surface. The pressure
+    // search needs only the clipped height. Resolve the entire relief,
+    // optics and chemistry again at the actual intersection.
+    static inline bool nearSea(const Frame& f,V p,F t,F band){
+        const auto& q=f.localSea;
+        return q.radius2>0.f&&
+               all((absF(t)<q.range)&(dot(p,p)<q.radius2)&(band<64.f))&&
+               (!landsheet::on()||!any(f.landSheet.at(p,band).inside>0.f));
+    }
     inline bool blue(const Frame& f,V p,F t,F band)const{
         auto square=dot(p,p);
         // Both long continental carriers keep unit height weight.
@@ -96,7 +105,53 @@ struct MarinePressure {
         if(limit2>0.f&&all((absF(t)<range)&(dot(p,p)<limit2)&(band<64.f))){
             return F(0);
         }
+        if(nearSea(f,p,t,band))return F(0);
         if(envelope>0.f&&blue(f,p,t,band))return F(0);
         return evaluate<false>(f,p,t,band).bed;
     }
 };
+
+#ifdef PART_FRAME
+inline void Frame::certifySea(){
+    if(low!=0.f||lakeStage>0.f||raw> -60.f||!chart.active||landSheet.inside!=0.)return;
+    // The local chart may fold onto an adjacent cube face. Prove
+    // every possible packet origin, including recentered and split
+    // bins. A mapped channel anywhere in the envelope cancels it.
+    auto empty=[&](double span){
+        if(MarinePressure::clear(chart,span))return true;
+        if(!chart.edge)return false;
+        const double p[3]={double(chart.base.x)+chart.rest.x,double(chart.base.y)+chart.rest.y,
+                           double(chart.base.z)+chart.rest.z};
+        double major=std::max({std::abs(p[0]),std::abs(p[1]),std::abs(p[2])});
+        if(major<5700000.||span>4096.)return false;
+        // A dominant coordinate can change by at most span in either
+        // direction. The exact projection has derivative norm at most
+        // scaleFace/(major-3*span), below two. Also enclose the origin
+        // chart's own quadratic, as in MarinePressure::clear.
+        auto radius=[&](const hydro::Chart::Axis& m){
+            return span*(std::abs(double(m.a))+std::abs(double(m.b))+
+                   span*(std::abs(double(m.c))+std::abs(double(m.d))+std::abs(double(m.e))))+8.;
+        };
+        auto bin=[](double t){return int(std::floor(t/double(hydro::width)));};
+        for(int axis=0;axis<3;++axis){
+            if(std::abs(p[axis])+2.*span+4.<major)continue;
+            int face=2*axis+(p[axis]<0.);
+            double u=hydro::project(p[(axis+1)%3],p[axis]);
+            double v=hydro::project(p[(axis+2)%3],p[axis]);
+            double r=2.*span+8.;
+            if(face==chart.face)r=std::max({r,radius(chart.ax),radius(chart.ay)});
+            for(int j=bin(v-r);j<=bin(v+r);++j)for(int i=bin(u-r);i<=bin(u+r);++i){
+                hydro::Key key{face,i,j};
+                if(hydro::trunks::present(key)&&!hydro::trunks::Receiver(key).arcs.empty())return false;
+            }
+        }
+        return true;
+    };
+    for(double r:{4096.,1536.,384.}){
+        if(!Sounding::DeepFloor::absent(*this,nullptr,r)||!empty(r))continue;
+        // Stay inside the 5,800 m regional handoff and 10 km local chart.
+        localSea={float((r-2.)*(r-2.)),5780.f/std::max(1.f,catchmentScale())};
+        return;
+    }
+}
+#endif
