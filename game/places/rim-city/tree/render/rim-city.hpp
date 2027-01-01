@@ -45,16 +45,117 @@ struct RimCity final:Form {
     struct Lace {P a,b;double r;};struct LaceSet {P lo{1e30,1e30,1e30},hi{-1e30,-1e30,-1e30};std::vector<Lace> rod;};std::vector<LaceSet> laces;Forest net;int netRoot=-1;static constexpr double solidFrom=2.5;
     // STEPS lie on boards of their own a hand deeper, in a tree of their own: where a step is less than a pixel high the eye gets the boards, and no light asks for them
     Build tread;Forest treads;int treadRoot=-1;
-    static bool boxed(P lo,P hi,P o,P d,double from,double far,double pixel){double a=from,b=far;const double c[3]={o.x,o.y,o.z},v[3]={d.x,d.y,d.z},l[3]={lo.x,lo.y,lo.z},h[3]={hi.x,hi.y,hi.z};double mid=0;for(int k=0;k<3;++k)mid+=((l[k]+h[k])/2-c[k])*v[k];const double g=2*pixel*std::max(0.,mid)+1;for(int k=0;k<3;++k){if(std::abs(v[k])<1e-12){if(c[k]<l[k]-g||c[k]>h[k]+g)return false;continue;}double x=(l[k]-g-c[k])/v[k],y=(h[k]+g-c[k])/v[k];if(x>y)std::swap(x,y);a=std::max(a,x);b=std::min(b,y);if(a>b)return false;}return true;}
+    // A shadow ray still meets solid rods in the ordinary forest. The
+    // subpixel pass asks the very same analytic segment equations in four
+    // columns, folding their coverage in the order the rods were made.
+    struct Loom {
+        using Four=double __attribute__((vector_size(32)));
+        using Tags=long long __attribute__((vector_size(32)));
+        struct Box {
+            Four lo[3],hi[3],mid[3];
+            unsigned spans(P o,P d,double from,double far,double pixel)const{
+                const double eye[3]={o.x,o.y,o.z},way[3]={d.x,d.y,d.z};
+                const Four zero{};
+                Four center=zero;
+                for(int k=0;k<3;++k)center+=(mid[k]-eye[k])*way[k];
+                const Four g=(2.*pixel)*(center>0?center:zero)+1.;
+                Four a=zero+from,b=zero+far;
+                Tags valid={-1,-1,-1,-1};
+                for(int k=0;k<3;++k){
+                    if(std::abs(way[k])<1e-12){
+                        valid&=~((eye[k]<lo[k]-g)|(eye[k]>hi[k]+g));
+                        continue;
+                    }
+                    const Four x=(lo[k]-g-eye[k])/way[k],y=(hi[k]+g-eye[k])/way[k];
+                    const Four left=x>y?y:x,right=x>y?x:y;
+                    a=left>a?left:a;b=right<b?right:b;
+                }
+                valid&=~(a>b);
+                return unsigned(_mm256_movemask_pd((__m256d)valid));
+            }
+        };
+        struct Rod {
+            Four x,y,z,u,v,w,r,ee;
+            unsigned sample(P o,P d,double dd,double from,double far,double pixel,Four& share,Four& at)const{
+                const Four gx=o.x-x,gy=o.y-y,gz=o.z-z;
+                const Four ed=(u*d.x+v*d.y)+w*d.z;
+                const Four A=ee*dd-ed*ed;
+                const Four eg=(u*gx+v*gy)+w*gz;
+                const Four gd=(gx*d.x+gy*d.y)+gz*d.z;
+                const Four zero{},one=zero+1.;
+                const auto usable=A>1e-12*ee*dd;
+                const Four t=usable?(eg*dd-ed*gd)/(usable?A:one):zero+.5;
+                const Four mid=t<0.?zero:(t>1.?one:t);
+                const Four cx=x+u*mid,cy=y+v*mid,cz=z+w*mid;
+                at=(((cx-o.x)*d.x+(cy-o.y)*d.y)+(cz-o.z)*d.z)/dd;
+                const Four p=pixel*at;
+                const Tags wanted=(at>from)&(at<far)&(2.*r<solidFrom*p);
+                if(!_mm256_movemask_pd((__m256d)wanted))return 0;
+                const Four dx=o.x+d.x*at-cx,dy=o.y+d.y*at-cy,dz=o.z+d.z*at-cz;
+                const Four off=(Four)_mm256_sqrt_pd((dx*dx+dy*dy)+dz*dz);
+                const Four top=off+p/2.,bottom=off-p/2.;
+                share=((top>r?r:top)-(bottom<-r?-r:bottom))/(wanted?p:one);
+                return unsigned(_mm256_movemask_pd((__m256d)(wanted&(share>0.))));
+            }
+        };
+        std::vector<Box> boxes;
+        std::vector<Rod> rods;
+        std::vector<size_t> first;
+        void compile(const std::vector<LaceSet>& list){
+            boxes.clear();rods.clear();first.clear();
+            boxes.resize((list.size()+3)/4);
+            for(size_t i=0;i<list.size();++i){
+                auto& s=list[i];auto& row=boxes[i/4];
+                const double lo[3]={s.lo.x,s.lo.y,s.lo.z},hi[3]={s.hi.x,s.hi.y,s.hi.z};
+                for(int j=0;j<3;j++){
+                    row.lo[j][i%4]=lo[j];row.hi[j][i%4]=hi[j];
+                    row.mid[j][i%4]=(lo[j]+hi[j])/2.;
+                }
+                first.push_back(rods.size());
+                for(size_t j=0;j<s.rod.size();j+=4){
+                    Rod q{};
+                    for(size_t k=0;k<4;k++){
+                        const auto& a=s.rod[std::min(j+k,s.rod.size()-1)];
+                        const P e=a.b-a.a;
+                        q.x[k]=a.a.x;q.y[k]=a.a.y;q.z[k]=a.a.z;
+                        q.u[k]=e.x;q.v[k]=e.y;q.w[k]=e.z;q.r[k]=a.r;q.ee[k]=e.dot(e);
+                    }
+                    rods.push_back(q);
+                }
+            }
+        }
+    } loom;
+
     bool laceHit(P o,P d,double from,double far,double pixel,civ::Found& h)const{if(netRoot<0)return false;for(int k=0;k<8;++k){civ::Found q;q.t=far;if(!net.trace(netRoot,o,d,from,q))return false;const P s=q.what->h;const double wide=2*std::min({s.x,s.y,s.z});if(wide>=solidFrom*pixel*q.t){h=q;return true;}from=q.t+wide+.01;if(from>=far)return false;}return false;}
     // the masts carry warning bands, 22 m of each: the ropeway passes between them. One rule for near rods and for those thinner than a pixel
     static P mastPaint(P e,double w){const double red=std::clamp(.5+4*std::sin(e.y*2*M_PI/44)/(1+w*.15),0.,1.),old_=std::clamp(.35+.8*n3(e.x,e.y,e.z,3.5,251)*std::clamp(1.2-w/3.,0.,1.),0.,1.);const P c=P{.60,.585,.55}*(1-red)+P{.44,.085,.045}*red;return c*(1-.35*old_)+P{.24,.215,.19}*(.35*old_);}
-    int laceVeils(P o,P d,double from,double far,double pixel,FormVeil* out,int most)const{int m=0;const double dd=d.dot(d);
-        for(const LaceSet& s:laces){if(!boxed(s.lo,s.hi,o,d,from,far,pixel))continue;double open=1,near=1e30,best=0,thick=0;P flat{0,1,0};
-            for(const Lace& q:s.rod){const P e=q.b-q.a,g=o-q.a;const double ee=e.dot(e),ed=e.dot(d),A=ee*dd-ed*ed,y=std::clamp(A>1e-12*ee*dd?(e.dot(g)*dd-ed*g.dot(d))/A:.5,0.,1.);const P c=q.a+e*y;const double at=(c-o).dot(d)/dd;if(!(at>from&&at<far))continue;const double p=pixel*at;if(2*q.r>=solidFrom*p)continue;
-                const double off=(o+d*at-c).size(),share=(std::min(off+p/2,q.r)-std::max(off-p/2,-q.r))/p;if(share<=0)continue;open*=1-std::min(1.,share);near=std::min(near,at);if(share>best){best=share;thick=q.r;const P n=d*-1.+e*(ed/ee);if(n.size()>1e-6)flat=n.unit();}}
+    int laceVeils(P o,P d,double from,double far,double pixel,FormVeil* out,int most)const{
+        int m=0;const double dd=d.dot(d);
+        for(size_t first=0;first<laces.size();first+=4){
+            unsigned bits=loom.boxes[first/4].spans(o,d,from,far,pixel);
+            for(;bits;bits&=bits-1){
+                const size_t i=first+__builtin_ctz(bits);
+                if(i>=laces.size())break;
+                const auto& s=laces[i];
+                double open=1,near=1e30,best=0,thick=0;P flat{0,1,0};
+                for(size_t j=0;j<s.rod.size();j+=4){
+                    const auto& row=loom.rods[loom.first[i]+j/4];Loom::Four share,at;
+                    unsigned mask=row.sample(o,d,dd,from,far,pixel,share,at);
+                    for(;mask;mask&=mask-1){
+                        const unsigned k=__builtin_ctz(mask);
+                        if(j+k>=s.rod.size())break;
+                        const double fraction=share[k];
+                        open*=1.-std::min(1.,fraction);near=std::min(near,double(at[k]));
+                        if(fraction>best){
+                            const auto& q=s.rod[j+k];best=fraction;thick=q.r;
+                            const P e=q.b-q.a,n=d*-1.+e*(e.dot(d)/e.dot(e));
+                            if(n.size()>1e-6)flat=n.unit();
+                        }
+                    }
+                }
             if(1-open<.004)continue;FormVeil v{};v.t=near;v.share=1-open;v.flat=flat;if(thick>.2){v.colour=mastPaint(o+d*near,pixel*near);v.rough=.86;v.metal=0;}else{v.colour={.29,.285,.275};v.rough=.42;v.metal=.65;}
             if(m==most){if(v.t>=out[m-1].t)continue;--m;}int j=m++;for(;j>0&&out[j-1].t>v.t;--j)out[j]=out[j-1];out[j]=v;}
+        }
         return m;}
     struct Yard {static constexpr int N=37,M=29;static constexpr double Cell=5;double x0,z0,lo_=1e9,hi_=-1e9;std::vector<float> h;
         double at(double x,double z)const{const double u=std::clamp((x-x0)/Cell,0.,N-1.001),v=std::clamp((z-z0)/Cell,0.,M-1.001);const int i=int(u),k=int(v);const double a=u-i,b=v-k;const auto q=[&](int e,int f){return double(h[size_t(k+f)*N+size_t(i+e)]);};return (q(0,0)*(1-a)+q(1,0)*a)*(1-b)+(q(0,1)*(1-a)+q(1,1)*a)*b;}
@@ -493,7 +594,7 @@ int pick(Dice& d,bool ground,bool work){const double q=d.of(0,1);if(ground)retur
         // the floor: pads for ships and the road to the pits
         for(int i=0;i<5;++i){const double x=-900+430.*i+d.of(-90,90);double z=cz;while(z<4200&&land(x,z)>floorY+60)z+=20;z+=d.of(120,420);const double y=land(x,z);b.drum(x,z,y-8,y+1.6,46,46,Cast);b.drum(x,z,y+1.6,y+1.75,44,44,Deck);b.ring(x,z,y+1.75,y+1.8,31,31,1.4,Paint);for(int k=0;k<9;++k)light(b,{x+43*std::cos(k*.698),y+1.7,z+43*std::sin(k*.698)});if(i%2==0){set(b,hall[size_t(i)],{x+90,y+.5,z-30},.4*i);b.box(x+55,x+125,y-8,y+.5,z-60,z-20,Cast);}}
         const auto lamps_=[&]{lampIn.clear();for(const auto& q:f.part){bool l=false;for(const Solid& s:q.solid)l|=lamp(s.mat);for(const Copy& c:q.copy)l|=lampIn[size_t(c.part)]!=0;lampIn.push_back(l);}};
-        root=f.add(b.take());panes=g.add(glass.take());netRoot=net.add(knit.take());treadRoot=treads.add(tread.take());Forest::bare=was;lamps_();spread();{Build n;for(size_t i=0;i<gang.size();++i)person(n,gang[i][4]==4?"suitclimb":gang[i][4]==5?"suitpush":gang[i][4]==6?"suitsit":gang[i][4]==1?"suitrail":gang[i][4]==2||(gang[i][4]==0&&i%4==1)?"suitcarry":"suit",gang[i][0],gang[i][1],gang[i][2],gang[i][3]);}
+        loom.compile(laces);root=f.add(b.take());panes=g.add(glass.take());netRoot=net.add(knit.take());treadRoot=treads.add(tread.take());Forest::bare=was;lamps_();spread();{Build n;for(size_t i=0;i<gang.size();++i)person(n,gang[i][4]==4?"suitclimb":gang[i][4]==5?"suitpush":gang[i][4]==6?"suitsit":gang[i][4]==1?"suitrail":gang[i][4]==2||(gang[i][4]==0&&i%4==1)?"suitcarry":"suit",gang[i][0],gang[i][1],gang[i][2],gang[i][3]);}
         // each mirror serves one place on an open street edge to which its beam finds a free way through the finished city and over the ground; none is served twice while others are left
         given.assign(masts.size(),0);slide.assign(masts.size(),P{0,0,0});for(size_t k=0;k<spots.size();++k){std::vector<std::pair<double,size_t>> near;for(size_t i=0;i<masts.size();++i)if(!given[i])near.push_back({(masts[i].at-spots[k]).size(),i});std::sort(near.begin(),near.end());int n=0;for(const auto& q:near){if(n==3)break;const size_t i=q.second;const P m=spots[k]+P{0,3,0},w=masts[i].at-m;const double r=w.size();bool clear=true;for(double u=.03;u<.98&&clear;u+=.01){const P p=m+w*u;clear=land(p.x,p.z)<p.y-1;}if(!clear)continue;aims[i]=m;given[i]=1;++n;}std::fprintf(stderr,"rim-city PATCH %zu at %.0f %.0f %.0f: %d mirrors\n",k,spots[k].x,spots[k].y,spots[k].z,n);}
         {std::vector<int> served(pieces.size()*3,0);int free=0,ground=0;for(size_t i=0;i<masts.size();++i){if(given[i])continue;const P a=masts[i].at;std::vector<std::pair<double,int>> order;for(int j=0;j<int(pieces.size())*3;++j){const Piece& q=pieces[size_t(j/3)];const P m=q.A+P{q.L*(.2+.3*(j%3))*std::cos(q.yaw),0,-q.L*(.2+.3*(j%3))*std::sin(q.yaw)};order.push_back({std::abs(m.x-a.x)+(m-a).size()*.3+served[size_t(j)]*5000+rnd(j,int(i),91)*900,j});}std::sort(order.begin(),order.end());
@@ -514,10 +615,29 @@ int pick(Dice& d,bool ground,bool work){const double q=d.of(0,1);if(ground)retur
         size_t s=0,c=0;for(const auto& q:f.part)s+=q.solid.size(),c+=q.copy.size();std::fprintf(stderr,"rim-city %u: crest %.1f at z %.0f, floor %.1f (wall of %.0f m), %d pieces of street, %d houses, %zu masts, %zu bodies and %zu copies stored, shown %.0f, %.2f s\n",seed,crestY,cz,floorY,drop,decks,built,masts.size(),s,c,double(f.shown(root)),std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count());
     }
     // ---- mirrors: each stands half-way between the sun and its street
-    struct Blade {P at,n,u,v,to;double w,h;bool lit;};struct Eight {lampray::V8 x{},y{},z{},tx{},ty{},tz{},a{},b{};};struct Fan {P sun;std::vector<Blade> all;std::vector<Eight> pack;};
+    struct Blade {
+        P at,n,u,v,to;double w,h;bool lit;
+        lampray::Rays8 center{},edge[3]{};
+        // Built once with this thread's Sun and mirror orientations.
+        void aim(){
+            const auto way=[&](double x,double y){return (to*-1+u*(x*.0110)+v*(y*.0110)).unit();};
+            const P w[5]={way(0,0),way(.9,0),way(-.9,0),way(0,.9),way(0,-.9)};
+            for(int j=0;j<8;++j){
+                const auto& q=w[j<5?j:0];
+                center.x[j]=q.x;center.y[j]=q.y;center.z[j]=q.z;
+            }
+            for(int k=0;k<24;++k){
+                const double r=std::sqrt((k+.5)/24),theta=2.399963*k;
+                const auto d=way(r*std::cos(theta),r*std::sin(theta));
+                auto& row=edge[k/8];
+                row.x[k%8]=d.x;row.y[k%8]=d.y;row.z[k%8]=d.z;
+            }
+        }
+    };struct Eight {lampray::V8 x{},y{},z{},tx{},ty{},tz{},a{},b{};};struct Fan {P sun;std::vector<Blade> all;std::vector<Eight> pack;};
     const unsigned long long serial=[]{static std::atomic<unsigned long long> n{0};return ++n;}();      // what a thread remembers belongs to this city, not to its address: a later city may stand where a freed one stood
     std::shared_ptr<const Fan> fan_(P sun)const{static thread_local std::shared_ptr<const Fan> mine;static thread_local unsigned long long whose=0;if(mine&&whose==serial&&(mine->sun-sun).size()==0)return mine;auto q=std::make_shared<Fan>();q->sun=sun;
-        for(size_t i=0;i<masts.size();++i){Blade b;b.at=masts[i].at;b.w=masts[i].w;b.h=masts[i].h;P aim=aims[i];if(i<slide.size())aim=aim+slide[i]*sun.x;if(i<given.size()&&given[i]){aim.x+=42*sun.x;aim.z+=18*sun.z;aim.y+=land(aim.x,aim.z)-land(aims[i].x,aims[i].z);}b.to=(aim-b.at).unit();b.lit=sun.y>.01;for(double q=40;b.lit&&q<2400;q+=40){const P m=b.at+sun*q;if(std::abs(m.x)<2380&&m.z>-980&&land(m.x,m.z)>m.y)b.lit=false;}b.n=b.lit?(b.to+sun).unit():P{0,1,0};const P up=std::abs(b.n.y)>.98?P{0,0,1}:P{0,1,0};b.u=up.cross(b.n).unit();b.v=b.n.cross(b.u);q->all.push_back(b);}
+        q->all.reserve(masts.size());
+        for(size_t i=0;i<masts.size();++i){Blade b;b.at=masts[i].at;b.w=masts[i].w;b.h=masts[i].h;P aim=aims[i];if(i<slide.size())aim=aim+slide[i]*sun.x;if(i<given.size()&&given[i]){aim.x+=42*sun.x;aim.z+=18*sun.z;aim.y+=land(aim.x,aim.z)-land(aims[i].x,aims[i].z);}b.to=(aim-b.at).unit();b.lit=sun.y>.01;for(double q=40;b.lit&&q<2400;q+=40){const P m=b.at+sun*q;if(std::abs(m.x)<2380&&m.z>-980&&land(m.x,m.z)>m.y)b.lit=false;}b.n=b.lit?(b.to+sun).unit():P{0,1,0};const P up=std::abs(b.n.y)>.98?P{0,0,1}:P{0,1,0};b.u=up.cross(b.n).unit();b.v=b.n.cross(b.u);if(b.lit)b.aim();q->all.push_back(b);}
         // for mirrored(): a beam is never wider than the blade's half width and height and its soft edge; a blade in shade gets a width below nothing
         q->pack.resize((q->all.size()+7)/8);for(auto& e:q->pack)e.a=e.a-1e9;for(size_t i=0;i<q->all.size();++i){const Blade& b=q->all[i];Eight& e=q->pack[i/8];const int j=int(i%8);const double cn=std::max(1e-6,std::abs(b.n.dot(b.to)));e.x[j]=b.at.x;e.y[j]=b.at.y;e.z[j]=b.at.z;e.tx[j]=b.to.x;e.ty[j]=b.to.y;e.tz[j]=b.to.z;e.a[j]=b.lit?b.w+b.h+1.01/cn+.1:-1e9;e.b[j]=b.lit?.0168/cn:0;}
         whose=serial;return mine=q;}
@@ -526,12 +646,36 @@ int pick(Dice& d,bool ground,bool work){const double q=d.of(0,1);if(ground)retur
     using Shade=lampray::Body;struct Shades {unsigned long long whose=0;std::vector<Shade> all;Shade& of(unsigned long long city,size_t mirror,size_t many){if(whose!=city||all.size()!=many){whose=city;all.assign(many,Shade{});}return all[mirror];}};static Shades& shades(){static thread_local Shades q;return q;}
     P mirrored(P e,P n,P flat,P sun,double t,bool eye)const{P sum{0,0,0};if(sun.y<=.01)return sum;const auto q=fan_(sun);for(size_t g=0;g<q->pack.size();++g){const Eight& w8=q->pack[g];const lampray::V8 lx=e.x-w8.x,ly=e.y-w8.y,lz=e.z-w8.z,r8=lx*w8.tx+ly*w8.ty+lz*w8.tz,wide=w8.a+w8.b*r8;const lampray::M8 may=(r8>=4.99)&(wide>0.)&(lx*lx+ly*ly+lz*lz-r8*r8<=wide*wide*1.0001+.01);long long any[8];std::memcpy(any,&may,64);if(!(any[0]|any[1]|any[2]|any[3]|any[4]|any[5]|any[6]|any[7]))continue;for(int j8=0;j8<8;++j8){if(!any[j8])continue;const Blade& b=q->all[g*8+size_t(j8)];if(!b.lit)continue;const P l=e-b.at;const double r=l.dot(b.to);if(r<5)continue;const double a=-n.dot(b.to);if(a<=0||flat.dot(b.to)>=0)continue;const double blur=.5+r*.0110;      // the beam: the blade seen along it, its edge as soft as the sun is wide
             const P x=l-b.to*r;const double cu=b.u.dot(b.to),cv=b.v.dot(b.to),cn=std::abs(b.n.dot(b.to));(void)cu;(void)cv;const double k=-x.dot(b.n)/(b.to.dot(b.n)),pu=std::abs((x+b.to*k).dot(b.u)),pv=std::abs((x+b.to*k).dot(b.v));const double in=moonfield::soft(blur,-blur,(pu-b.w)*cn)*moonfield::soft(blur,-blur,(pv-b.h)*cn);if(in<=.002)continue;
-            const P o=e+flat*(.01+1e-6*t);const double far=r*.993-b.w-b.h-4;const auto way=[&](double x_,double y_){return (b.to*-1+b.u*(x_*.0110)+b.v*(y_*.0110)).unit();};const auto open_=[&](P w){civ::Found h;h.t=far;return !f.trace(root,o,w,lampray::FROM,h,true);};
+            const P o=e+flat*(.01+1e-6*t);const double far=r*.993-b.w-b.h-4;const auto open_=[&](P w){civ::Found h;h.t=far;return !f.trace(root,o,w,lampray::FROM,h,true);};
             // thin sheet mirrors are never quite flat, so the sun in them is a disc twice as wide: where its rim is not all free or all hidden, 24 fixed rays over the disc give the soft edge, the same for every player and in motion
-            // One walk through the city for the whole disc, and what hid this mirror last from here is asked before it: the answers of single rays, only sooner.
-            static thread_local lampray::Body found[256];const auto& W=lampray::Wide::get();const bool soft=eye||softAll();const int rays=soft?5:1;const P w[5]={way(0,0),way(.9,0),way(-.9,0),way(0,.9),way(0,-.9)};lampray::Rays8 d5;for(int k=0;k<8;++k){const P& a=w[k<rays?k:0];d5.x[k]=a.x;d5.y[k]=a.y;d5.z[k]=a.z;}
-            int count=0;bool over=false,deeper=false;const unsigned shut=W.beam(f,root,o,d5,far,.0112,(1u<<rays)-1,shades().of(serial,g*8+size_t(j8),q->all.size()),found,256,count,over,deeper);
-            int seen=0;for(int k=0;k<rays;++k)seen+=deeper?open_(w[k]):!(shut>>k&1);if(!soft)seen*=5;if(!seen){static const bool who=getenv("RIM_GLINTWHO")!=nullptr;if(who){static std::atomic<unsigned> no{0};if(no++%2000==0){civ::Found w0;w0.t=r*.993-b.w-b.h-4;if(f.trace(root,o,b.to*-1,1e-3,w0,false))std::fprintf(stderr,"GLINTWHO at %.1f %.1f %.1f cut after %.1f m of %.0f by mat %d kind %d half %.2f %.2f %.2f owner %u name %u\n",e.x,e.y,e.z,w0.t,r,w0.mat,w0.what?int(w0.what->kind):-1,w0.what?w0.what->h.x:0.,w0.what?w0.what->h.y:0.,w0.what?w0.what->h.z:0.,unsigned(w0.owner),w0.what?unsigned(w0.what->name):0u);}}continue;}double free_=1;if(seen<5){int m=0;for(int k=0;k<24;k+=8){P v[8];for(int i=0;i<8;++i){const double q=std::sqrt((k+i+.5)/24),g=2.399963*(k+i);v[i]=way(q*std::cos(g),q*std::sin(g));}if(over||deeper)for(const P& a:v)m+=open_(a);else{lampray::Rays8 d;for(int i=0;i<8;++i)d.x[i]=v[i].x,d.y[i]=v[i].y,d.z[i]=v[i].z;m+=8-__builtin_popcount(W.edge(found,count,o,d,lampray::V8{}+far)&255);}}free_=m/24.;}sum=sum+P{.90,.91,.92}*(in*a*free_);}}
+            // A blade and Sun determine all 29 directions. The receiver only
+            // moves their origin and endpoint. Intersect the actual rays in
+            // packets, including each rim packet on partially lit surfaces.
+            const auto& W=lampray::Wide::get();
+            auto& note=shades().of(serial,g*8+size_t(j8),q->all.size());
+            const lampray::Rays8 start{lampray::V8{}+o.x,lampray::V8{}+o.y,lampray::V8{}+o.z};
+            const lampray::V8 reach=lampray::V8{}+far;
+            auto visible=[&](const lampray::Rays8& line,unsigned want){
+                bool deeper=false;
+                const unsigned blocked=W.many(f,root,start,line,reach,want,note,deeper);
+                if(!deeper)return __builtin_popcount(want&~blocked);
+                int open=0;
+                for(unsigned bits=want;bits;bits&=bits-1){
+                    int j=__builtin_ctz(bits);
+                    open+=open_({line.x[j],line.y[j],line.z[j]});
+                }
+                return open;
+            };
+            const bool soft=eye||softAll();
+            int seen=soft?visible(b.center,31):5*visible(b.center,1);
+            if(!seen){static const bool who=getenv("RIM_GLINTWHO")!=nullptr;if(who){static std::atomic<unsigned> no{0};if(no++%2000==0){civ::Found w0;w0.t=r*.993-b.w-b.h-4;if(f.trace(root,o,b.to*-1,1e-3,w0,false))std::fprintf(stderr,"GLINTWHO at %.1f %.1f %.1f cut after %.1f m of %.0f by mat %d kind %d half %.2f %.2f %.2f owner %u name %u\n",e.x,e.y,e.z,w0.t,r,w0.mat,w0.what?int(w0.what->kind):-1,w0.what?w0.what->h.x:0.,w0.what?w0.what->h.y:0.,w0.what?w0.what->h.z:0.,unsigned(w0.owner),w0.what?unsigned(w0.what->name):0u);}}continue;}
+            double free_=1;
+            if(seen<5){
+                int m=0;
+                for(const auto& edge:b.edge)m+=visible(edge,255u);
+                free_=m/24.;
+            }
+            sum=sum+P{.90,.91,.92}*(in*a*free_);}}
         return sum;}
     // ---- surfaces
     template<class F> static double lazy(double k,F f){return k>0?k*f():0;}      // grain finer than the ray is wide is not computed
