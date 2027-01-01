@@ -116,12 +116,34 @@ const std::vector<World>& worlds(){return fleet().world;}
 std::vector<Clearing> clearings(int body){std::vector<Clearing> out;if(!on())return out;for(const Pad& q:planned().pad)if(q.body==body){const V3 at=q.at-worlds()[size_t(body)].at;out.push_back({{at.x,at.y,at.z},{q.up.x,q.up.y,q.up.z},{q.ahead.x,q.ahead.y,q.ahead.z},.99*(q.r<16?20.:q.r<36?42.:74.),(q.r<16?20.:q.r<36?42.:74.)+15,padOf(fleet(),q)&&padOf(fleet(),q)->id%10>3});}return out;}
 struct Picture {
     std::array<double,22> key;Camera cam;V3 f,r,u,eye;double pixel;std::vector<Seen> ship;
-    struct Spark {double x,y,away;P energy;V3 direction;bool hidden=false;};
+    // A planetary limb can carry tens of thousands of unresolved lights
+    // behind it. Project the possible support immediately. Only a detector
+    // whose real foreground lies beyond the ray origin can see its source.
+    // Publish the exact ray result once for all such detectors of this frame.
+    struct Spark {
+        double x,y;
+        mutable double away;
+        mutable P energy;
+        mutable V3 direction;
+        double front=0;
+        int actor=-1,piece=-1;
+        mutable bool hidden=false;
+    };
     std::vector<Spark> spark;
-    struct Bin {std::vector<unsigned> hulls,lamps;};
+    std::unique_ptr<std::once_flag[]> resolved;
+    static constexpr int side=32;
+    struct Group {
+        static constexpr int span=4,across=side/span;
+        unsigned stop[across*across+1]{};
+        std::vector<unsigned> ids;
+        static int address(int x,int y){return (y%side/span)*across+x%side/span;}
+    };
+    struct Bin {
+        std::vector<unsigned> hulls,lamps;
+        std::unique_ptr<Group> bright;
+    };
     std::vector<Bin> bins;
     DetectorCover visible;
-    static constexpr int side=32;
     int across=0;
     const Bin& bin(int x,int y)const{return bins[size_t(y/side)*across+x/side];}
     template<class Add> void cover(Box b,const Add& add){
@@ -142,7 +164,7 @@ struct Picture {
         const int x=std::clamp(int(q.x+.5),0,cam.w-1),y=std::clamp(int(q.y+.5),0,cam.h-1);
         for(unsigned j:bin(x,y).hulls){
             const auto& s=ship[j];
-            if(q.away<=s.away-s.body->reach)continue;
+            if(q.away<=s.away-s.body->reach)break;
             const double along=s.mid.dot(q.direction);
             if(along<-s.body->reach||(s.mid-q.direction*along).size()>s.body->reach)continue;
             const auto local=[&](V3 p){return P{p.dot(s.pose.right),p.dot(s.pose.up),p.dot(s.pose.ahead)};};
@@ -189,46 +211,84 @@ struct Picture {
         if(visible>=1.5)return 0.;
         return 1.-craft::step(.25,1.5,visible);
     }
-    void lightsOf(const Seen& s){
+    void lightsOf(unsigned actor){
+        const auto& s=ship[actor];
         const auto& craft_=s.body->c;
-        const auto local=[&](V3 v){return P{v.dot(s.pose.right),v.dot(s.pose.up),v.dot(s.pose.ahead)};};
-        const P eye=s.body->mid-local(s.mid);
         const double skip=std::max(0.,s.away-1.05*s.body->reach);
         for(int i:craft_.glowing){
             const auto& part=craft_.piece[i];
             const V3 at=centre(s,part);
-            const double fraction=resolvedElsewhere(s,part,at);
-            if(!(fraction>0.))continue;
+            if(!(resolvedElsewhere(s,part,at)>0.))continue;
             const double focal=.5/(pixel*at.dot(f));
             const double x=.5*(cam.w-1)+focal*at.dot(r),y=.5*(cam.h-1)-focal*at.dot(u);
             constexpr double edge=coverage::radius;
             if(x< -edge||y< -edge||x>cam.w-1+edge||y>cam.h-1+edge)continue;
+            spark.push_back({x,y,skip,{},{},skip,int(actor),i});
+        }
+    }
+    void resolve(const Spark& q)const{
+        if(q.actor>=0){
+            q.hidden=true;
+            const auto& s=ship[unsigned(q.actor)];
+            const auto& craft_=s.body->c;
+            const auto& part=craft_.piece[unsigned(q.piece)];
+            const auto local=[&](V3 v){return P{v.dot(s.pose.right),v.dot(s.pose.up),v.dot(s.pose.ahead)};};
+            const P origin=s.body->mid-local(s.mid);
+            const V3 at=centre(s,part);
+            const double fraction=resolvedElsewhere(s,part,at);
             const double d=at.size();const V3 direction=at*(1./d);
             const P way=local(direction);
             const double area=luminousArea(part,way);
-            if(!(area>0.))continue;
-            const P begin=eye+way*skip;
+            if(!(area>0.))return;
+            const P begin=origin+way*q.front;
             craft::Seen hit;
-            hit.t=d-skip+part.reach.size();
-            if(!craft_.trace(begin,way,0.,hit)||hit.piece!=i)continue;
+            hit.t=d-q.front+part.reach.size();
+            if(!craft_.trace(begin,way,0.,hit)||hit.piece!=q.piece)return;
             const auto k=craft_.look(hit,begin+way*hit.t,std::sqrt(area));
-            const P power=craft::mul(k.tint,k.colour)*(4.*k.glow*hit.through*fraction*area/(d*d));
-            spark.push_back({x,y,skip+hit.t,power,direction});
+            q.energy=craft::mul(k.tint,k.colour)*(4.*k.glow*hit.through*fraction*area/(d*d));
+            q.away=q.front+hit.t;
+            q.direction=direction;
         }
+        q.hidden=shadowed(q);
     }
 
-
+    // Split only crowded bins. Appending in source order keeps even the
+    // rounding of the light sum independent of this acceleration.
+    void partition(unsigned id){
+        auto& b=bins[id];
+        if(b.lamps.size()<32)return;
+        auto& g=*(b.bright=std::make_unique<Group>());
+        const int ox=int(id%unsigned(across))*side,oy=int(id/unsigned(across))*side;
+        const auto visit=[&](const auto& put){
+            for(unsigned i:b.lamps){
+                const auto box=lampBox(spark[i]);
+                const int left=std::max(0,box.x0-ox),right=std::min(side,box.x1-ox);
+                const int top=std::max(0,box.y0-oy),bottom=std::min(side,box.y1-oy);
+                for(int y=top/Group::span;y*Group::span<bottom;++y)
+                    for(int x=left/Group::span;x*Group::span<right;++x)put(y*Group::across+x,i);
+            }
+        };
+        visit([&](int at,unsigned){++g.stop[at+1];});
+        unsigned next[Group::across*Group::across];
+        for(int j=0;j<Group::across*Group::across;++j){
+            next[j]=g.stop[j];g.stop[j+1]+=g.stop[j];
+        }
+        g.ids.resize(g.stop[Group::across*Group::across]);
+        visit([&](int at,unsigned i){g.ids[next[at]++]=i;});
+        std::vector<unsigned>().swap(b.lamps);
+    }
     void index(){
         visible.reset(cam.w,cam.h);
         across=(cam.w+side-1)/side;
         bins.resize(size_t(across)*((cam.h+side-1)/side));
         for(unsigned i=0;i<ship.size();++i)
             cover(ship[i].box,[&](Bin& q){q.hulls.push_back(i);});
-        for(const auto& actor:ship)lightsOf(actor);
-        for(unsigned i=0;i<spark.size();++i){
-            auto& light=spark[i];light.hidden=shadowed(light);
-            if(!light.hidden)cover(lampBox(light),[&](Bin& q){q.lamps.push_back(i);});
-        }
+        for(auto& q:spark)q.front=q.away;
+        for(unsigned i=0;i<ship.size();++i)lightsOf(i);
+        resolved=std::make_unique<std::once_flag[]>(spark.size());
+        for(unsigned i=0;i<spark.size();++i)
+            cover(lampBox(spark[i]),[&](Bin& q){q.lamps.push_back(i);});
+        for(unsigned i=0;i<bins.size();++i)partition(i);
     }
 
     V3 ray(double x,double y)const{return f+r*((2*x+1-cam.w)*pixel)+u*((cam.h-1-2*y)*pixel);}
@@ -316,29 +376,48 @@ struct Picture {
     };
     bool receiver(int x,int y,float& red,float& green,float& blue,float& depth)const{
         const auto& candidates=bin(x,y);
-        if(candidates.hulls.empty()&&candidates.lamps.empty())return false;
+        const Group* g=candidates.bright.get();
+        const int group=Group::address(x,y);
+        const auto& ids=g?g->ids:candidates.lamps;
+        const unsigned begin=g?g->stop[group]:0,end=g?g->stop[group+1]:unsigned(ids.size());
+        if(candidates.hulls.empty()&&begin==end)return false;
         const double world=depth*1.e6;
         P power{red,green,blue};
         bool changed=false;
-        const auto needs=[&](coverage::Cell q){
-            double density=0;
-            for(unsigned j:candidates.hulls){
-                const auto& s=ship[j];
-                if(s.away-s.body->reach<world&&s.support.touches(q))
-                    density=std::max(density,s.frequency);
+        // Keep indices, never pointers, as the depth-first walk appends.
+        // Child storage is recycled only after that child's integral.
+        struct Slice {std::size_t first,last;double rate;};
+        std::vector<unsigned> selected;
+        const coverage::Cell whole{double(x),double(y),1.};
+        double density=0.;
+        for(unsigned j:candidates.hulls){
+            const auto& s=ship[j];
+            if(s.away-s.body->reach>=world)break;
+            if(!s.support.touches(whole))continue;
+            selected.push_back(j);density=std::max(density,s.frequency);
+        }
+        const Slice root{0,selected.size(),density};
+        const auto refine=[&](coverage::Cell q,Slice parent){
+            double rate=0.;
+            selected.resize(parent.last);
+            for(auto i=parent.first;i<parent.last;++i){
+                const unsigned j=selected[i];const auto& s=ship[j];
+                if(!s.support.touches(q))continue;
+                selected.push_back(j);rate=std::max(rate,s.frequency);
             }
-            return density*q.side;
+            return Slice{parent.last,selected.size(),rate*q.side};
         };
-        const auto sample=[&](coverage::Cell q,bool occupied){
+        Fragments film;
+        const auto sample=[&](coverage::Cell q,Slice active,double){
             const auto aim=ray(q.x,q.y);
             const double k=1./aim.size();
             const auto d=aim*k;
             double far=world;
             P found{0,0,0};
-            Fragments film;
-            if(occupied)for(unsigned j:candidates.hulls){
-                const auto& s=ship[j];
-                if(s.away-s.body->reach>=far||!s.support.touches(q))continue;
+            film.clear();
+            for(auto i=active.first;i<active.last;++i){
+                const auto& s=ship[selected[i]];
+                if(s.away-s.body->reach>=far)break;
                 const double along=s.mid.dot(d);
                 const double beam=std::sqrt(.5)*(2.*pixel*q.side*k)*(s.away+s.body->reach);
                 if(along<-s.body->reach||(s.mid-d*along).size()>s.body->reach+beam)continue;
@@ -359,9 +438,8 @@ struct Picture {
             }
             return footprint::integrate(value,q.side*q.side*k*k*k);
         };
-        const coverage::Cell whole{double(x),double(y),1.};
-        if(needs(whole)>0){
-            const auto hull=coverage::integrate(whole,needs,sample).value();
+        if(root.rate>0.){
+            const auto hull=coverage::integrateSet(whole,root,refine,sample).value();
             if(hull.inverse>0){
                 power=hull.light.apply(power);
                 depth=float(1.e-6/(hull.inverse+hull.light.clear/world));
@@ -370,11 +448,14 @@ struct Picture {
         }
         // The beam energy is spread by the sensor and converted into
         // radiance using the solid angle of each receiving detector.
-        for(unsigned j:candidates.lamps){
+        for(unsigned i=begin;i<end;++i){
+            const unsigned j=ids[i];
             const auto& q=spark[j];
-            if(!(q.away<world))continue;
+            if(!(q.front<world))continue;
             const double weight=coverage::response(q.x-x)*coverage::response(q.y-y);
             if(weight<=0)continue;
+            std::call_once(resolved[j],[&]{resolve(q);});
+            if(q.hidden||!(q.away<world))continue;
             const auto aim=ray(x,y);const double square=aim.dot(aim);
             power=power+q.energy*(weight*square*std::sqrt(square)/(4.*pixel*pixel));
             changed=true;

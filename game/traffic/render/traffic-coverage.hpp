@@ -41,15 +41,24 @@ struct Support {
 
 // Evaluate a perspective cell and a smooth blend to its four children.
 // All branches, including empty sky, carry their own solid angle.
-template<class Query,class Sample> inline auto integrate(Cell q,const Query& query,const Sample& read)
-    ->decltype(read(q,false)){
-    const double n=query(q);
-    if(!(n>1.)||q.side<1.e-9)return read(q,n>0.);
-    const auto fine=q.sumOf([&](Cell sub){return integrate(sub,query,read);});
+// Pass a conservative set of physical candidates down the footprint.
+// Each child is a subset of its parent. A missed parent support cannot
+// contribute to a child, even if a different object forces refinement.
+template<class Set,class Refine,class Read> inline auto integrateSet(
+    Cell q,Set set,const Refine& refine,const Read& read,double weight=1.)
+    ->decltype(read(q,set,weight)){
+    const double n=set.rate;
+    if(!(n>1.)||q.side<1.e-9)return read(q,set,weight);
+    const double a=n-1,w=n>=2.?1.:a*a*(3-2*a);
+    const auto fine=q.sumOf([&](Cell sub){return integrateSet(sub,refine(sub,set),refine,read,weight*w);});
     if(n>=2)return fine;
-    const auto coarse=read(q,true);
-    const double a=n-1,w=a*a*(3-2*a);
+    const auto coarse=read(q,set,weight*(1.-w));
     return {coarse.total*(1-w)+fine.total*w,coarse.area*(1-w)+fine.area*w};
+}
+template<class Query,class Sample> inline auto integrate(Cell q,const Query& query,const Sample& read){
+    struct Count {double rate;};
+    return integrateSet(q,Count{query(q)},[&](Cell sub,Count){return Count{query(sub)};},
+        [&](Cell sub,Count count,double){return read(sub,count.rate>0.);});
 }
 
 // A point source has energy, not a prescribed pixel intensity. The
