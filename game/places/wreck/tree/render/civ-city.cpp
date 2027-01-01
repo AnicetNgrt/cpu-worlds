@@ -12,6 +12,7 @@ extern "C" __attribute__((weak)) int peri_still_sample(const float* forward,doub
 //   PERI_CIV_PROBE=f appends where the engine's land was hit (metres from the planet's centre), to compare heights
 #include "civ-piece.hpp"
 #include "civ-scatter.hpp"
+#include "civ-footprint.hpp"
 #include "civ-city.hpp"
 #include "civ-fair.hpp"
 #include "civ-rays.hpp"
@@ -1139,14 +1140,11 @@ static unsigned traceOne(const View& v,const Rays& r_,int lanes,Hits& out){
             if(!thin&&!onWay)piece=pieceOf(h);
             if(means)piece.use.far=&means->onMetal;
             const auto skin=[&](P add,double wide){return piece.isWood?wood::surface(piece.body,h.local+add,h.ln.unit(),wide,h.key,weather):piece.isMetal?metal::surface(piece.body,h.local+add,h.ln.unit(),wide,h.key,weather,piece.use):onWay?way::surface(*plate,spot+add,h.ln.unit(),wide,h.key,weather,paved):wall::surface(h.mat,h.local+add,h.ln.unit(),wide,h.key,weather,cause);};
-            // What a pixel covers on a face seen at a low angle is long and narrow. One look with the long side as its width would blur stones away that are many pixels wide:
-            // so up to six looks along it, each as wide as the pixel. The width changes smoothly with distance and angle, only the number of looks goes in steps.
-            const int looks=thin||looksMost()==1||fine>.7?1:std::clamp(int(std::ceil(px/fine-1e-6)),1,6);
-            if(thin)s=veil.r.s;else if(looks==1)s=skin({0,0,0},px);
+            if(thin)s=veil.r.s;
             else{
-                P run=d-flat*d.dot(flat);run=run*(px/std::max(1e-9,run.size()));const P step{run.dot(h.ax[0]),run.dot(h.ax[1]),run.dot(h.ax[2])};P colour{0,0,0},normal{0,0,0};double rough=0,metal=0;
-                for(int q=0;q<looks;++q){const Surface one=skin(step*((q+.5)/looks-.5),fine);if(!q)s=one;colour=colour+one.colour;normal=normal+one.normal.unit();rough+=one.rough;metal+=one.metal;}
-                s.colour=colour*(1./looks);s.normal=normal.unit();s.rough=rough/looks;s.metal=metal/looks;
+                const auto footprint=civ::texture::Footprint::project(px,fine,looksMost()==1);
+                const P step=footprint.along(d,flat,h.ax);
+                s=footprint.filter(step,skin);
             }
         }
         // Windows: the room behind the pane. Units there: cd/m2, and cd/m2 per lux. In ours 1 = 250 lux = 250/pi cd/m2, so per lux becomes times pi.

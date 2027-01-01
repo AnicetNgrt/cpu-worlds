@@ -77,6 +77,7 @@
 "tree/core.h": "scene/core.h",
 "tree/render/civ-piece.hpp": "scene/render/civ-piece.hpp",
 "tree/render/civ-scatter.hpp": "scene/render/civ-scatter.hpp",
+"tree/render/civ-footprint.hpp": "scene/render/civ-footprint.hpp",
 "tree/render/civ-ahead.hpp": "places/ships/tree/render/civ-ahead.hpp",
 "tree/render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",
 "tree/render/civ-city.cpp": "places/ships/tree/render/civ-city.cpp",

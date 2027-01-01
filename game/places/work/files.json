@@ -179,6 +179,7 @@
 "kit/civ/worlds/n2/script.hpp": "cable/src/civ-cable-script.hpp",
 "render/civ-piece.hpp": "scene/render/civ-piece.hpp",
 "render/civ-scatter.hpp": "scene/render/civ-scatter.hpp",
+"render/civ-footprint.hpp": "scene/render/civ-footprint.hpp",
 "render/civ-ahead.hpp": "places/ice-city/tree/render/civ-ahead.hpp",
 "render/civ-bedform.hpp": "scene/render/civ-bedform.hpp",
 "render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",

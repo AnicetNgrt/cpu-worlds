@@ -7,6 +7,7 @@
 //   PERI_CIV_PROBE=f appends where the engine's land was hit (metres from the planet's centre), to compare heights
 #include "civ-piece.hpp"
 #include "civ-scatter.hpp"
+#include "civ-footprint.hpp"
 #include "civ-city.hpp"
 #include "civ-cutgrid.hpp"
 #include "civ-rays.hpp"
@@ -1025,14 +1026,11 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
             greyEdge=stones_&&!own&&!onWay&&h.mat==Granite&&h.what&&h.what->kind==Box&&v.at.edgeOf(h.what);auto grey=weather;if(greyEdge)grey.stone=P(reflect::granite)*1.1;      // an edge stone of granite is one block: without the courses of a granite wall
         if(cause.dry&&h.what&&h.what->kind==Box)dig=wall::into(h.local,h.ln.unit(),{d.dot(h.ax[0]),d.dot(h.ax[1]),d.dot(h.ax[2])},px,h.key,weather,cause);      // a field wall is stones, not a painted slab
         const auto skin=[&](P add,double wide){add=add+dig;if(onWay&&soil.kind){double c=1;const P q=h.local+add;const Surface o=track::surface(q,(q-plate->c).dot(plate->w)+shift,h.ln.unit(),wide,weather,soil,&c);seenSoil+=c;++asked;return o;}return piece.isWood?wood::surface(piece.body,h.local+add,h.ln.unit(),wide,h.key,weather):piece.isMetal?metal::surface(piece.body,h.local+add,h.ln.unit(),wide,h.key,weather,piece.use):laid&&ground?square::surface(*plate,spot,gx+P(add).x,gz+P(add).z,h.ln.unit(),wide,h.key,weather,*ground,lane.earth):laid?sett::surface(*plate,spot+add,h.ln.unit(),wide,h.key,weather,lane):onWay?way::surface(*plate,spot+add,h.ln.unit(),wide,h.key,weather,paved):greyEdge?wall::surface(Quarry,h.local+add,h.ln.unit(),wide,h.key,grey,cause):hullplate::takes(h.what,h.mat)?hullplate::surface(*h.what,h.local+add,h.ln.unit(),wide,homeOf(h),weather):wall::surface(h.mat,h.local+add,h.ln.unit(),wide,h.key,weather,cause);};
-            // What a pixel covers on a face seen at a low angle is long and narrow. One look with the long side as its width would blur stones away that are many pixels wide:
-            // so up to six looks along it, each as wide as the pixel. The width changes smoothly with distance and angle, only the number of looks goes in steps.
-            const int looks=thin||looksMost()==1||fine>.7?1:std::clamp(int(std::ceil(px/fine-1e-6)),1,6);
-            if(thin)s=veil.r.s;else if(looks==1)s=skin({0,0,0},px);
+            if(thin)s=veil.r.s;
             else{
-                P run=d-flat*d.dot(flat);run=run*(px/std::max(1e-9,run.size()));const P step{run.dot(h.ax[0]),run.dot(h.ax[1]),run.dot(h.ax[2])};P colour{0,0,0},normal{0,0,0};double rough=0,metal=0;
-                for(int q=0;q<looks;++q){const Surface one=skin(step*((q+.5)/looks-.5),fine);if(!q)s=one;colour=colour+one.colour;normal=normal+one.normal.unit();rough+=one.rough;metal+=one.metal;}
-                s.colour=colour*(1./looks);s.normal=normal.unit();s.rough=rough/looks;s.metal=metal/looks;
+                const auto footprint=civ::texture::Footprint::project(px,fine,looksMost()==1);
+                const P step=footprint.along(d,flat,h.ax);
+                s=footprint.filter(step,skin);
             }
         }
         bool dressed=false;static const bool edgeStones=number("PERI_CIV_KERBSTONES",0)!=0;

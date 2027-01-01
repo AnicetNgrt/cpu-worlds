@@ -164,6 +164,7 @@
 "kit-pel/civ/worlds/n2/script.hpp": "cable/src/civ-cable-script.hpp",
 "src-pel/civ-piece.hpp": "scene/render/civ-piece.hpp",
 "src-pel/civ-scatter.hpp": "scene/render/civ-scatter.hpp",
+"src-pel/civ-footprint.hpp": "scene/render/civ-footprint.hpp",
 "src-pel/carved-form.hpp": "places/carved-town/src-pel/carved-form.hpp",
 "src-pel/carved-rooms.hpp": "places/carved-town/src-pel/carved-rooms.hpp",
 "src-pel/carved-things.hpp": "places/carved-town/src-pel/carved-things.hpp",

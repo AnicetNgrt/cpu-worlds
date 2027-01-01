@@ -12,6 +12,7 @@
 #include "still.hpp"
 #include "civ-piece.hpp"
 #include "civ-scatter.hpp"
+#include "civ-footprint.hpp"
 #include "civ-city.hpp"
 #include "civ-fair.hpp"
 #include "civ-cutgrid.hpp"
@@ -1527,19 +1528,19 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){dusk::shared().
             if(!thin&&!onWay)piece=pieceOf(h);
             if(means)piece.use.far=&means->onMetal;
             const auto skin=[&](P add,double wide){if(onWay&&soil.kind){double c=1;const P q=h.local+add;const Surface o=track::surface(q,(q-plate->c).dot(plate->w)+shift,h.ln.unit(),wide,weather,soil,&c);seenSoil+=c;++asked;return o;}return piece.isWood?wood::surface(piece.body,h.local+add,h.ln.unit(),wide,h.key,weather):piece.isMetal?metal::surface(piece.body,h.local+add,h.ln.unit(),wide,h.key,weather,piece.use):laid&&ground?square::surface(*plate,spot,gx+P(add).x,gz+P(add).z,h.ln.unit(),wide,h.key,weather,*ground,lane.earth):laid?sett::surface(*plate,spot+add,h.ln.unit(),wide,h.key,weather,lane):onWay?way::surface(*plate,spot+add,h.ln.unit(),wide,h.key,weather,paved):wall::surface(h.mat,h.local+add,h.ln.unit(),wide,h.key,weather,cause);};
-            // What a pixel covers on a face seen at a low angle is long and narrow. One look with the long side as its width would blur stones away that are many pixels wide:
-            // so up to six looks along it, each as wide as the pixel. The width changes smoothly with distance and angle, only the number of looks goes in steps.
-            if(got_&&!thin){s.colour={got_->colour[0],got_->colour[1],got_->colour[2]};s.normal={got_->normal[0],got_->normal[1],got_->normal[2]};s.rough=got_->rough;s.metal=got_->metal;seenSoil=got_->seenSoil;asked=got_->asked;}else{
-            const int looks=thin||looksMost()==1||fine>.7?1:std::clamp(int(std::ceil(px/fine-1e-6)),1,6);
-            const bool gathers=!thin&&laid&&!ground&&!soil.kind&&!piece.isWood&&!piece.isMetal&&sett::paveWide()&&h.ln.unit().dot(plate->v)>.9;      // ordinary paving seen from above: shaded with its neighbours below
-            if(thin)s=veil.r.s;else if(looks==1&&!gathers)s=skin({0,0,0},px);
-            else if(gathers&&looks==1){held.looks=1;held.fine=px;wait_|=1u<<i;}
-            else{
-                P run=d-flat*d.dot(flat);run=run*(px/std::max(1e-9,run.size()));const P step{run.dot(h.ax[0]),run.dot(h.ax[1]),run.dot(h.ax[2])};
-                if(gathers){held.looks=looks;held.fine=fine;held.step=step;wait_|=1u<<i;}else{P colour{0,0,0},normal{0,0,0};double rough=0,metal=0;
-                for(int q=0;q<looks;++q){const Surface one=skin(step*((q+.5)/looks-.5),fine);if(!q)s=one;colour=colour+one.colour;normal=normal+one.normal.unit();rough+=one.rough;metal+=one.metal;}
-                s.colour=colour*(1./looks);s.normal=normal.unit();s.rough=rough/looks;s.metal=metal/looks;}
-            }
+            if(thin)s=veil.r.s;
+            else if(got_){
+                s.colour={got_->colour[0],got_->colour[1],got_->colour[2]};
+                s.normal={got_->normal[0],got_->normal[1],got_->normal[2]};
+                s.rough=got_->rough;s.metal=got_->metal;
+                seenSoil=got_->seenSoil;asked=got_->asked;
+            }else{
+                const auto footprint=civ::texture::Footprint::project(px,fine,looksMost()==1);
+                const P step=footprint.along(d,flat,h.ax);
+                const bool gathers=laid&&!ground&&!soil.kind&&!piece.isWood&&!piece.isMetal&&sett::paveWide()&&h.ln.unit().dot(plate->v)>.9;      // ordinary paving seen from above: shaded with its neighbours below
+                if(gathers){
+                    held.looks=footprint.count;held.fine=footprint.width;held.step=step;wait_|=1u<<i;
+                }else s=footprint.filter(step,skin);
             }
             if(unread&&(held.put||held.same)){raw_.under=raw_.ground=raw_.gap=raw_.corner=raw_.atFoot=1e9;raw_.seen=1;raw_.out=raw_.quay=0;}
             if(held.put)*held.put=raw_;if(held.same){held.at_=raw_;}
@@ -1552,9 +1553,11 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){dusk::shared().
             if(b.plate!=a.plate||e.x!=ln.x||e.y!=ln.y||e.z!=ln.z||!sett::wide::alike(a.lane,b.lane))continue;
             who[m++]=i;wait_&=~(1u<<i);for(int q=0;q<b.looks;++q){at_[n]=b.looks==1?b.spot+P{0,0,0}:b.spot+b.step*((q+.5)/b.looks-.5);wide_[n++]=b.fine;}}
         for(int k=0;k<n;k+=8){const int c=std::min(8,n-k);if(c==1)got[k]=sett::surface(*a.plate,at_[k],ln,wide_[k],a.h.key,weather,a.lane);else sett::wide::surfaces(*a.plate,at_+k,ln,wide_+k,c,weather,a.lane,got+k);}
-        for(int j=0,k=0;j<m;++j){Held& b=held_[who[j]];const int looks=b.looks;if(looks==1){b.s=got[k++];continue;}
-            P colour{0,0,0},normal{0,0,0};double rough=0,metal=0;for(int q=0;q<looks;++q){const Surface& one=got[k++];if(!q)b.s=one;colour=colour+one.colour;normal=normal+one.normal.unit();rough+=one.rough;metal+=one.metal;}
-            b.s.colour=colour*(1./looks);b.s.normal=normal.unit();b.s.rough=rough/looks;b.s.metal=metal/looks;}
+        for(int j=0,k=0;j<m;++j){
+            Held& b=held_[who[j]];
+            b.s=civ::texture::average(b.looks,[&](int q)->const Surface&{return got[k+q];});
+            k+=b.looks;
+        }
     }
     if(v.still)for(unsigned left_=go_;left_;left_&=left_-1){Held& b=held_[__builtin_ctz(left_)];if(!b.put&&!b.same)continue;
         const auto fill_=[&](civ::still::Material& m){m.colour[0]=b.s.colour.x;m.colour[1]=b.s.colour.y;m.colour[2]=b.s.colour.z;m.normal[0]=b.s.normal.x;m.normal[1]=b.s.normal.y;m.normal[2]=b.s.normal.z;m.rough=b.s.rough;m.metal=b.s.metal;m.seenSoil=b.seenSoil;m.asked=float(b.asked);};
