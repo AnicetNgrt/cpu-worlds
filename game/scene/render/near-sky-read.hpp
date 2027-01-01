@@ -1246,7 +1246,7 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
     const pelagic::Radial shell(R,_mm512_cvtss_f32(eyeHeight.v),-dot(eye,way));const V foot=eye+way*shell.pivot;const F impact=dot(foot,foot);const float top=sea+s.roof;
     const F crown=shell.root(top,impact),ground=shell.root(sea,impact);F t=hi(F(0),shell.enter(top,crown));const F end=lo(shell.exit(top,crown),sel((ground>0.f)&(shell.pivot>0.f),shell.enter(sea,ground),F(1.e3f)));
     F sum[fields]={F(0),F(0),F(0),F(0),F(1),F(0)};const I lane=_mm512_setr_epi32(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);I next=ivec(0);F nextAt=at[0];
-    F was=F(-1.f),wasRain=0,wasAt=t;Glow light{F(0),F(0),F(0),F(0)};Mask live=lanes&(t<end)&(t<at[to])&(impact<sq(F(R+top)));
+    F was=0,wasRain=0,wasAt=t;Glow light{F(0),F(0),F(0),F(0)};Mask live=lanes&(t<end)&(t<at[to])&(impact<sq(F(R+top)));
     Mask ice=0;F veil=0;
     ScatterPool<wideRay> pool;
     const F start=t;
@@ -1283,13 +1283,32 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
         tie=end-origin-extent;
         bend=footprint*(1.f-sqrtF(local/maximum))/extent;
     }
+    // A ray starting inside a cloud can traverse most of its
+    // optical depth before the first ordinary knot. Subdivide the
+    // initial span quadratically. The derivative reaches one exactly
+    // at the join and the remaining nodes are unchanged, including
+    // the ones reached by skipping dry bricks. In old knot units,
+    //     j(i) = i - extra * (1 - max(0, 1 - i/window)^2).
+    // Only the part next to the eye needs this refinement. The last
+    // adjusted node lies before 3 km (pitch 100 m, rate <= .00056).
+    constexpr float window=48.f,extra=22.f;
+    constexpr float slope=1.f-2.f*extra/window,curve=extra/(window*window);
+    const Mask close=start<.003f;
     auto inverse=[&](F d){
-        return floorF(sel(d<turnDistance,d/(pitch+rate*d),
-                           turnIndex+(d-turnDistance)/maximum));
+        F i=sel(d<turnDistance,d/(pitch+rate*d),turnIndex+(d-turnDistance)/maximum);
+        if(close){
+            const F focus=2.f*i/(slope+sqrtF(slope*slope+4.f*curve*i));
+            i=sel(close,sel(i<window-extra,focus,i+extra),i);
+        }
+        return floorF(i);
     };
     F index=0;
     if(any(offset>0.f))index=inverse(offset);
     auto knot=[&](F i){
+        if(close){
+            const F u=hi(0.f,1.f-i*(1.f/window));
+            i=i-mask(extra*(1.f-u*u),close);
+        }
         F x=sel(i<turnIndex,(i*pitch)/hi(1.e-6f,1.f-i*rate),
                      turnDistance+(i-turnIndex)*maximum);
         if constexpr(wideRay){
@@ -1307,18 +1326,12 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
         find<wideRay>(s,round,pos,height,up,way,size,live,h,aperture,t-wasAt,following-t);
         Mask cloud=h.found&((h.thick>0.f)|(h.rain>0.f));
         ice=(cloud&h.high)|(~cloud&ice);
-        const F ds=t-wasAt,A=hi(was,0.f),B=hi(mask(h.thick,h.found),0.f),wet=mask(h.rain,h.found);F state=sel(h.found,h.thick,F(-1.f));
-        const F both=A+B;F depth=sel((was*state<0.f),both*both*both/hi(1.e-9f,both-lo(was,state)),A*A+A*B+B*B)*(1/3.f);
-        // The column filter stores extinction per unit length. Its
-        // linear interpolant integrates as a trapezoid. A resolved
-        // material stores a signed amplitude instead.
-        {
-            // At a resolved boundary, edge is the occupied part of
-            // this interval under linear signed reconstruction.
-            const F edge=both/hi(1.e-6f,both-lo(F(0),lo(was,state)));
-            const F fraction=edge+(1.f-edge)*aperture;
-            depth=mix(depth,.5f*(A*A+B*B),fraction);
-        }
+        // An empty brick and a stored negative amplitude are both
+        // clear air. Neither encodes the distance to the last cloud.
+        // Integrate the linear extinction between consecutive nodes.
+        // That also gives the light weights below their same measure.
+        const F ds=t-wasAt,A=was,B=hi(mask(h.thick,h.found),0.f),wet=mask(h.rain,h.found);
+        const F depth=.5f*(A*A+B*B);
         const F loss=(depth+.5f*(wet*wet+wasRain*wasRain))*ds;const Mask some=live&(loss>1.e-7f);
         F old[fields];old[4]=sum[4];old[5]=sum[5];
         F lit(0),e(0);
@@ -1343,7 +1356,7 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
             next=_mm512_mask_add_epi32(next,due,next,ivec(1));
             nextAt=sel(due,F(_mm512_i32gather_ps(addi(_mm512_slli_epi32(_mm512_min_epi32(next,ivec(to)),4),lane),reinterpret_cast<const float*>(at),4)),nextAt);
         }
-        was=sel(live,state,was);wasRain=sel(live,wet,wasRain);wasAt=sel(live,t,wasAt);
+        was=sel(live,B,was);wasRain=sel(live,wet,wasRain);wasAt=sel(live,t,wasAt);
         // Interpolate the last stop on the same step as any earlier stop. Clamping
         // the step to the last requested row made a shared ray depend on request order.
         const Mask on=live&(t<end)&(sum[4]>.008f)&_mm512_cmple_epi32_mask(next,ivec(to));
