@@ -160,6 +160,11 @@ template<class To,class From> inline To ftl_packet(const From& x) {
         text=text.replace('Record integral(', 'Record sprigIntegral(')
         text=text.replace('integral<coverOnly>','sprigIntegral<(coverOnly)>')
     if name=='stand-optics.hpp':
+        # highest() uses the same packet twice. Convert both arguments
+        # before matching the distinct positive-lane comparison below.
+        if 'highest(Packet v)' in text:
+            text=replace_once(text,'_mm512_cmp_ps_mask(v,_mm512_set1_ps(_mm512_reduce_max_ps(v)),',
+                 '_mm512_cmp_ps_mask(ftl_packet<__m512>(v),_mm512_set1_ps(_mm512_reduce_max_ps(ftl_packet<__m512>(v))),')
         for arg in ('r','v','ahead','gate'):
             text=replace_once(text,'_mm512_cmp_ps_mask('+arg+',','_mm512_cmp_ps_mask(ftl_packet<__m512>('+arg+'),')
         text=replace_once(text,'return _mm512_sqrt_ps(x);',
@@ -230,7 +235,9 @@ def city(name,text):
     text=text.replace('__builtin_elementwise_sqrt','ftl_sqrt').replace('__builtin_elementwise_floor','ftl_floor').replace('__builtin_reduce_or','ftl_any').replace('__builtin_reduce_max','ftl_most').replace('__builtin_reduce_min','ftl_least')
     if name in ('people.hpp','crowd.hpp'):text=re.sub(r'(?<![\w.>])(?<!::)noise\(\{','noise(V{',text)
     if name=='footing.hpp':text=text.replace('const Foot& f=','const auto& f=')
-    if name=='moon-ground.hpp':  # each town has a namespace of its own here, and a weak function that nobody defines there is silently none
+    # Towns that take their ground from seat.hpp already share the
+    # game's terrain. Only the older header needs the weak symbol bound.
+    if name=='moon-ground.hpp' and '#include "seat.hpp"' not in text:
         text=replace_once(text,'__attribute__((weak)) double landHeight(int body,double x,double y,double z);',
             'extern "C" double ftl_land_height(int,double,double,double);static double (*const landHeight)(int,double,double,double)=ftl_land_height;')
     return small.inline(text)
