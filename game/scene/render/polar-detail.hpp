@@ -9,10 +9,21 @@ struct Fine {
     struct Strip{
         std::vector<Knot> knots;
         float low=0,high=0;
+        // An angular error bound alone says little near a grazing ray.
+        // On a rise of height g spanning radius d, a straight segment
+        // of slope s would put that same elevation at g / s. Constrain
+        // this reconstructed radius as well as the original elevation.
+        inline void constrain(float g,float d,float radius,float tolerance){
+            if(!(g>0.f&&d>0.f))return;
+            const float allowance=radius*tolerance*.25f;
+            low=std::max(low,g/(d+allowance));
+            if(d>allowance)high=std::min(high,g/(d-allowance));
+        }
+
         // Merge consecutive ascending segments when the chord is within
         // a small fraction of a detector pixel at every old endpoint.
         // Never bridge a gap between disjoint visible pieces.
-        inline void save(Knot mark,float tolerance){
+        inline void save(Knot mark,float tolerance,bool bounded=true){
             if(!knots.empty()&&knots.back().t1==mark.t0&&knots.back().y1==mark.y0){
                 auto& prev=knots.back();
                 float d=mark.t1-prev.t0,g=mark.y1-prev.y0;
@@ -21,12 +32,14 @@ struct Fine {
                     prev.y1=mark.y1;
                     low=std::max(low,(g-tolerance)/d);
                     high=std::min(high,(g+tolerance)/d);
+                    if(bounded)constrain(g,d,mark.t1,tolerance);
                     return;
                 }
             }
             float d=1.f/std::max(1.e-10f,mark.t1-mark.t0),g=mark.y1-mark.y0;
             low=(g-tolerance)*d;
             high=(g+tolerance)*d;
+            if(bounded)constrain(g,mark.t1-mark.t0,mark.t1,tolerance);
             knots.push_back(mark);
         }
     };
@@ -80,7 +93,7 @@ struct Fine {
             float tolerance=h.key.projection*.072f;
             for(int j=0;j<lanes;++j)if(record.v[j]>0){
                 Knot mark{u.v[j],v.v[j],a.v[j],b.v[j]};
-                strips[j].save(mark,tolerance);
+                strips[j].save(mark,tolerance,h.frame.id==0);
             }
             best=sel(fresh,v,best);
         }
@@ -343,7 +356,7 @@ struct Fine {
         alignas(64) Knot first[lanes]{},second[lanes]{};
         unsigned touched=0;
 #else
-        F p=0,q=0,u=0,v=0,live=0;
+        F p=0,q=0,u=0,v=0,p1=0,q1=0,u1=0,v1=0,live=0;
 #endif
         for(int i=0;i<lanes;i++){
             // The interval before the first sampled radius has no
@@ -378,15 +391,8 @@ struct Fine {
             second[i]=*b;
             touched|=1u<<i;
 #else
-            float w=weight.v[i];
-            // Two different ridges can cross in silhouette. Never
-            // place a contact in the empty valley between them.
-            float limit=8.f*std::max(a->t1-a->t0,b->t1-b->t0);
-            if(std::abs(a->t0-b->t0)>limit)w=w<.5f?0.f:1.f;
-            p.v[i]=a->t0+(b->t0-a->t0)*w;
-            q.v[i]=a->t1+(b->t1-a->t1)*w;
-            u.v[i]=a->y0+(b->y0-a->y0)*w;
-            v.v[i]=a->y1+(b->y1-a->y1)*w;
+            p.v[i]=a->t0;q.v[i]=a->t1;u.v[i]=a->y0;v.v[i]=a->y1;
+            p1.v[i]=b->t0;q1.v[i]=b->t1;u1.v[i]=b->y0;v1.v[i]=b->y1;
             live.v[i]=1;
 #endif
         }
@@ -416,13 +422,6 @@ struct Fine {
         F live=sel(__mmask16(touched),1,0);
         F p1,q1,u1,v1;
         unpack(second,u1,v1,p1,q1);
-        // Keep disjoint silhouettes on the selected ridge.
-        F limit=8.f*hi(q-p,q1-p1);
-        F w=sel(absF(p-p1)>limit,sel(weight<.5f,0.f,1.f),weight);
-        p=mix(p,p1,w);
-        q=mix(q,q1,w);
-        u=mix(u,u1,w);
-        v=mix(v,v1,w);
 #else
         if(!any(live>0))return;
 #endif
@@ -435,17 +434,54 @@ struct Fine {
             F denom=tangent*(1+h.sag(axis)/radius)-y*(axis/radius);
             return axis*jac/hi(1.e-6f,denom);
         };
-        F x0=at(p),x1=at(q);
-        F f=sat((y-u)/hi(1.e-10f,v-u));
-        F fall=(v-u)*x1/hi(1.e-8f,sq(tangent)*(x1-x0));
-        auto use=(live>0)&(x1>x0);
+        F x0,x1,contact,position,fall,confidence=1.f;
+        if(h.frame.id==0){
+            // A compressed knot may span many cells. Intersect each
+            // spoke independently before assigning its angular weight.
+            const F pa=at(p),qa=at(q),pb=at(p1),qb=at(q1);
+            const F fa=sat((y-u)/hi(1.e-10f,v-u));
+            const F fb=sat((y-u1)/hi(1.e-10f,v1-u1));
+            const F xa=mix(pa,qa,fa),xb=mix(pb,qb,fb);
+            // The profile scale is 2.52 times tan(half angle)/height.
+            // End support within two projected detector pitches.
+            const F reach=hi(.00001f,guess*(h.key.projection*(4.f/2.52f)));
+            auto support=[&](F x){
+                return ease(sat(1.f-hi(t0-x,x-t1)/reach));
+            };
+            const F a=(1-weight)*support(xa),b=weight*support(xb);
+            const F w=b/hi(1.e-8f,a+b);
+            // Fade all coordinates toward the same visible cell as
+            // the supported part of this angular footprint vanishes.
+            confidence=ease(sat(4.f*(a+b)));
+            x0=mix(pa,pb,w);x1=mix(qa,qb,w);
+            contact=mix(xa,xb,w);
+            position=mix(mix(p,q,fa),mix(p1,q1,fb),w);
+            const F sa=(v-u)*qa/hi(1.e-8f,sq(tangent)*(qa-pa));
+            const F sb=(v1-u1)*qb/hi(1.e-8f,sq(tangent)*(qb-pb));
+            fall=mix(sa,sb,w);
+        }else{
+            F limit=8.f*hi(q-p,q1-p1);
+            F w=sel(absF(p-p1)>limit,sel(weight<.5f,0.f,1.f),weight);
+            p=mix(p,p1,w);
+            q=mix(q,q1,w);
+            u=mix(u,u1,w);
+            v=mix(v,v1,w);
+            x0=at(p);x1=at(q);
+            F f=sat((y-u)/hi(1.e-10f,v-u));
+            contact=mix(x0,x1,f);position=mix(p,q,f);
+            fall=(v-u)*x1/hi(1.e-8f,sq(tangent)*(x1-x0));
+        }
+        auto use=(live>0)&(x1>x0)&(confidence>0.f);
         // Relighting and reflected rays still use the world lattice.
         // Recover the location of this crossing on its original cell.
-        F rank=sat((mix(p,q,f)*scale-t0)/hi(1.e-7f,t1-t0));
-        fraction=sel(use,rank,fraction);
-        guess=sel(use,mix(x0,x1,f),guess);
-        t0=sel(use,x0,t0);t1=sel(use,x1,t1);
-        drop=sel(use,fall,drop);
+        F rank=sat((position*scale-t0)/hi(1.e-7f,t1-t0));
+        auto apply=[&](F coarse,F fine){
+            return sel(use,sel(confidence<1.f,mix(coarse,fine,confidence),fine),coarse);
+        };
+        fraction=apply(fraction,rank);
+        guess=apply(guess,contact);
+        t0=apply(t0,x0);t1=apply(t1,x1);
+        drop=apply(drop,fall);
     }
 };
 std::shared_ptr<Fine> detail;

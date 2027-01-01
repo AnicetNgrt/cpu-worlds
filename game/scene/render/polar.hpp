@@ -16,6 +16,7 @@
 #include "polar-lens.hpp"
 namespace peri::geo {
 #include "marine-pressure.hpp"
+#include "first-interval.hpp"
 // An exact world-coordinate terrain field can have several zeros on a
 // grazing ray. Store only a camera's radial visibility bounds. Colors and
 // the field at the final contact always come from the analytic functions.
@@ -1818,9 +1819,7 @@ struct Horizon {
                 Root z{t0,t1,guess,drop,fract};
                 if(h.detail)h.detail->contact(h,part,i0,i1,phase,y,tangent,cov,z.a,z.b,z.x,z.d,scale,z.f);
                 if(frame.id==0){
-                    auto keep=(z.x>t0*.944f)&(z.x<t1*1.061f);
-                    z={sel(keep,z.a,t0),sel(keep,z.b,t1),sel(keep,z.x,guess),
-                       sel(keep,z.d,drop),sel(keep,z.f,fract)};
+                    z=firstInterval(Root{t0,t1,guess,drop,fract},z,pixel);
                 }
                 return z;
             };
