@@ -36,15 +36,18 @@ struct WorkPlan {int strand=0;double from=-1e30,to=1e30;std::vector<std::array<d
     Place place(int n)const{const double q=chance(seed+611,unsigned(n)),big=std::pow(chance(seed+613,unsigned(n)),1.3);const int u=use(n);const double z_=zone(960.*n);if(q<lone(u,z_))return {0,0,0};Place p{130+850*big,1.6+n_()*.44*(.25+.75*chance(seed+615,unsigned(n))),0};if(u==Bearing)p.tall*=.5,p.wide=1.6+.14*n_()*chance(seed+615,unsigned(n));p.tall=std::min(980.,p.tall*(1.25-.6*load)*(.55+.9*z_));
         double best=-1;for(int t=0;t<5;++t){const int k=int(chance(seed+617+unsigned(t),unsigned(n))*this->n*.9999);const double s=(u==Cargo?lane[size_t(k)]:u==Power?.6-.5*out[size_t(k)]:out[size_t(k)])+.3*chance(seed+627,unsigned(k),unsigned(n));if(s>best)best=s,p.mid=k;}return p;}
     double n_()const{return n;}
-    const Place& placeKept(int g)const{struct Kept{unsigned seed=0;int g=-1;Place p;};static thread_local std::vector<Kept> kept(1024);Kept& q=kept[(seed*2654435761u^unsigned(g)*40503u)&1023u];if(q.seed!=seed||q.g!=g)q={seed,g,place(g)};return q.p;}
+    // A strand keeps the same seed across ranges of girth. Its number of
+    // columns, shaft and outward-facing cells change at the joint. The plans
+    // are immutable once built, so use the plan itself to identify both caches.
+    const Place& placeKept(int g)const{struct Kept{const WorkPlan* plan=nullptr;int g=-1;Place p;};static thread_local std::vector<Kept> kept(1024);Kept& q=kept[(seed*2654435761u^unsigned(g)*40503u)&1023u];if(q.plan!=this||q.g!=g)q={this,g,place(g)};return q.p;}
     double within_(int g,const Place& p,double y,int k)const{if(!(p.tall>0))return 0;const int a=((k-p.mid)%n+n)%n,b=std::min(a,n-a);const double v=(y-stands(g))/(p.tall*(y<stands(g)?.7:1.)),w=b/p.wide;return std::max(0.,1-std::sqrt(v*v+w*w));}
     // The same cells from a small memory: one column between two galleries is worked out once; a column with nothing in it is one single step for the ray.
-    struct Kept {unsigned seed=0;int g=0,k=-1,n=0;double from=0;bool bare=false;signed char piece[40];char next[40];};
+    struct Kept {const WorkPlan* plan=nullptr;int g=0,k=-1,n=0;double from=0;bool bare=false;signed char piece[40];char next[40];};
     // The gallery below a place, remembered per strand: a ray crosses many columns between the same two galleries.
     struct Between_ {unsigned seed=0;int g=0;double lo=1,end=0;};
     Between_ between_(double y)const{static thread_local std::array<Between_,128> last{};Between_& q=last[(seed*2654435761u)>>25];if(q.seed==seed&&y>=q.lo&&y<q.end)return q;const int g=slowBelow(y);q={seed,g,stands(g)-24,stands(g+1)-24};return q;}
     Cell cell(double y,int k)const{const Between_ at_=between_(y);const int g=at_.g;const double lo=at_.lo;static thread_local std::vector<Kept> kept(4096);Kept& q=kept[(seed*2654435761u^unsigned(g)*40503u^unsigned(k)*613u)&4095u];
-        if(q.seed!=seed||q.g!=g||q.k!=k){q.seed=seed;q.g=g;q.k=k;q.n=0;q.bare=true;const double end=stands(g+1)-24;Cell c=slowCell(lo+high+1e-6,k);q.from=lo+high;if(c.piece==-1&&c.id==unsigned(g)*64u){q.from=c.y1;}double v=q.from;while(v<end-1e-6&&q.n<40){const Cell e=slowCell(v+1e-6,k);q.piece[q.n]=static_cast<signed char>(e.piece);q.next[q.n]=e.n!=g;if(e.piece>=0)q.bare=false;++q.n;v=q.from+q.n*high;}}
+        if(q.plan!=this||q.g!=g||q.k!=k){q.plan=this;q.g=g;q.k=k;q.n=0;q.bare=true;const double end=stands(g+1)-24;Cell c=slowCell(lo+high+1e-6,k);q.from=lo+high;if(c.piece==-1&&c.id==unsigned(g)*64u){q.from=c.y1;}double v=q.from;while(v<end-1e-6&&q.n<40){const Cell e=slowCell(v+1e-6,k);q.piece[q.n]=static_cast<signed char>(e.piece);q.next[q.n]=e.n!=g;if(e.piece>=0)q.bare=false;++q.n;v=q.from+q.n*high;}}
         if(y<lo+high)return slowCell(y,k);const unsigned base_=unsigned(g)*64u;const double end=at_.end;if(q.bare)return {lo+high,end,-1,g,base_};if(y<q.from)return {lo+high,q.from,-1,g,base_};
         const int j=std::min(int(std::floor((y-q.from)/high)),q.n-1);return {q.from+j*high,std::min(end,q.from+(j+1)*high),q.piece[j],g+(q.next[j]?1:0),base_+1u+unsigned(j)};}
     int galleryAt(double v)const{return galleryBelow(v);}
