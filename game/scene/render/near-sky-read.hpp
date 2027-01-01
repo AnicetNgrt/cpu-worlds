@@ -276,6 +276,31 @@ struct Sky {
     alignas(64) float gain[16]={},fade[16]={},low[16]={},reach[16]={},inside[16]={},wide[16]={},step[16]={},soft[16]={},most[16]={},first[16]={};float roof=0;std::vector<uint32_t> room,veil,weather;
     alignas(64) float rank[16*256+1]={};
     alignas(64) int light[16]={};
+    // First vertical moment of resolved extinction above the cloud base.
+    // Tile heights are converted through each location's actual vertical stretch.
+    alignas(64) float massCentre[16]={};
+    static float massOffset(const Kind& q,const uint8_t* file){
+        if(!q.n)return 0.f;
+        const int n=q.n,w=n/8;
+        const auto* bricks=reinterpret_cast<const int32_t*>(file+q.bricks[0]);
+        const auto* voxels=reinterpret_cast<const int8_t*>(file+q.cells[0]);
+        const double base=-q.floor/q.step;
+        double total=0,moment=0;
+        for(int z=0;z<q.m;z++)if(z+.5>=base){
+            uint64_t layer=0;
+            for(int y=0;y<n;y++)for(int x=0;x<n;x+=8){
+                const int id=bricks[(z/8*w+y/8)*w+x/8];if(id<0)continue;
+                const auto* row=voxels+1458*id+2*((z%8)*9+y%8)*9;
+                for(int j=0;j<8;j++){
+                    int t=std::max(0,int(row[2*j]));t+=std::min(4*t,16);
+                    layer+=t*t;
+                }
+            }
+            total+=layer;moment+=layer*(z+.5-base);
+        }
+        return total?float(moment/total):0.f;
+    }
+
     // A vertical beam traverses a fixed column of the finest voxels. Multiply
     // within that column before averaging equal areas: averaging slabs first
     // would let a beam change columns between them. Quantise only for reading.
@@ -352,6 +377,7 @@ struct Sky {
             for(int l=0;l<8;l++){const int e=std::min(l,deepest[k]);bricks[k*8+l]=int(q.bricks[e]/4);cells[k*8+l]=int(q.cells[e]/2);}
             columns_.build(k,q,static_cast<const uint8_t*>(all),highKinds>>k&1u);
             sunlight_.build(k,q,static_cast<const uint8_t*>(all));
+            massCentre[k]=massOffset(q,static_cast<const uint8_t*>(all));
             light[k]=int(q.light);filter(q,static_cast<uint8_t*>(all));
             // How far nine tenths of the clouds of a kind reach from their middles, in cells of the weather; and how much of the sky all of them cover.
             int far=0;{const int8_t* way=reinterpret_cast<const int8_t*>(all)+q.columns;int many[128]={},sum=0;for(int c=0;c<q.N*q.N;c++)many[std::min(127,std::max(std::abs(int(way[4*c])),std::abs(int(way[4*c+1]))))]++;while(far<127&&(sum+=many[far])<q.N*q.N*9/10)far++;}
@@ -446,6 +472,10 @@ struct Sky {
                 q.turn[0]=int8_t(std::lround(c*l));q.turn[1]=int8_t(std::lround(s*l));
             }
             profile(q,own.face,deck,kind,X0,Y0,span);
+        }else{
+            // Solar projection needs the forecast height even in clear air.
+            // Zero vertical extent still excludes this piece from the volume.
+            q.base=deck?own_.highBase*80.e-6f:own_.base*40.e-6f;
         }
         // Which cells beside it, x - 1, x + 1, y - 1, y + 1, belong to the same piece of a wider tile.
         uint32_t one=0;for(int e=0;e<4;e++){const int a=X+(e<2?e*2-1:0),b=Y+(e<2?0:e*2-5);if(a<0||a>=w||b<0||b>=w||a/span!=X/span||b/span!=Y/span)continue;const Place& n=place(own.face,a,b);if((deck?n.kind>>4:n.kind&15)==kind)one|=1u<<e;}
@@ -684,13 +714,15 @@ static inline F held(const Border& b,const Round::Held* all,int k,F U,F V_){
     }
     return sat(.5f+(own-other)*2.5f)*box/hi(group,1.e-4f);
 }
-static inline F gone(const Sky& s,Round& r,int deck,int k,F x,F y,F u,F v,F off,Mask m){
+template<bool shadow=false> static inline F gone(const Sky& s,Round& r,int deck,int k,F x,F y,F u,F v,F off,Mask m){
     r.ranks(deck,k,m);const Round::Held& h=r.held[deck][k];const F soft=pick(s.soft,h.kind);
     if(deck){
         // The ice concentration follows a continuous saturation deficit fitted
         // to the projected columns. A crystal trail thins along its own path.
         const F deficit=1.f-mix(mix(h.corner[0],h.corner[1],u),mix(h.corner[2],h.corner[3],u),v);
-        return sel(deficit>0.f,128.f*sq(deficit),24.f*deficit);
+        const F less=sel(deficit>0.f,128.f*sq(deficit),24.f*deficit);
+        if constexpr(shadow)return sat(1.f-less*(1/90.f));
+        return less;
     }
     // Coverage is evaluated at the cloud's own column. Even a saturated
     // receiver deep inside a weather cell can be under a wide storm whose
@@ -705,7 +737,15 @@ static inline F gone(const Sky& s,Round& r,int deck,int k,F x,F y,F u,F v,F off,
         if(part)c=sel(part,(1.f-daylight::transmission(0.f-w*ln(1.f-lo(.998f,lo(c,1.f)*most))))/most+hi(c-1.f,0.f)*sel(soft<widest,w,sat(4.f*w))-.2f*sat(1.f-w*10.f),c);
         o[e]=rankLoss(byte(q,16),c);
     }
-    return mix(mix(o[0],o[1],a),mix(o[2],o[3],a),b)+mask(sat((off-pick(s.fade,h.kind)+.05f)*20.f)*150.f,soft<widest);
+    const F rim=mask(sat((off-pick(s.fade,h.kind)+.05f)*20.f)*150.f,soft<widest);
+    if constexpr(shadow){
+        // A missing cloud takes no light. Reduce bounded area at each
+        // physical column before interpolation. A large rank penalty on
+        // a single dry column must not extinguish its wet neighbours.
+        for(F& rank:o)rank=sat(1.f-(rank+rim)*(1/90.f));
+        return mix(mix(o[0],o[1],a),mix(o[2],o[3],a),b);
+    }
+    return mix(mix(o[0],o[1],a),mix(o[2],o[3],a),b)+rim;
 }
 // The cell of the weather under a place, and where in it: fetches its pieces.
 static inline void stand(const Sky& s,Round& r,V pos,Mask who,F& u,F& v){
@@ -872,8 +912,8 @@ struct Glow {F straight,young,old,sky;};
 // The stored sun samples belong to the tile. Read its four enclosing directions at
 // the point being lit, not at the eye. A player, a second camera, and the surface
 // below therefore see the same continuous lighting. There is no view-keyed cache.
-template<bool beam=false,bool wideRay=false>
-static inline Glow glow(const Sky& s,V pos,V sun,I kind,I turn,F x,F y,F z,Mask m,F size=0,F upRay=0,F aperture=0){
+struct SunDirections {F up,elevation;I bearing[2],offsets[4];F weights[4];};
+static inline SunDirections sunDirections(V pos,V sun,I turn){
     const V up=norm(pos),side=cross(Sky::axes().pole,up);
     const V east=side*(1.f/sqrtF(hi(1.e-14f,dot(side,side)))),north=cross(up,east);
     const F sunUp=hi(dot(sun,up),0.f);
@@ -889,10 +929,15 @@ static inline Glow glow(const Sky& s,V pos,V sun,I kind,I turn,F x,F y,F z,Mask 
     const F blend=sat(sel(e>50.f,(90.f-e)*(1/40.f),sel(e>22.f,(50.f-e)*(1/28.f),(22.f-e)*(1/16.f))));
     const I inner=_mm512_mask_mov_epi32(ivec(9),e>22.f,ivec(1));
     const I outer=_mm512_mask_mov_epi32(addi(inner,ivec(8)),e>50.f,ivec(1));
-    const I offsets[4]={_mm512_maskz_mov_epi32(~(e>50.f),muli(addi(inner,i),3)),
+    return {sunUp,e,{i,j},{_mm512_maskz_mov_epi32(~(e>50.f),muli(addi(inner,i),3)),
                         _mm512_maskz_mov_epi32(~(e>50.f),muli(addi(inner,j),3)),
-                        muli(addi(outer,i),3),muli(addi(outer,j),3)};
-    const F weights[4]={(1.f-blend)*(1.f-f),(1.f-blend)*f,blend*(1.f-f),blend*f};
+                        muli(addi(outer,i),3),muli(addi(outer,j),3)},
+            {(1.f-blend)*(1.f-f),(1.f-blend)*f,blend*(1.f-f),blend*f}};
+}
+template<bool beam=false,bool wideRay=false>
+static inline Glow glow(const Sky& s,V pos,V sun,I kind,I turn,F x,F y,F z,Mask m,F size=0,F upRay=0,F aperture=0){
+    const auto rays=sunDirections(pos,sun,turn);
+    const auto& offsets=rays.offsets;const auto& weights=rays.weights;const F sunUp=rays.up;
     auto sample=[&](const uint8_t* data,I start,I N,F scale,Mask active,bool area){
         const I M=area?pick(s.columns_.layers,kind):pick(s.M,kind),wrap=addi(N,ivec(-1));const F X=x*scale-.5f,Y=y*scale-.5f,Z=lo(hi(z*(area?(1.f/Projection::depth):.25f)-.5f,0.f),toF(M)-1.001f),fx=floorF(X),fy=floorF(Y),fz=floorF(Z),u=X-fx,v=Y-fy,w=Z-fz;
         const I first=_mm512_mullo_epi32(_mm512_mullo_epi32(toI(fz),N),N),plane=_mm512_mullo_epi32(N,N),x0=band(toI(fx),wrap),x1=band(toI(fx+1.f),wrap),y0=_mm512_mullo_epi32(band(toI(fy),wrap),N),y1=_mm512_mullo_epi32(band(toI(fy+1.f),wrap),N);
@@ -1030,19 +1075,102 @@ void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,
     if(any(aperture>0.f))walk<true>(eye,eyeHeight,way,sun,width,time,at,rows,to,aperture);
     else walk<false>(eye,eyeHeight,way,sun,width,time,at,rows,to,F(0));
 }
-F shade(V /*eye*/,V pos,F height,V sun,double time){
-    const Sky& s=sky();Round round(s,time);const F mu=hi(dot(pos,sun)*(1/10.f),.04f);F left=1;
-    // Where the ray to the sun meets the base of the clouds: the base of this place, then of that place.
-    for(int deck=0;deck<2;deck++){
-        F far=0,u,v;V at=pos;stand(s,round,at,0xffff,u,v);far=hi(0.f,round.at(deck,0,0xffff).q[13]+sea-height)/mu;at=pos+sun*far;stand(s,round,at,0xffff,u,v);F best=1;
-        for(int k=0;k<4;k++){
-            const F dx=absF(u-float(k&1)),dy=absF(v-float(k>>1)),off=hi(dx,dy)-.5f;const Mask by=off<widest;if(!by)continue;
-            const auto& q=round.at(deck,k,by);const Mask in=by&q.there&(off<pick(s.fade,q.kind))&~(q.oneX&(dx>.5f))&~(q.oneY&(dy>.5f));if(!in)continue;const V rel=at-V(q.q[0],q.q[1],q.q[2]);const F x=dot(rel,V(q.q[3],q.q[4],q.q[5])),y=dot(rel,q.side);
-            const F tx=x+q.q[6]+q.q[8]*round.since,ty=y+q.q[7]+q.q[9]*round.since,z=pick(s.inside,q.kind)+hi(0.f,height-sea-q.q[13])*q.q[14];
-            const Mask under=in&(z<toF(pick(s.m,q.kind)));if(!under)continue;const F l=glow<true>(s,at,sun,q.kind,q.turn,tx,ty,z,under).straight,stay=sat(1.f-gone(s,round,deck,k,tx,ty,u,v,off,under)*(1/90.f)),l2=l*l,l8=sq(sq(l2));
-            best=sel(under,lo(best,mix(F(1),l8,stay)),best);
+// A stored sun direction reaches a different point at the cloud base.
+// Align each of the four beams at the vertical centroid of extinction
+// before averaging. A missing cloud cannot cut a square out of another's
+// shadow, and the same column owns both the light and its support.
+static inline F beamThrough(const Sky& s,V at,V sun,const Round::Held& q,F x,F y,F z,Mask under){
+    const auto rays=sunDirections(at,sun,q.turn);
+    const I kind=q.kind,N=pick(s.N,kind),M=pick(s.M,kind),wrap=addi(N,ivec(-1)),start=pick(s.light,kind);
+    const F Z=lo(hi(z*.25f-.5f,0.f),toF(M)-1.001f),fz=floorF(Z),w=Z-fz;
+    const I plane=_mm512_mullo_epi32(N,N),first=_mm512_mullo_epi32(toI(fz),plane);
+    const F above=hi(0.f,pick(s.massCentre,kind)+pick(s.inside,kind)-z);
+    const F lift=above*pick(s.step,kind)/hi(pick(s.wide,kind),1.e-6f)*.25f;
+    // The azimuths are eighths of a turn. Slopes are cotangents of the
+    // elevations in SkyTile::sun (zenith, 50, 22 and 6 degrees).
+    alignas(64) static constexpr float east[16]={1,.7071067812f,0,-.7071067812f,-1,-.7071067812f,0,.7071067812f};
+    alignas(64) static constexpr float north[16]={0,.7071067812f,1,.7071067812f,0,-.7071067812f,-1,-.7071067812f};
+    const F e=rays.elevation;
+    const F nearSlope=sel(e>50.f,F(0),sel(e>22.f,F(.8390996312f),F(2.475086853f)));
+    const F farSlope=sel(e>50.f,F(.8390996312f),sel(e>22.f,F(2.475086853f),F(9.514364454f)));
+    F pass=0;
+    for(int j=0;j<4;j++){
+        const I bearing=rays.bearing[j&1];
+        const F d=lift*(j&2?farSlope:nearSlope);
+        const F X=x*.25f-.5f-d*pick(east,bearing),Y=y*.25f-.5f-d*pick(north,bearing);
+        const F fx=floorF(X),fy=floorF(Y),u=X-fx,v=Y-fy;
+        const I x0=band(toI(fx),wrap),x1=band(toI(fx+1.f),wrap);
+        const I y0=_mm512_mullo_epi32(band(toI(fy),wrap),N),y1=_mm512_mullo_epi32(band(toI(fy+1.f),wrap),N);
+        F lost=0;
+        for(int k=0;k<8;k++){
+            const I cell=addi(addi(first,k&4?plane:ivec(0)),addi(k&2?y1:y0,k&1?x1:x0));
+            const I word=_mm512_mask_i32gather_epi32(ivec(0),under,addi(addi(start,muli(cell,77)),rays.offsets[j]),s.data,1);
+            // The archive stores the eighth root of transmission. Decode
+            // each sample before the spatial and angular reductions.
+            const F t=byte(word,0)*(1.f/255.f);
+            const F weight=(k&1?u:1.f-u)*(k&2?v:1.f-v)*(k&4?w:1.f-w);
+            lost=lost+weight*(1.f-sq(sq(sq(t))));
         }
-        left=left*best;
+        pass=pass+rays.weights[j]*sat(1.f-lost);
+    }
+    return pass;
+}
+F shade(V /*eye*/,V pos,F height,V sun,double time){
+    const Sky& s=sky();Round round(s,time);
+    const F mu=hi(dot(pos,sun)*.1f,.04f);
+    F u,v;stand(s,round,pos,0xffff,u,v);
+    // Interpolate the receiving area's cloud height across the same
+    // footprint as find(). Choosing one corner moves a shadow abruptly
+    // whenever that corner changes, even far inside the new cell.
+    const F a=sat(.5f+(u-.5f)*(.5f/widest)),b=sat(.5f+(v-.5f)*(.5f/widest));
+    F centre[2]={F(0),F(0)};
+    for(int k=0;k<4;k++){
+        const F weight=(k&1?a:1.f-a)*(k&2?b:1.f-b);
+        const Mask live=weight>0.f;if(!live)continue;
+        for(int deck=0;deck<2;deck++){
+            const auto& q=round.at(deck,k,live);
+            const F rise=mask(pick(s.massCentre,q.kind)/hi(F(1),q.q[14]),q.there);
+            centre[deck]=centre[deck]+weight*(q.q[13]+rise);
+        }
+    }
+    F left=1;
+    for(int deck=0;deck<2;deck++){
+        const V at=pos+sun*(hi(0.f,centre[deck]+sea-height)/mu);
+        stand(s,round,at,0xffff,u,v);
+        F best=1,taken=0,shares=0;
+        for(int k=0;k<4;k++){
+            const F dx=absF(u-float(k&1)),dy=absF(v-float(k>>1)),off=hi(dx,dy)-.5f;
+            const Mask by=off<widest;if(!by)continue;
+            const auto& q=round.at(deck,k,by);
+            const Mask sheet=~(pick(s.soft,q.kind)<widest);
+            const Mask duplicate=(q.oneX&(dx>.5f))|(q.oneY&(dy>.5f));
+            const Mask in=by&q.there&(off<pick(s.fade,q.kind))&(~duplicate|sheet);
+            if(!in)continue;
+            const F z=pick(s.inside,q.kind)+hi(0.f,height-sea-q.q[13])*q.q[14];
+            const Mask under=in&(z<toF(pick(s.m,q.kind)));if(!under)continue;
+            const V rel=at-V(q.q[0],q.q[1],q.q[2]);
+            const F x=dot(rel,V(q.q[3],q.q[4],q.q[5]))+q.q[6]+q.q[8]*round.since;
+            const F y=dot(rel,q.side)+q.q[7]+q.q[9]*round.since;
+            const F stay=gone<true>(s,round,deck,k,x,y,u,v,off,under);
+            const F clear=sat(1.f+.5f*(z-4.f*toF(pick(s.M,q.kind))));
+            F flux=mix(mix(F(1),beamThrough(s,at,sun,q,x,y,z,under),stay),F(1),clear);
+            if(deck){
+                // Ice changes extinction by the square of the amplitude
+                // used in find(). Apply it in optical depth.
+                F much,light;round.veil(under,u,v,mu,much,light);
+                flux=daylight::transmission(hi(0.f,0.f-ln(hi(flux,1.e-24f)))*(much*much));
+            }
+            best=sel(under&~sheet,lo(best,flux),best);
+            if(under&sheet){
+                // A wide sheet may occupy three of the four weather
+                // corners. Weight each corner once, with clear gaps.
+                const F ax=sat(.5f-(dx-.5f)*(.5f/widest)),ay=sat(.5f-(dy-.5f)*(.5f/widest));
+                const F weight=mask(ax*ay,Mask(under&sheet));
+                shares=shares+weight;
+                taken=taken+weight*(1.f-flux);
+            }
+        }
+        left=left*lo(best,1.f-taken/hi(F(1),shares));
     }
     return left;
 }
