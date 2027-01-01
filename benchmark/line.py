@@ -508,7 +508,7 @@ def again(db, who, why, most=AGAIN):
     db.execute("update run set state=iif(tries < ?, 'waiting', 'failed'), vm=null, tries=tries + ?, why=? where flight=? and language=? and n=?", (most, most < math.inf or who[1] == 'check', why, *who))  # what is not the run's fault is no try of it
     db.execute("update run set state='failed', why=? where flight=? and language=? and state='waiting' and exists (select 1 from run as one where one.flight=run.flight and one.language=run.language and one.n=0 and one.state='failed')", (why, *who[:2]))
     if db.execute("select 1 from run where flight=? and language=? and n=? and n=0 and language='cpp' and state='failed'", who).fetchone():
-        db.execute("update run set state='failed', why='there are no right pictures to compare with: ' || ? where flight=? and state='waiting' and n >= 0", (why, who[0]))
+        db.execute("update run set state='failed', why='there are no right pictures to compare with: ' || ? where flight=? and state='waiting' and language != 'check' and n >= 0", (why, who[0]))
 
 
 def alone(db, job):

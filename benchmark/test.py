@@ -109,6 +109,17 @@ def found(version):
 
 assert line.state(db)['brought'] == 0, 'the keeper reads this'
 check('t', trial=True), check('a'), check('b')
+# A checked program records its own reference frames. A failure in the
+# concurrent language round can only cancel its dependent timings.
+db.execute("savepoint unrelated")
+db.execute("insert into run(flight,language,n,tries) values('f','cpp',0,2)")
+db.execute("insert into run(flight,language,n) values('f','other',0)")
+line.again(db, ('f', 'cpp', 0), 'its VM went silent')
+assert db.execute("select count(*) from run where flight='f' and state='failed' and language!='check'").fetchone()[0] == 2
+assert db.execute("select count(*) from run where flight='f' and state='waiting' and language='check'").fetchone()[0] == 3
+assert found('a')['flown'] == 0
+db.execute("rollback to unrelated")
+db.execute("release unrelated")
 assert collections.Counter(fly(f'vm{i}', over=False)[0] for i in range(6)) == {'a': 3, 'b': 3}, 'two checks share the VMs evenly'
 assert fly('holds', holds=['b'], over=False)[0] == 'b', 'a VM stays with the version whose program it holds'
 assert [fly(f'more{i}', over=False)[0] for i in range(5)].count('t') == 0 and fly('last', over=False)[0] == 't', 'a trial comes last'
