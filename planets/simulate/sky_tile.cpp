@@ -2,6 +2,7 @@
 // Makes a tile for drawing (sky_tile.hpp) from a grown sky (skies.cpp).
 #include "skies.hpp"
 #include "sky_tile.hpp"
+#include "ice_settling.hpp"
 using namespace cw;
 struct Dice { uint64_t s; float operator()() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return float((s >> 40) + 1) * (1.f / 16777217.f); } };
 int main(int argc, char** argv) {
@@ -40,6 +41,7 @@ int main(int argc, char** argv) {
     const int64_t a = t.at(i, j, l); const float v = loss(i, j, l); t.thick[a] = int8_t(std::copysign(std::min(std::round(127 * std::sqrt(std::fabs(v) / h.most)), 127.f), v)); e[a] = std::max(v, 0.f);
     if (h.rainy) { const float r = falls(i, j, l); t.rain[a] = int8_t(std::min(std::round(127 * std::sqrt(r / (h.most * .01f))), 127.f)); e[a] += r; }
   }
+  if (std::string(kind.name)=="cirrus") disperse(*b,t,e);
   b.reset(); printf("cover %.2f, base %.0f m, top %.0f m, thickest %.3f per m, rain %.4f\n", h.cover, h.base, h.top, most, wet); fflush(stdout);
   // The light: photons go straight until they meet a drop, turn as large drops turn light, and go on until they leave through the top or the floor.
   const int64_t N = n / k, M = m / k; std::vector<float> peak(size_t(N * N * M), 0.f), all(peak.size(), 0.f);

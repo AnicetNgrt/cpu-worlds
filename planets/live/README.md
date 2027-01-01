@@ -105,6 +105,15 @@ make cloud_ground mesoscale ridge_cloud sky_mixing cloud_prefix
 python3 live/pelagos_fronts.py d7800cf8b034332e-skies-of-pelagos.near weather-15776.bin skies-of-pelagos.near --data "$CPUW_DATA"
 ```
 
+The [convection recipe](pelagos_convection.py) uses that forecast as its input. It keeps the weather map and six other cloud types intact. It grows separate land and marine boundary layers using variations in vapour, surface energy exchange and wind shear. Clouds of different areas lose cover according to their peak optical depth within each size class. In the high layer, ice settles through winds that change with height. A distribution of crystal fall speeds spreads its optical cross section while preserving the unquantised column integral over the whole periodic box.
+
+Each simulation advances on three grids covering the same 30.7 km square. The final horizontal cells are about 60 m wide. The simulations, crystal transport and 25 photon fields run on the build machine. The game reads the same volume format and uses the forecast to place and advect the clouds. For a faster rebuild, pass `--tiles DIR` with the three verified simulation outputs `land.sky`, `marine.sky` and `cirrus.sky`.
+
+```sh
+make ridge_cloud sky_mixing cloud_prefix
+python3 live/pelagos_convection.py skies-of-pelagos.near convection.near
+```
+
 For experiments with new simulations, run the underlying programs directly.
 
 ```sh

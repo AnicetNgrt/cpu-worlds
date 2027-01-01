@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Regrow three Pelagos cloud volumes and replace them in the verified forecast."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from pelagos_fronts import RESULT as FORECAST
+from pelagos_sky import checked
+
+
+# (solver profile, atlas slot, vertical cells, cumulative model minutes,
+#  SHA-256 of the .sky containing extinction, rain and 25 photon fields).
+DECKS = (
+    ("land", "fair", (40, 64, 108), (52, 78, 90), "c7f50f222cab8a915357e34ca424c3ae7735c7726cac9f59aa1437365bf58ac4"),
+    ("marine", "trade", (40, 64, 96), (42, 62, 74), "cb14a8ef5afd3d27dc0ed30d57c448ba4a9f997dc6995146f9e4fcbb83037057"),
+    ("cirrus", "ice", (32, 44, 40), (18, 30, 40), "a28caacaca3493f9d963a364952b88e078f1d16deaa00a672318e0a02ad891b1"),
+)
+RESULT = "13a75d2fc164eb626b36cc55e5609f12276ee6c5adda9f62fdbf8d4109ae8550"
+
+
+def integrate(executables, work, name, heights, times, tile):
+    # All three grids cover the same physical box. Refine both horizontal
+    # axes, interpolate the vertical state, then continue integrating.
+    folder = work / name
+    solver = executables / "skies_layer"
+    subprocess.run([solver, name, "start", folder, "128", str(heights[0]), "8",
+                    str(times[0])], check=True)
+    for level, before, after, height in zip((9, 10), times, times[1:], heights[1:]):
+        subprocess.run([solver, name, "finer", folder, str(before), str(height),
+                        str(after - before)], check=True)
+        folder = work / f"{folder.name}-{level}"
+    subprocess.run([executables / "sky_layer", name, folder, str(times[-1]),
+                    tile, "384"], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("forecast", type=Path, help="result of pelagos_fronts.py")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--bin", type=Path, default=Path(__file__).resolve().parents[1] / "build")
+    parser.add_argument("--tiles", type=Path,
+                        help="read verified land.sky, marine.sky and cirrus.sky instead of growing them")
+    args = parser.parse_args()
+    binaries = args.bin.resolve()
+    source = checked(args.forecast, FORECAST)
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
+        work = Path(tmp)
+        for name, slot, heights, times, expected in DECKS:
+            tile = (args.tiles or work) / f"{name}.sky"
+            if not args.tiles:
+                integrate(binaries, work, name, heights, times, tile)
+            atlas = work / f"{name}.near"
+            subprocess.run([binaries / "sky_mixing", source, atlas, slot, checked(tile, expected)],
+                           check=True)
+            source = atlas
+        checked(source, RESULT)
+        subprocess.run([binaries / "cloud_prefix"], check=True,
+                       env=dict(os.environ, PERI_NEAR_SKY=str(source.resolve())))
+        os.link(source, args.output)
+    print(f"{RESULT}  {args.output}")
+
+
+if __name__ == "__main__":
+    main()

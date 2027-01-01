@@ -12,7 +12,7 @@ enum { TRADE, FAIR, STREETS, TOWERS, STORM, CLOSED, OPEN, LAYER, ICE, KINDS_, NO
 static const char* NAMES[] = {"trade", "fair", "streets", "towers", "storm", "closed", "open", "layer", "ice"};
 struct Out { FILE* f; int64_t at = 0; void put(const void* p, size_t n) { if (fwrite(p, 1, n, f) != n) { perror("near_sky"); exit(1); } at += int64_t(n); } void even() { static const char zero[4096] = {}; if (at % 4096) put(zero, size_t(4096 - at % 4096)); } };
 // Which columns belong to one cloud: every column goes up to the thicker neighbour; hills whose saddle is higher than half of the lower one are one cloud.
-static std::vector<uint8_t> clouds(const SkyTile& t, const NearKind& k) {
+static std::vector<uint8_t> clouds(const SkyTile& t, const NearKind& k, bool mixedLayer = false) {
   const int N = k.N, w = N - 1, W = t.head.wider; std::vector<float> deep(size_t(N * N), 0.f), top(deep.size(), 0.f);
   for (int z = 0; z < t.head.m; z++) for (int y = 0; y < t.head.n; y++) for (int x = 0; x < t.head.n; x++) { const float v = float(t.thick[t.at(x, y, z)]); if (v <= 0) continue; const size_t c = size_t(y / W * N + x / W); deep[c] += v * v / 16129 * k.most * k.step / float(W * W); top[c] = std::max(top[c], (float(z) + 1) * k.step + k.floor); }
   std::vector<int> order(deep.size()), own(deep.size(), -1), up(deep.size()); std::iota(order.begin(), order.end(), 0); std::iota(up.begin(), up.end(), 0); std::sort(order.begin(), order.end(), [&](int a, int b) { return deep[size_t(a)] != deep[size_t(b)] ? deep[size_t(a)] > deep[size_t(b)] : a < b; });
@@ -22,8 +22,41 @@ static std::vector<uint8_t> clouds(const SkyTile& t, const NearKind& k) {
   struct Cloud { double x = 0, y = 0, weight = 0; int many = 0; float top = 0; }; std::map<int, Cloud> all;
   auto off = [&](int a, int b) { return ((a - b + N / 2) & w) - N / 2; };
   for (int c : order) if (own[size_t(c)] >= 0) { const int r = own[size_t(c)] = root(own[size_t(c)]); Cloud& q = all[r]; const double d = deep[size_t(c)]; q.x += d * off(c % N, r % N); q.y += d * off(c / N, r / N); q.weight += d; q.many++; q.top = std::max(q.top, top[size_t(c)]); }
-  // Large clouds outlive small ones, with some chance.
-  std::vector<std::pair<double, int>> line; double covered = 0; for (auto& [r, q] : all) line.push_back({std::log(double(q.many)) + 1.2 * disturbance(9, 0, r % N, r / N), r}), covered += q.many; std::sort(line.rbegin(), line.rend()); std::map<int, uint8_t> rank; double sum = 0; for (auto& [s, r] : line) { rank[r] = uint8_t(std::min(254.0, 255 * (sum + .5 * all[r].many) / covered)); sum += all[r].many; }
+  // At low cover a single size ranking retains the same few largest
+  // thermals in every weather square. Thin each octave of cloud area
+  // independently instead. Within an octave, the thickest cores survive
+  // drying longest. The retained share is measured by area, not count.
+  std::vector<std::pair<double, int>> line;
+  double covered=0;
+  if (mixedLayer) {
+    std::map<int, std::vector<int>> groups;
+    for (const auto& [r,q] : all) groups[int(std::log2(q.many))].push_back(r);
+    for (auto& [size,group] : groups) {
+      std::sort(group.begin(),group.end(),[&](int a,int b) {
+        return deep[a]!=deep[b] ? deep[a]<deep[b] : a<b;
+      });
+      double area=0, below=0;
+      for (int r:group) area+=all[r].many;
+      for (int r:group) {
+        const double a=all[r].many;
+        line.emplace_back((below+.5*a)/area,r);
+        below+=a;
+      }
+      covered+=area;
+    }
+  } else {
+    for (const auto& [r,q]:all) {
+      line.emplace_back(std::log(double(q.many))+1.2*disturbance(9,0,r%N,r/N),r);
+      covered+=q.many;
+    }
+  }
+  std::sort(line.rbegin(),line.rend());
+  std::map<int,uint8_t> rank;
+  double sum=0;
+  for (const auto& [s,r]:line) {
+    rank[r]=uint8_t(std::min(254.0,255*(sum+.5*all[r].many)/covered));
+    sum+=all[r].many;
+  }
   // Where most of the sky is covered there are no single clouds: the thinnest places clear first.
   if (k.cover > .6f) {
     std::vector<float> soft(deep.size()); auto at = [&](int x, int y) { return std::min(deep[size_t((y & w) * N + (x & w))], 200.f); };
@@ -71,7 +104,7 @@ static std::vector<double> seen(const SkyTile& t, const NearKind& k, const std::
 }
 
 static void packVolume(Out& out, NearHead& head, int id, const SkyTile& t,
-                       std::vector<double>& distribution, double& depth) {
+                       std::vector<double>& distribution, double& depth, bool mixedLayer = false) {
     const double cell = RADIUS[PELAGOS] * M_PI / 2 / double(head.weather);
     NearKind& k = head.kind[id]; k.n = t.head.n; k.m = t.head.m; k.wide = t.head.wide; k.step = t.head.step; k.floor = t.head.floor - t.head.base; k.most = t.head.most; k.cover = t.head.cover; k.high = t.head.top - t.head.base; if (k.cover > .6f) k.cover = 1; k.span = int32_t(std::lround(double(k.n) * k.wide / cell)); k.N = k.n / t.head.wider; k.M = k.m / t.head.wider;
     printf("%s: %d weather cells wide, cover %.2f,", NAMES[id], k.span, k.cover); std::vector<int8_t> c(t.thick.size() * 2); for (size_t q = 0; q < t.thick.size(); q++) c[2 * q] = t.thick[q], c[2 * q + 1] = t.rain.empty() ? int8_t(0) : t.rain[q];
@@ -93,5 +126,5 @@ static void packVolume(Out& out, NearHead& head, int id, const SkyTile& t,
       out.even(); k.bricks[l] = out.at; out.put(place.data(), place.size() * 4); out.even(); k.cells[l] = out.at; out.put(cells.data(), cells.size()); kept += cells.size(); k.levels = l + 1;
     }
     if (id == TOWERS) { out.even(); head.eddies = out.at; const auto e = eddies(t); out.put(e.data(), e.size()); }
-    out.even(); k.light = out.at; out.put(t.light.data(), t.light.size()); out.even(); k.columns = out.at; const auto col = clouds(t, k); out.put(col.data(), col.size()); distribution = seen(t, k, col, depth); for (int want = 1, c = 1; want < 256; want++) { while (c < COVERS && distribution[size_t(c)] < want / 255.0) c++; const double a = distribution[size_t(c - 1)], b = distribution[size_t(c)]; k.need[want] = uint8_t(std::lround(255 * (c - 1 + (b > a ? std::clamp((want / 255.0 - a) / (b - a), 0.0, 1.0) : 1)) / COVERS)); } printf(" seen %.2f to %.2f, depth %.1f,", distribution[COVERS / 2], distribution[COVERS], depth); printf(" cells %.0f MB, light %.0f MB\n", double(kept) / 1e6, double(t.light.size()) / 1e6); fflush(stdout);
+    out.even(); k.light = out.at; out.put(t.light.data(), t.light.size()); out.even(); k.columns = out.at; const auto col = clouds(t, k, mixedLayer); out.put(col.data(), col.size()); distribution = seen(t, k, col, depth); for (int want = 1, c = 1; want < 256; want++) { while (c < COVERS && distribution[size_t(c)] < want / 255.0) c++; const double a = distribution[size_t(c - 1)], b = distribution[size_t(c)]; k.need[want] = uint8_t(std::lround(255 * (c - 1 + (b > a ? std::clamp((want / 255.0 - a) / (b - a), 0.0, 1.0) : 1)) / COVERS)); } printf(" seen %.2f to %.2f, depth %.1f,", distribution[COVERS / 2], distribution[COVERS], depth); printf(" cells %.0f MB, light %.0f MB\n", double(kept) / 1e6, double(t.light.size()) / 1e6); fflush(stdout);
 }

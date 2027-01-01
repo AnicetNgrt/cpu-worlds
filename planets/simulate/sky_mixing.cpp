@@ -1,6 +1,6 @@
 // Apply once to a released Pelagos atlas, before or after building the weather map.
 // g++ -std=c++17 -O3 -ffp-contract=off -fopenmp sky_mixing.cpp -o sky_mixing
-// sky_mixing input.near output.near
+// sky_mixing input.near output.near [fair|trade|ice replacement.sky]
 // Precompute the small turbulent displacements on a periodic 3-D grid. The
 // cloud atlas supplies the measured fine moisture fluctuations, at 5 m. Folded
 // copies do not survive a sequence of incompressible shear flows. Each flow
@@ -14,8 +14,9 @@
 #include <vector>
 #include <cstdint>
 #include <cstring>
-#include "near_sky.hpp"
-#include "sky_tile.hpp"
+#include <fstream>
+#include <memory>
+#include "near_volume.hpp"
 using namespace cw;
 namespace {
 constexpr int N=EDDY, mask=N-1;
@@ -192,6 +193,29 @@ void lift(const NearKind& k,uint8_t* file,uint32_t seed,float metres){
   }
   pack(k,file,std::move(d));
 }
+void iceCover(NearKind& k,const Volume& f){
+  const int m=k.m,plane=k.n*k.n;
+  // Solve the same 20 percent direct-beam attenuation test as near_sky.cpp
+  // for every column, then invert its distribution for all 256 cover values.
+  Field threshold(plane);
+  #pragma omp parallel for
+  for(int j=0;j<plane;j++){
+    float a=-24.f,b=128.f;
+    for(int it=0;it<12;it++){
+      const float mid=.5f*(a+b);float depth=0;
+      for(int i=j;i<m*plane;i+=plane)depth+=optical(f[i]-mid);
+      if(depth*k.most*k.step/(127*127)>=.2231f)a=mid;else b=mid;
+    }
+    threshold[j]=.5f*(a+b);
+  }
+  std::sort(threshold.begin(),threshold.end());
+  k.need[0]=0;
+  for(int i=1;i<256;i++){
+    const float deficit=threshold[(plane-1)*(255-i)/255];
+    const float rank=1.f-(deficit>0.f?std::sqrt(deficit/128.f):deficit/24.f);
+    k.need[i]=uint8_t(std::lround(127.5f*rank));
+  }
+}
 // Steady falling ice in a sheared wind. A fraction sublimates on each
 // descent, replaced by crystals at the simulated source. The cloud trails
 // move with their own air mass at draw time.
@@ -246,26 +270,7 @@ void ice(NearKind& k,uint8_t* file){
     const float dry=std::max(0.f,1.f-r/6.f)*std::min(float(f[i]),0.f)*.7f;
     f[i]=i<plane||i>=plane*(m-1)?-EDGE:int8_t(std::clamp(std::lround(r+dry),-127l,127l));
   }
-  // Solve the same 20 percent direct-beam attenuation test as near_sky.cpp
-  // for every column, then invert its distribution for all 256 cover values.
-  Field threshold(plane);
-  #pragma omp parallel for
-  for(int j=0;j<plane;j++){
-    float a=-24.f,b=128.f;
-    for(int it=0;it<12;it++){
-      const float mid=.5f*(a+b);float depth=0;
-      for(int i=j;i<m*plane;i+=plane)depth+=optical(f[i]-mid);
-      if(depth*k.most*k.step/(127*127)>=.2231f)a=mid;else b=mid;
-    }
-    threshold[j]=.5f*(a+b);
-  }
-  std::sort(threshold.begin(),threshold.end());
-  k.need[0]=0;
-  for(int i=1;i<256;i++){
-    const float deficit=threshold[(plane-1)*(255-i)/255];
-    const float rank=1.f-(deficit>0.f?std::sqrt(deficit/128.f):deficit/24.f);
-    k.need[i]=uint8_t(std::lround(127.5f*rank));
-  }
+  iceCover(k,f);
   pack(k,file,std::move(f));
 }
 // Mean single scattering at 4^3 cell resolution. A parallel bundle starts at the
@@ -332,7 +337,7 @@ static void solar(const NearKind& k,uint8_t* file){
 void require(bool ok){
   if(!ok)throw std::runtime_error("expected a complete CWNEAR05 Pelagos sky");
 }
-void check(const NearHead& h,const uint8_t* file){
+void check(const NearHead& h,const uint8_t* file,bool packed=false){
   auto range=[&](int64_t start,int64_t count){require(start>=int64_t(sizeof h)&&count>=0&&start<=h.map-count);};
   range(h.eddies,N*N*N);
   require(h.kind[0].n&&h.kind[1].n&&h.kind[2].n);
@@ -340,6 +345,7 @@ void check(const NearHead& h,const uint8_t* file){
     const NearKind& k=h.kind[id];if(!k.n)continue;
     require((k.n==256||k.n==512)&&k.m>=4&&k.m<=256&&k.N==k.n/4&&k.M==k.m/4&&k.m%4==0&&k.levels==6);
     require(k.step>0&&k.step<500&&k.wide>1&&k.wide<500&&k.most>0&&k.most<1);
+    range(k.columns,int64_t(k.N)*k.N*4);
     range(k.light,int64_t(k.N)*k.N*k.M*SkyTile::LIGHTS);
     int m=k.m;
     for(int l=0;l<k.levels;l++,m=(m+1)/2){
@@ -347,22 +353,12 @@ void check(const NearHead& h,const uint8_t* file){
       range(k.bricks[l],4*count);require(k.bricks[l]%4==0);
       auto* block=reinterpret_cast<const int32_t*>(file+k.bricks[l]);
       int used=0;
-      for(int q=0;q<count;q++)if(block[q]>=0)require(block[q]==used++);else require(id!=8);
+      for(int q=0;q<count;q++)if(block[q]>=0)require(block[q]==used++);else require(id!=ICE||packed);
       range(k.cells[l],int64_t(used)*bytesPerBrick);
     }
   }
 }
-} // namespace
-int main(int argc,char** argv)try{
-  if(argc!=3)return std::fprintf(stderr,"sky_mixing input.near output.near\n"),2;
-  FILE* in=std::fopen(argv[1],"rb");if(!in)return std::perror(argv[1]),1;
-  NearHead h{};
-  require(std::fread(&h,sizeof h,1,in)==1&&!std::memcmp(h.magic,"CWNEAR05",8));
-  require(h.kinds==9&&h.weather==1024&&h.kind[8].n==512&&h.kind[8].m==28&&h.map>0&&h.map<(1LL<<30));
-  require(h.bytes==h.map+6LL*h.weather*h.weather*int64_t(sizeof(NearPlace)));
-  std::vector<uint8_t> data(h.bytes);std::rewind(in);
-  require(std::fread(data.data(),1,data.size(),in)==data.size()&&std::fgetc(in)==EOF);
-  std::fclose(in);check(h,data.data());
+void mix(NearHead& h,std::vector<uint8_t>& data){
   refine(reinterpret_cast<int8_t*>(data.data()+h.eddies));
   ice(h.kind[8],data.data());
   // Standard deviations of base displacement in metres for trade, fair
@@ -389,6 +385,76 @@ int main(int argc,char** argv)try{
       for(auto& q:t.need)q=std::min(q,uint8_t(128));
     solar(t,data.data());
   }
+}
+// Rebuild just one simulated deck in a finished atlas. All offsets are
+// absolute, including the eddy volume inside the tower record. Neither the
+// existing volumes nor the weather map pass through a second mixing step.
+void adjust(NearKind& k,int64_t delta){
+  for(int l=0;l<k.levels;l++){k.bricks[l]+=delta;k.cells[l]+=delta;}
+  k.light+=delta;k.columns+=delta;
+}
+void replace(NearHead& h,std::vector<uint8_t>& data,int id,const char* path){
+  std::ifstream input(path,std::ios::binary);
+  SkyTile::Head t{};
+  require(bool(input.read(reinterpret_cast<char*>(&t),sizeof t))&&!std::memcmp(t.magic,"CWSKY001",8));
+  require((t.n==256||t.n==512)&&t.m>=8&&t.m<=256&&t.m%4==0&&t.wider==4&&(t.rainy==0||t.rainy==1));
+  require(t.step>0&&t.step<500&&t.wide>1&&t.wide<500&&t.most>0&&t.most<1);
+  require(t.cover>0&&t.cover<=1&&t.base>=t.floor&&t.top>t.base&&t.top<=t.floor+t.step*t.m+.01f);
+  require(id==ICE||t.cover<.6f);
+  const int64_t count=int64_t(t.n)*t.n*t.m;
+  input.seekg(0,std::ios::end);
+  require(input.tellg()==int64_t(sizeof t)+count*(1+t.rainy)+count/64*SkyTile::LIGHTS);
+  const auto tile=SkyTile::read(path);
+
+  auto& k=h.kind[id];
+  const int64_t begin=k.bricks[0];
+  const int64_t end=(k.columns+4LL*k.N*k.N+4095)&~4095LL;
+  require(k.n&&begin>=int64_t(sizeof h)&&begin<end&&end<=h.map&&begin%4096==0);
+  require(h.eddies>=end||h.eddies+N*N*N<=begin);
+  for(const auto& q:h.kind)if(q.n&&(&q!=&k))
+    require(q.bricks[0]>=end||q.columns+4LL*q.N*q.N<=begin);
+
+  // The new section starts at a page boundary. Pack relative to zero,
+  // then move it and all following sections to their final positions.
+  std::unique_ptr<FILE,int(*)(FILE*)> temp(std::tmpfile(),std::fclose);
+  require(bool(temp));
+  Out out{temp.get()};
+  k={};
+  std::vector<double> curve;double depth=0;
+  packVolume(out,h,id,tile,curve,depth,id!=ICE);
+  out.even();
+  require(k.span==1||k.span==2||k.span==4);
+  if(id==ICE)iceCover(k,tile.thick);
+  else for(auto& q:k.need)q=std::min(q,uint8_t(128));
+  const int64_t delta=begin+out.at-end;
+  require(h.map+delta<(1LL<<30));
+  if(delta>0)data.resize(h.bytes+delta);
+  std::memmove(data.data()+end+delta,data.data()+end,h.bytes-end);
+  if(delta<0)data.resize(h.bytes+delta);
+  std::rewind(temp.get());
+  require(std::fread(data.data()+begin,1,out.at,temp.get())==size_t(out.at));
+  for(auto& q:h.kind)if(q.n&&q.bricks[0]>=end)adjust(q,delta);
+  adjust(k,begin);
+  if(h.eddies>=end)h.eddies+=delta;
+  h.map+=delta;h.bytes+=delta;
+  check(h,data.data(),true);
+  solar(k,data.data());
+}
+} // namespace
+int main(int argc,char** argv)try{
+  int id=-1;
+  if(argc==5)for(int slot:{TRADE,FAIR,ICE})if(!std::strcmp(argv[3],NAMES[slot]))id=slot;
+  if(argc!=3&&id<0)return std::fprintf(stderr,"sky_mixing input.near output.near [fair|trade|ice replacement.sky]\n"),2;
+  FILE* in=std::fopen(argv[1],"rb");if(!in)return std::perror(argv[1]),1;
+  NearHead h{};
+  require(std::fread(&h,sizeof h,1,in)==1&&!std::memcmp(h.magic,"CWNEAR05",8));
+  require(h.kinds==9&&h.weather==1024&&(id>=0||(h.kind[8].n==512&&h.kind[8].m==28))&&h.map>0&&h.map<(1LL<<30));
+  require(h.bytes==h.map+6LL*h.weather*h.weather*int64_t(sizeof(NearPlace)));
+  std::vector<uint8_t> data(h.bytes);std::rewind(in);
+  require(std::fread(data.data(),1,data.size(),in)==data.size()&&std::fgetc(in)==EOF);
+  std::fclose(in);check(h,data.data(),id>=0);
+  if(id>=0)replace(h,data,id,argv[4]);
+  else mix(h,data);
   std::memcpy(data.data(),&h,sizeof h);
   FILE* out=std::fopen(argv[2],"wbx");if(!out)return std::perror(argv[2]),1;
   const bool written=std::fwrite(data.data(),1,data.size(),out)==data.size();

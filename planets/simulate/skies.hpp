@@ -35,6 +35,14 @@ inline const Kind KINDS[] = {
   {"layer", 2600, 2000, [](double z) { return z < 3950 ? 312 - (3950 - z) * .0045 : z < 4450 ? 312 : z < 4550 ? 312 + (z - 4450) * .025 : 314.5 + (z - 4550) * .005; }, {{0, 3300, 3800, 4450, 4550, 9000}, {.0078, .00665, .0065, .0065, .0026, .0002}}, false, 0, 1, {{0, 3300, 3750, 6000}, {0, 0, 4, 5}}, 0, 0, 0, 0, 1, 60, 0, 1, 2, 0, 0},
   // Ice in fibres: air a little too damp for ice is stirred at 9 to 10 km; its flakes fall for an hour through drier air whose wind is slower the lower.
   {"ice", 6300, 5600, [](double z) { return z < 9000 ? 331 - (9000 - z) * .0045 : z < 10000 ? 331 - (z - 9000) * .0006 : z < 10200 ? 330.4 + (z - 10000) * .02 : 334.4 + (z - 10200) * .008; }, {{0, 7600, 8900, 9000, 10000, 10200}, {.40, .62, .90, 1.22, 1.22, .3}}, true, 0, 1, {{0, 6300, 8300, 11000}, {0, 0, 13, 17}}, 0, 0, 0, 0, 1, 60, 0, 2e-6, 14, 0, 0},
+  // The new boundary conditions have separate names so archived skies
+  // can still be regrown with their original profiles.
+  // Moist daytime boundary layer, with a temperature inversion above.
+  {"land", 0, 4200, [](double z) { return z < 1100 ? 303 : z < 1950 ? 303 + (z - 1100) * .0032 : z < 2375 ? 305.72 + (z - 1950) * .010 : 309.97 + (z - 2375) * .0055; }, {{0, 1100, 1950, 2375, 2800, 5000}, {.01505, .01428, .01172, .0083, .0052, .0020}}, false, 1, 1, {{0, 1000, 2300, 5000}, {3, 5, 8.5, 9.5}}, .0240, 5e-3, 5, .002, 1500, 0, 1e-5, .85e-3, 4.5, 0, 0},
+  // Marine air mixed by the trades beneath subsiding dry air.
+  {"marine", 0, 4000, [](double z) { return 298 + std::max(z-720,0.)*.0055 + std::clamp(z-1680,0.,400.)*.009; }, {{0, 740, 1680, 2080, 3260, 6000}, {.0160, .01393, .0100, .00620, .0024, .0010}}, false, 1, 1, {{0, 600, 2200, 6000}, {-9, -8.6, -6.1, -5}}, .0221, 1.2e-3, .75, .005, 1900, 0, 2.9e-5, 6e-4, -8.4, 0, 0},
+  // Ice in a cold weakly stable layer below a stronger lid.
+  {"cirrus", 6950, 3000, [](double z) { return z < 10600 ? 335 - (10600 - z) * .00385 : z < 12400 ? 335 + (z - 10600) * .0004 : z < 12750 ? 335.72 + (z - 12400) * .020 : 342.72 + (z - 12750) * .008; }, {{0, 9800, 10650, 11100, 12000, 12350}, {.13, .25, .65, 1.135, 1.125, .32}}, true, 0, 1, {{0, 7300, 8100, 8850, 9600, 10800}, {8, 10, 14, 18, 19.5, 20.5}}, 0, 0, 0, 0, 1, 52, 0, 10e-6, 16, 0, 0},
 };
 inline const Kind& kind_of(const std::string& name) { for (const Kind& k : KINDS) if (name == k.name) return k; throw std::runtime_error("no sky of this name: " + name); }
 inline const Kind* chosen = nullptr;
