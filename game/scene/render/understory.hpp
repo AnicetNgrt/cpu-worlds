@@ -1323,7 +1323,7 @@ void duff(Vec root,Vec normal,Vec slope,Vec breeze,float zone,float fade,
         // The address belongs to the planet, also while the eye walks.
         const LeafSeat seat=surveyed<LeafSeat>(px,py,pz,[&]{
             LeafSeat q;
-            Frame pin;pin.init(0,x,y,z);
+            Frame pin;pin.atSite(0,x,y,z);
             if(pin.riverWet>.131f||pin.riverJet>1.f||pin.scalarHeight*1.e6<7790.16||
                pin.layers[10].origin*(1.f-pin.riverCover)>.183f)return q;
             q.radius=planets[0][0]*1.e6+pin.scalarHeight*1.e6;
@@ -1506,7 +1506,7 @@ void duff(Vec root,Vec normal,Vec slope,Vec breeze,float zone,float fade,
             const FlakeSeat seat=surveyed<FlakeSeat>(px,py,pz,[&]{
                 FlakeSeat q;
                 Frame chip;
-                chip.init(0,x,y,z);
+                chip.atSite(0,x,y,z);
                 if(chip.riverWet>.131f||chip.riverJet>1.f)return q;
                 q.head=planets[0][0]*1.e6+chip.scalarHeight*1.e6-clastDepth(chip);
                 q.wet=chip.riverWet;
