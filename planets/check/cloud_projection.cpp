@@ -30,23 +30,24 @@ using namespace peri;
 // Sum the unfiltered column transmission independently in double precision.
 // Include transparent patches, wind wrapping, detached clouds, ice and rain.
 static bool proveRank(const nearsky::Sky& s) {
-    constexpr int stride=nearsky::Projection::depth;
+    constexpr int broad=nearsky::Projection::depth;
     const auto& maps=s.columns_;
-    std::printf("Ranked extinction maps %.3f MiB\n",maps.sigma.size()*4/(1024.*1024.));
-    std::printf("Solar %.3f MiB, total live + capacity %.3f + %.3f MiB\n",s.sunlight_.bytes.size()/(1024.*1024.),(s.sunlight_.bytes.size()+maps.sigma.size()*4)/(1024.*1024.),(s.sunlight_.bytes.capacity()+maps.sigma.capacity()*4)/(1024.*1024.));
+    std::printf("Ranked extinction maps %.3f MiB\n",maps.sigma.size()*sizeof(maps.sigma[0])/(1024.*1024.));
+    std::printf("Solar %.3f MiB, total live + capacity %.3f + %.3f MiB\n",s.sunlight_.bytes.size()/(1024.*1024.),(s.sunlight_.bytes.size()+maps.sigma.size()*sizeof(maps.sigma[0]))/(1024.*1024.),(s.sunlight_.bytes.capacity()+maps.sigma.capacity()*sizeof(maps.sigma[0]))/(1024.*1024.));
     unsigned iceKinds=0;
     for(int y=0;y<s.head.weather;y++)for(int x=0;x<s.head.weather;x++)for(int f=0;f<6;f++)iceKinds|=1u<<(s.place(f,x,y).kind>>4);
     int bad=0,trials=0,columns=0,transitions=0;
     double maxError=0,maxChange=0;
-    for(int k=0;k<s.head.kinds;k++){
+    for(int k=0;k<16;k++){
         if(!maps.enabled[k])continue;
         const auto& q=s.head.kind[k];
         const int W=q.n;
-        const bool ice=(iceKinds>>k)&1;
+        const bool ice=((iceKinds>>k)&1)||s.stratum[k];
         const auto* bricks=(const int32_t*)(s.data+q.bricks[0]);
         const auto* raw=(const int8_t*)(s.data+q.cells[0]);
         const auto* ranks=s.data+q.columns;
         auto cloud=[&](int x,int y,int z,double rank){
+            if(unsigned(x)>=unsigned(W)||unsigned(y)>=unsigned(W)||unsigned(z)>=unsigned(q.m))std::abort();
             const int id=bricks[(z/8*(W/8)+y/8)*(W/8)+x/8];
             if(id<0)return 0.;
             const int off=id*1458+2*((z%8*9+y%8)*9+x%8);
@@ -55,6 +56,12 @@ static bool proveRank(const nearsky::Sky& s) {
             const double t=std::max(0.,signedValue-rank),density=t+16*std::clamp(t*.25,0.,1.);
             const double rain=raw[off+1]*.1*std::clamp(1.-rank/90.,0.,1.);
             return (density*density*(q.cover>=1.f?std::min(t*.05,1.):1.)+rain*rain)*q.most*q.step/(127.*127.);
+        };
+        // Entrainment scales the square root of extinction by c^2
+        // in marked lower layers. Its optical depth scales by c^4.
+        auto retained=[&](double rank){
+            const double c=s.stratum[k]?std::clamp(rank,0.,1.):1.;
+            return (c*c)*(c*c);
         };
         auto rankLoss=[&](int x,int y,double rank){
             const double a=1.-rank;
@@ -73,21 +80,22 @@ static bool proveRank(const nearsky::Sky& s) {
             return value;
         };
         double own=0;
-        for(int octave=0;octave<=maps.last[k];octave++){
-            const int side=nearsky::Projection::width<<octave;
-            const int levels=maps.layers[k];
+        for(int octave=-2;octave<=maps.last[k];octave++){
+            const int side=4<<(octave+2);
+            const int stride=octave<0?4:broad;
+            const int levels=octave<0?q.M:maps.layers[k];
             for(int bin:{0,11,45,65,84,119,127,128,130,135,144}){
                 const double rank=bin<128?2.*bin/255.:1.+(bin-128)/16.;
                 const int samples=std::min(5,std::max(1,512*512/(side*side*20)));
                 for(int test=0;test<samples;test++){
-                    const int x0=((k*137+bin*13+test*11+octave*3)%(W/side))*side;
-                    const int y0=((k*59+bin*3+test*13+octave*5)%(W/side))*side;
+                    const int x0=((k*137+bin*13+test*11+(octave+2)*3)%(W/side))*side;
+                    const int y0=((k*59+bin*3+test*13+(octave+2)*5)%(W/side))*side;
                     std::vector<double> truth(levels);
                     for(int y=y0;y<y0+side;y++)for(int x=x0;x<x0+side;x++){
                         double sum=0;
                         const double minus=rankLoss(x,y,rank);
                         for(int z=q.m-1;z>=0;z--){
-                            sum+=cloud(x,y,z,minus);
+                            sum+=cloud(x,y,z,minus)*retained(rank);
                             if(z%stride==0)truth[z/stride]+=std::exp(-sum);
                         }
                         columns++;
@@ -95,7 +103,7 @@ static bool proveRank(const nearsky::Sky& s) {
                     double back=1.;
                     for(int j=levels-1;j>=0;j--){
                         const auto query=[&](float size,float r){
-                            return nearsky::projected(s,ivec(k),F(x0+.5f*side),F(y0+.5f*side),F((j+.5f)*stride),F(r),F(size),0xffff).v[0];};
+                            return nearsky::footprint(s,ivec(k),F(x0+.5f*side),F(y0+.5f*side),F((j+.5f)*stride),F(r),F(size),0xffff).v[0];};
                         const double t=query(float(side),float(rank));
                         const double dt=q.step*std::min(stride,q.m-j*stride)*1.e-6;
                         back*=std::exp(-t*dt);
@@ -124,7 +132,8 @@ static bool proveRank(const nearsky::Sky& s) {
         std::vector<double> differences;
         constexpr int samples=1600;
         for(int t=0;t<samples;t++){
-            const int side=std::min(q.n,16<<(t%3));
+            const int side=std::min(q.n,4<<(t%5));
+            const int stride=side<16?4:broad;
             const int x0=(rnd()%(W/side))*side,y0=(rnd()%(W/side))*side;
             const int index=rnd()%255;
             const double b=(rnd()&65535)/65536.;
@@ -134,12 +143,12 @@ static bool proveRank(const nearsky::Sky& s) {
             for(int y=y0;y<y0+side;y++)for(int x=x0;x<x0+side;x++){
                 const double minus=rankLoss(x,y,rank);
                 double tau=0.;
-                for(int z=0;z<q.m;z++)tau+=cloud(x,y,z,minus);
+                for(int z=0;z<q.m;z++)tau+=cloud(x,y,z,minus)*retained(rank);
                 original+=std::exp(-tau);
             }
             double tau=0.;
-            for(int j=maps.layers[k]-1;j>=0;j--){
-                const F extinction=nearsky::projected(s,ivec(k),F(x0+.5f*side),F(y0+.5f*side),F((j+.5f)*stride),F(float(rank)),F(float(side)),0xffff);
+            for(int j=(side<16?q.M:maps.layers[k])-1;j>=0;j--){
+                const F extinction=nearsky::footprint(s,ivec(k),F(x0+.5f*side),F(y0+.5f*side),F((j+.5f)*stride),F(float(rank)),F(float(side)),0xffff);
                 tau+=extinction.v[0]*q.step*std::min(stride,q.m-j*stride)*1.e-6;
             }
             const double delta=std::exp(-tau)-original/(side*side);
@@ -160,7 +169,7 @@ static bool proveRank(const nearsky::Sky& s) {
 static bool proveSun(const nearsky::Sky& s){
     constexpr int depth=nearsky::Projection::depth;
     int seen=0,bad=0,maximum=0,alphaChecks=0,alphaErrors=0;
-    for(int k=0;k<s.head.kinds;k++){
+    for(int k=0;k<16;k++){
         if(!s.columns_.enabled[k])continue;
         const auto& q=s.head.kind[k];
         const auto* bricks=reinterpret_cast<const int32_t*>(s.data+q.bricks[0]);
@@ -228,7 +237,7 @@ static bool proveSun(const nearsky::Sky& s){
 // a different weather type in every lane and packets containing one valid ray.
 static bool provePackets(const nearsky::Sky& s){
     std::vector<int> kinds;
-    for(int i=0;i<s.head.kinds;i++)if(s.columns_.enabled[i])kinds.push_back(i);
+    for(int i=0;i<16;i++)if(s.columns_.enabled[i])kinds.push_back(i);
     if(kinds.empty())return false;
     int bad=0,trials=0;
     for(int n=0;n<256;n++){
@@ -240,12 +249,12 @@ static bool provePackets(const nearsky::Sky& s){
             y.v[i]=float(97*i-113*n)+.557f;
             z.v[i]=float((11*n+3*i)%s.head.kind[k].m)+.36f;
             c.v[i]=((i*73+n*23)&255)*(2.f/255.f);
-            size.v[i]=float((13*i+49*n)%1137)+.925f;
+            size.v[i]=float((13*i+49*n)%(n%2?1137:18))+.925f;
         }
         const I all=_mm512_load_si512(kind);
-        F expected=nearsky::projected(s,all,x,y,z,c,size,0xffff);
+        F expected=nearsky::footprint(s,all,x,y,z,c,size,0xffff);
         for(int i=0;i<16;i++){
-            F value=nearsky::projected(s,all,x,y,z,c,size,Mask(1u<<i));
+            F value=nearsky::footprint(s,all,x,y,z,c,size,Mask(1u<<i));
             bad+=!std::isfinite(value.v[i])||value.v[i]!=expected.v[i];
             trials++;
         }
@@ -256,7 +265,7 @@ static bool provePackets(const nearsky::Sky& s){
 
 static bool proveLightPackets(const nearsky::Sky& s){
     std::vector<int> kinds;
-    for(int i=0;i<s.head.kinds;i++)if(s.columns_.enabled[i])kinds.push_back(i);
+    for(int i=0;i<16;i++)if(s.columns_.enabled[i])kinds.push_back(i);
     if(kinds.empty())return false;
     int bad=0,trials=0;
     float worst=0;
@@ -332,10 +341,65 @@ static bool proveScale(){
     return bad==0;
 }
 
+// Rebuild the same source beam after a change, in an otherwise unused
+// slot. Neither a neighboring rank nor an old scene key can supply it.
+static bool proveMutation(){
+    using namespace nearsky;
+    constexpr int n=64,m=32,N=n/4,M=m/4,k=15,bricks=n*n*m/512;
+    Kind q{};q.n=n;q.m=m;q.N=N;q.M=M;q.cover=1.f;q.step=35.f;q.wide=61.f;q.most=.08f;
+    q.bricks[0]=0;q.cells[0]=4*bricks;
+    q.columns=q.cells[0]+1458*bricks;q.light=q.columns+4*N*N;
+    std::vector<uint8_t> data(q.light+77*N*N*M);
+    auto* ids=reinterpret_cast<int32_t*>(data.data());
+    for(int i=0;i<bricks;i++)ids[i]=i;
+    for(int i=0;i<N*N;i++)data[q.columns+4*i+2]=239;
+    for(int i=0;i<bricks*729;i++)data[q.cells[0]+2*i]=uint8_t(-127);
+    double previous[5]={};int trials=0,bad=0;
+    for(int phase=0;phase<5;phase++){
+        const int density=phase==0||phase==4?-127:phase==1?7:34;
+        const int light=phase==3?184:53;
+        std::fill(data.begin()+q.light,data.end(),uint8_t(light));
+        for(int z=4;z<8;z++)for(int y=0;y<4;y++)for(int x=0;x<4;x++)data[q.cells[0]+2*((z*9+y)*9+x)]=uint8_t(density);
+        Sky s(nullptr);s.head.kind[k]=q;s.n[k]=n;s.m[k]=m;s.M[k]=M;s.step[k]=q.step*1.e-6f;
+        const bool continuous=Sky::humidity(q,data.data());
+        if(!continuous)return false;
+        s.columns_.build(k,q,s.inner_.build(k,q,data.data(),continuous,continuous));s.inner_.seal();
+        s.sunlight_.build(k,q,data.data());
+        const double t=std::max(0,density),amp=t+std::min(16.,4.*t);
+        const double tau=q.step*q.most*4*amp*amp*std::min(1.,t/20.)/(127.*127.);
+        for(int i=0;i<5;i++){
+            const int side=4<<i,stride=side<16?4:16;
+            const double expected=1.+std::expm1(-tau)*16./double(side*side);
+            double observed=1.;
+            for(int z=0;z<m;z+=stride){
+                const F extinction=footprint(s,ivec(k),F(.5f*side),F(.5f*side),F(z+.5f*stride),F(1),F(float(side)),0xffff);
+                observed*=std::exp(-double(extinction.v[0])*q.step*stride*1.e-6);
+            }
+            bad+=!(std::abs(observed-expected)<1.e-4);
+            if(phase==1||phase==2)bad+=!(observed<previous[i]);
+            if(phase==3)bad+=observed!=previous[i];
+            if(phase==4)bad+=observed!=1.;
+            previous[i]=observed;trials++;
+            if(side>=16){
+                const auto* sun=s.sunlight_.bytes.data()+s.sunlight_.start[8*k+i-2];
+                for(int c=0;c<77;c++){
+                    bad+=std::abs(int(sun[c])-(density>0?light:0))>1;
+                    trials++;
+                }
+            }
+        }
+    }
+    std::printf("Rebuilt material and light after adding, changing and removing fine voxels in a new slot: %d checks, %d wrong.\n",trials,bad);
+    return !bad;
+}
+
 int main(){
     if(!nearsky::there()){std::fprintf(stderr,"Set PERI_NEAR_SKY to a packed cloud atlas.\n");return 2;}
     const auto& volume=nearsky::sky();
-    bool ok=proveScale();
+    bool ok=proveMutation();
+    ok=proveScale()&&ok;
+    const auto& p=volume.inner_;
+    std::printf("Interior %zu rank pairs %zu rows %zu groups, bytes %zu.\n",p.extinction.size(),p.ranges.size(),p.base.size(),2*p.extinction.size()+4*(p.ranges.size()+p.base.size()));
     ok=proveRank(volume)&&ok;
     ok=proveSun(volume)&&ok;
     ok=provePackets(volume)&&ok;
