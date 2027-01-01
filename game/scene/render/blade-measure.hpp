@@ -40,6 +40,12 @@ struct Aperture {
         parents.resize(Pyramid::count);
     }
     template<class P,class C> void insert(P a,P b,P strip,double left,double right,C low,C high,double coverage){
+        insert(a,b,strip,left,right,low,high,coverage,[](unsigned,double){});
+    }
+    // A caller can retain the terminal coordinate at each frontmost
+    // opaque contact. The same clipping and ordering decide the colour.
+    template<class P,class C,class Store> void insert(P a,P b,P strip,double left,double right,C low,C high,double coverage,Store store){
+
         const double scale=double(side)/span;
         const double ox=double(a.x)*scale+side*.5,oz=double(a.z)*scale+side*.5;
         const double dx=(double(b.x)-a.x)*scale,dz=(double(b.z)-a.z)*scale;
@@ -63,6 +69,7 @@ struct Aperture {
             const float r=power(low.x,high.x),g=power(low.y,high.y),b=power(low.z,high.z);
             if(coverage>=1.){
                 cell={top,r,g,b,cell.next};
+                store((unsigned(j)%side)*side+(unsigned(i)%side),u);
             }else{
                 // Only genuinely translucent intersections need a list.
                 // Keep it front-to-back, with a stable tie on the first

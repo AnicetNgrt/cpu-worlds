@@ -1486,6 +1486,7 @@ struct SprayPose {
     // A clump uses these moments for slope and wind. On a branch
     // the same three words carry the spread in its measured cuticle.
     Vec response{};
+    bool fieldGrass=false;
 };
 std::vector<SprayPose> sprays;
 SprayPose inBranch(Vec axis,float hue,int species,uint32_t code,Vec bearing)const{

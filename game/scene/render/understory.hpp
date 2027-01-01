@@ -487,46 +487,91 @@ struct Sward {
         template<class Real> inline Real dry(Real x,Real y,Real z,Real live)const{
             return ((x*x+z*z)*.954f-y*.519f)+(.586f-live*.517f)+cure;
         }
-        Vec age(Vec p,Vec fresh,float tone)const{
+        static constexpr Vec straw{.707f,.503f,.214f};
+        Vec age(Vec p,Vec fresh,float tone,Vec cured=straw)const{
             float dead=smooth1(dry(p.x,p.y,p.z,tone)-.491f);
-            return blend(fresh,{.707f,.503f,.214f},.829f*dead);
+            return blend(fresh,cured,.829f*dead);
         }
-        inline V age(V p,V fresh,float tone)const{
-            F dead=sat(dry(p.x,p.y,p.z,F(tone))-.491f);
-            return mix(fresh,V(.707f,.503f,.214f),.829f*dead*dead*(3.f-2.f*dead));
+        // The near paint is affine in the living pigment and the
+        // cured tissue. Use this same function to evaluate its basis.
+        void colours(const Culm& leaf,Vec ink,float tone,bool fieldGrass,Vec (&joints)[4],Vec cured=straw)const{
+            Vec light=scale(ink,.749f+.57f*leaf.tone);
+            joints[0]=scale(ink,fieldGrass?.46f:.234f);
+            joints[1]=scale(age(leaf.knee,light,tone,cured),fieldGrass?.62f:.458f);
+            joints[2]=scale(age(leaf.arch,light,tone,cured),fieldGrass?.88f:.818f);
+            joints[3]=age(leaf.tip,light,tone,cured);
         }
-        // Fit the unoccluded ribbon power as a function of distance
-        // from the stool and height. The three-point rule integrates
-        // the tapered area and its second moments on each internode.
-        // Lock the ordinate of the buried foot and solve once per
-        // anatomy. All clumps with these bones share the same chart.
-        float lengthPower=0.f,heightPower=0.f;
-        struct Tissue {
-            double xx=0.,xy=0.,yy=0.,xe=0.,ye=0.;
-            void band(Vec start,Vec end,Vec side,float r0,float r1,float a,float b){
-                Vec normal=cross3(diff(end,start),side);
-                float measure=std::sqrt(dot3(normal,normal));
-                for(int i=-1;i<=1;i++){
-                    float t=.5f+.38729833462f*i;
-                    float weight=(i?5.f/9.f:8.f/9.f)*measure*(r0+t*(r1-r0));
-                    Vec q=blend(start,end,t);
-                    float k=a+t*(b-a);
-                    float y=std::max(0.f,q.y+collar);
-                    float x=q.x*q.x+q.z*q.z+y*y;
-                    double e=k*k-.234f*.234f;
-                    double wx=double(weight)*x,wy=double(weight)*y;
-                    xx+=wx*x;xy+=wx*y;yy+=wy*y;
-                    xe+=wx*e;ye+=wy*e;
-                }
+        // Three coefficients suffice for any pigment. Keep the first
+        // height moment as well as total power. The coarse return can
+        // then vary from foot to tip without changing the mean energy.
+        using RGB=bladeMeasure::Return;
+        struct Energy {
+            RGB mean{},rise{};
+            Energy operator+(const Energy& q)const{return {mean+q.mean,rise+q.rise};}
+            Energy operator*(double k)const{return {mean*k,rise*k};}
+        };
+        struct Segment {
+            RGB area{},weighted{};
+            void add(double u,double height){
+                const double a=1.-u;
+                const RGB weights{a*a,2.*u*a,u*u};
+                area=area+weights;
+                weighted=weighted+weights*height;
+            }
+            Energy observe(Vec a,Vec b)const{
+                const auto combine=[&](RGB w){
+                    const auto channel=[&](double l,double h){return w.red*l*l+w.green*l*h+w.blue*h*h;};
+                    const double low=channel(a.x,b.x),high=channel(a.z,b.z);
+                    return RGB{low,channel(a.y,b.y)-low-high,high};
+                };
+                return {combine(area),combine(weighted)};
             }
         };
-        void receive(const Tissue& tissue){
-            const auto& q=tissue;
-            double d=q.xx*q.yy-q.xy*q.xy;
-            if(d>1.e-12){
-                lengthPower=float((q.xe*q.yy-q.ye*q.xy)/d);
-                heightPower=float((q.ye*q.xx-q.xe*q.xy)/d);
+        struct Rays {
+            std::vector<Segment> hits;
+            double count=0.,height=0.,square=0.;
+            explicit Rays(int n):hits(3*n){}
+            void add(unsigned segment,float u,float h){
+                hits[segment].add(u,h);
+                count+=1.;height+=double(h);square+=double(h)*h;
             }
+        };
+        static constexpr int bins=32;
+        Energy measured[2][bins+1]{};
+        float heightMean=0.f;
+        void fold(const Rays& rays,const Culm* plant,int n){
+            const double count=rays.count>0.?rays.count:1.,centre=rays.height/count;
+            const double dev=rays.square-rays.height*centre;
+            heightMean=float(centre);
+            for(unsigned field=0;field<2;++field)for(int k=0;k<=bins;++k){
+                Energy total{};
+                for(int i=0;i<n;++i){
+                    // R, G and B carry three independent amplitudes.
+                    // Their square is the affine colour basis squared.
+                    Vec joints[4];
+                    const float tone=float(k)/bins;
+                    colours(plant[i],Vec{1.f,1.f,0.f},tone,field!=0,joints,Vec{0.f,1.f,1.f});
+                    for(int j=0;j<3;j++)total=total+rays.hits[3*i+j].observe(joints[j],joints[j+1]);
+                }
+                const auto slope=dev>1.e-10?(total.rise+total.mean*(-centre))*(1./dev):RGB{};
+                measured[field][k]={total.mean*(1./count),slope};
+            }
+        }
+        void response(Vec ink,float tone,bool fieldGrass,Vec& mean,Vec& slope)const{
+            const float p=limit(tone)*bins;
+            const int k=std::min(bins-1,int(p));
+            const auto* row=measured[fieldGrass];
+            const Energy power=row[k]*(1.-double(p-k))+row[k+1]*double(p-k);
+            const auto eval=[&](RGB q){
+                const auto render=[&](double live,double dry){return float(q.red*live*live+q.green*live*dry+q.blue*dry*dry);};
+                return Vec{render(ink.x,straw.x),render(ink.y,straw.y),render(ink.z,straw.z)};
+            };
+            mean=eval(power.mean);slope=eval(power.rise);
+            const auto safe=[&](float m,float q){
+                m=std::max(0.f,m);
+                return std::clamp(q,-m/std::max(.00001f,1.f+collar-heightMean),m/std::max(.00001f,heightMean));
+            };
+            slope={safe(mean.x,slope.x),safe(mean.y,slope.y),safe(mean.z,slope.z)};
         }
         // The middle-distance light field shares the exact density
         // samples with the silhouette. Its other three bytes encode the
@@ -635,18 +680,28 @@ struct Sward {
             visible.start(2.);
         }
         Vec project(Vec a)const{return {dot3(east,a),dot3(normal,a),dot3(north,a)};}
-        void emit(Vec a,Vec b,Vec side,float l,float r){
+        struct Witness {unsigned key=~0u;float u,h;};
+        std::vector<Witness> witness;
+        void emit(Vec a,Vec b,Vec side,float l,float r,unsigned key,float start,float width){
+            float finish=start+width;
+            if(witness.empty())witness.resize(visible.plate.samples.size());
             if(a.y<=-collar&&b.y<=-collar)return;
             if(std::min(a.y,b.y)<-collar){
                 const float f=(-collar-a.y)/(b.y-a.y);
                 const Vec q=blend(a,b,f);const float m=l+(r-l)*f;
-                if(a.y<b.y){a=q;l=m;}else{b=q;r=m;}
+                if(a.y<b.y){a=q;l=m;start+=f*width;}
+                else{b=q;r=m;finish=start+f*width;}
             }
             Vec p=project(a),q=project(b);p.y+=2.f;q.y+=2.f;
             const Vec white{1.f,1.f,1.f};
-            visible.emit(p,q,project(side),l,r,white,white,1.);
+            visible.plate.insert(p,q,project(side),l,r,white,white,1.,[&](unsigned cell,double u){
+                witness[cell]={key,float(start+u*(finish-start)),float(collar+a.y+u*(b.y-a.y))};
+            });
         }
-        float close(){visible.finish();return float(visible.sum.area-visible.sum.total.clear);}
+        float close(Crown::Rays& rays){
+            for(const auto& hit:witness)if(hit.key!=~0u)rays.add(hit.key,hit.u,hit.h);
+            visible.finish();return float(visible.sum.area-visible.sum.total.clear);
+        }
         // Integral of the same four-slab coarse aperture before
         // normalisation. Clip the chord at the real basal plane.
         float represented(const Crown& shape)const{
@@ -681,6 +736,7 @@ struct Sward {
     void observe(){
         float seen=0.f,bulk=0.f;
         constexpr int rays=16;
+        Crown::Rays hits(count);
         // Equal solid angles over the sky hemisphere. A real ground
         // occlusion is resolved before the directional reduction.
         for(int i=0;i<rays;i++){
@@ -689,16 +745,19 @@ struct Sward {
             for(int j=0;j<count;j++){
                 const auto& q=culms[j];
                 const float width=fibre()?std::clamp(q.width,.0015f,.005f):q.width;
-                terminals(q.base,q.knee,q.arch,q.tip,q.across,width,[&](Vec p,Vec t,Vec side,float l,float r,int,Vec d0,Vec d1,float swell){
+                terminals(q.base,q.knee,q.arch,q.tip,q.across,width,[&](Vec p,Vec t,Vec side,float l,float r,int joint,Vec d0,Vec d1,float swell){
                     curvedBands(p,t,l,r,{}, {},0.f,1.f,d0,d1,1.f,1.f,swell,
-                        [&](Vec a,Vec b,float left,float right,auto...){measure.emit(a,b,side,left,right);});
+                        [&](Vec a,Vec b,float left,float right,Vec,Vec,float u,float du,auto...){
+                            measure.emit(a,b,side,left,right,unsigned(3*j+joint),u,du);
+                        });
                 });
             }
-            seen+=measure.close();
+            seen+=measure.close(hits);
             bulk+=measure.represented(field);
         }
         field.projected=seen*(2.f/(3.14159265f*rays));
         field.packing=bulk>0.f?seen/bulk:0.f;
+        field.fold(hits,culms,count);
     }
     void grow(int variant){
         Dice roll{mixBits(uint32_t(variant+1)*973043u)};
@@ -706,7 +765,6 @@ struct Sward {
         field.cure=.571f*form.straw;
         float phi=roll()*6.283185307f;
         heading=phi;
-        Crown::Tissue tissue;
         Crown::Fold fold;
         int groups=17+int(5.f*roll());
         // Daughters bud along a curved runner. A hummock is compact
@@ -783,10 +841,7 @@ struct Sward {
                     // Draw and integrate the same blade. Parent width
                     // still controls when a daughter shoot separates.
                     culms[count++]={base,knee,arch,tip,across,width,tone,angle};
-                    float gain=.749f+.57f*tone;
-                    const float light[]={.234f,.458f*gain,.818f*gain,gain};
-                    terminals(base,knee,arch,tip,across,width,[&](Vec a,Vec b,Vec side,float l,float r,int i,auto...){
-                        tissue.band(a,b,side,l,r,light[i],light[i+1]);
+                    terminals(base,knee,arch,tip,across,width,[&](Vec a,Vec b,Vec side,float l,float r,auto...){
                         fold.band(a,b,side,l,r);
                     });
                     // A narrow ribbon can miss neighbouring field samples.
@@ -863,7 +918,6 @@ struct Sward {
                 }else append(knee,arch,tip,across,width,tone,angle);
             }
         }
-        field.receive(tissue);
         field.pack(distances,fold);
         observe();
     }
@@ -1061,7 +1115,9 @@ void tussock(Vec root,Vec up,float zone,float fade,Dice dice,float distance,floa
         // twelve inclinations and four physical radii.
         float rest=(1.f-exposed)*(1.f-.381f*(principal/15.f));
         float share=rest+(1.f-rest)*exposed*rest*.538f;
-        sprays.push_back({east,north,&grass.field,tone,ink,share});
+        SprayPose pose{east,north,&grass.field,tone,ink,share};
+        pose.fieldGrass=fieldGrass;
+        sprays.push_back(pose);
     }
     if(fertile){
         int kind=form>>3;
@@ -1115,14 +1171,8 @@ void tussock(Vec root,Vec up,float zone,float fade,Dice dice,float distance,floa
         if(fieldGrass&&look==3u&&i%3==1)continue;      // an old tuft has lost a third of its shoots
         const float radius=fibre?std::clamp(leaf.width*r*slim,.0015f,.005f):leaf.width*r*slim;
         float width=radius*(fill+(1.f-fill)*leading);
-        Vec light=scale(ink,.749f+.57f*leaf.tone);
-        // Use the tissue sampled by Sward::grow in the filtered crown.
-        // Adjacent blades affect incident power, never this plant's dye.
-        const float heart=fieldGrass?.46f:.234f,inner=fieldGrass?.62f:.458f,outer=fieldGrass?.88f:.818f;      // no black feet in the field
-        Vec sheath=scale(grass.field.age(leaf.knee,light,tone),inner);
-        Vec green=scale(grass.field.age(leaf.arch,light,tone),outer);
-        light=grass.field.age(leaf.tip,light,tone);
-        const Vec joints[]={scale(ink,heart),sheath,green,light};
+        Vec joints[4];
+        grass.field.colours(leaf,ink,tone,fieldGrass,joints);
         constexpr float u[]={0.f,.31f,.68f},span[]={.31f,.37f,.32f};
         Sward::terminals(start,knee,arch,tip,across,width,[&](Vec a,Vec b,Vec side,float l,float r,int j,Vec d0,Vec d1,float swell){
             curvedPatch(a,b,side,l,r,joints[j],joints[j+1],show,leaf.phase,1,u[j],span[j],d0,d1,
@@ -1226,10 +1276,12 @@ inline void thicket(const Blade& b,V d,F pixel,V& color,F& depth,F t,F dist,F in
     V n=(east*gradient.x+axis*vertical+north*gradient.z)*stretch;
     F h0=pos.y+Sward::collar;
     F radius2=pos.x*pos.x+pos.z*pos.z+h0*h0;
-    F energy=lo(1.46f,hi(.01f,.234f*.234f+grass.lengthPower*radius2+grass.heightPower*h0));
-    // The projected interpolation represents light power. Convert
-    // back to a tissue colour only for the common thin-leaf shader.
-    V paint=dryLeaves(grass.age(pos,V(pose.tint),pose.hue)*sqrtF(energy),b.drought);
+    // Every clump, including roots placed by other emitters, asks its
+    // real terminal model for the same conditional power.
+    Vec mean,slope;
+    grass.response(pose.tint,pose.hue,pose.fieldGrass,mean,slope);
+    const V energy=V(mean)+V(slope)*(h0-grass.heightMean);
+    V paint=dryLeaves(V(sqrtF(hi(0.f,energy.x)),sqrtF(hi(0.f,energy.y)),sqrtF(hi(0.f,energy.z))),b.drought);
     if(Sward::fibre()){
         F straw=smooth(.018f,.151f,paint.x-paint.y*.97f);
         paint=mix(paint,paint*V(.975f,1.083f,1.224f),straw);
