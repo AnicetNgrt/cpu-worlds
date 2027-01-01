@@ -1,5 +1,5 @@
 // Cameras for game/draw/draw.py, made with the gateway's own code.
-// node views.mjs OUT.bin NOW LIST      NOW: world second of the saved weather.
+// node views.mjs OUT.bin NOW LIST [CHARTS.json]     NOW: world second of the saved weather.
 // LIST has one view a line:  NAME BODY WHERE HEIGHT_M DOWN_DEG TURN_DEG SUN [WIDTH HEIGHT [ZOOM]]
 //   WHERE  a place's id, or LAT,LON in degrees
 //   HEIGHT_M  over the ground, "datum=METRES" above the reference sphere, or "own" for the place's arrival view
