@@ -63,6 +63,16 @@ struct Fine {
         Strip* strips;
         V tangent,up;
         F start,end,cutoff,best;
+        const F* prepared=nullptr;
+        inline F midpoint(F t,F u,F v)const{
+            F dz=h.sag(t);
+            V dp=tangent*t+up*dz;
+            F y=lo(h.key.lens.upper,hi(h.key.lens.lower,(u+v)*.5f));
+            F delta=domain.sample(h,dp,t,dz,y);
+            F jac=1+(delta+h.frame.level)*(1/h.frame.r);
+            F radial=t*jac,gap=(delta-h.frame.clearance)+dz*jac;
+            return gap/sqrtF(sq(radial)+sq(gap));
+        }
         inline void offer(F a,F b,F u,F v,Mask allowed){
             auto fresh=allowed&(v>hi(cutoff,best));
             if(!any(fresh))return;
@@ -87,13 +97,8 @@ struct Fine {
             if(!any(active))return;
             int k=(p+q)>>1;
             F t=mix(end,start,float(parts-k)*(1.f/parts));
-            F dz=h.sag(t);
-            V dp=tangent*t+up*dz;
-            F y=lo(h.key.lens.upper,hi(h.key.lens.lower,(u+v)*.5f));
-            F delta=domain.sample(h,dp,t,dz,y);
-            F jac=1+(delta+h.frame.level)*(1/h.frame.r);
-            F radial=t*jac,gap=(delta-h.frame.clearance)+dz*jac;
-            F elevation=gap/sqrtF(sq(radial)+sq(gap));
+            F elevation=prepared&&q-p>=parts/16?
+                prepared[k/(parts/ProbeBlock::width)]:midpoint(t,u,v);
             // Once the original cell has been subdivided, stop on a
             // near-linear segment. A resolvable crest must retain its
             // full support even when the end-to-end span is short.
@@ -136,9 +141,69 @@ struct Fine {
             visit(k,q,t,b,elevation,v,active,room);
         }
     };
+    // At spans greater than parts/16 there is neither smoothing nor a
+    // birth blend when at least 32 subdivisions are available. Thus an
+    // elevation before the first smoothness decision is independent of
+    // all earlier crests, packet masks and traversal order. Speculate
+    // only on ascending cells, leaving each block boundary to the owner.
+    void prepare(const Horizon& h,Construction& work,int group,int part,int first,int last,
+                 int column,F base,F scale,V tangent)const{
+        constexpr int width=ProbeBlock::width;
+        static_assert(width==32&&blockRows<=32);
+        if(h.frame.id!=0||increment>parts/width||first==last)return;
+        auto raw=[&](int i){return F(_mm512_loadu_ps(h.samples.get()+column+stripe*(i-h.firstSample+1)));};
+        auto radius=[&](int i){return h.extent(gather(h.lattice,base+i)*scale);};
+        F edge=h.key.lens.lower;
+        if(part)edge=hi(edge,h.key.lens.arrival<1.f?h.nativeEdge[group]:raw(h.beginAt(part)-1));
+        // Publish this block's raw maximum before computing any extra
+        // samples. Later blocks already know that an earlier summit
+        // hides every lower row. A late publisher merely leaves more
+        // possible work here. Only the ordered pass decides visibility.
+        auto* block=new(std::nothrow) ProbeBlock;
+        if(!block)return;
+        block->first=first;block->top=raw(first);
+        for(int i=first+1;i<=last;++i)block->top=hi(block->top,raw(i));
+        block->next=work.probes.load(std::memory_order_acquire);
+        while(!work.probes.compare_exchange_weak(block->next,block,std::memory_order_acq_rel,std::memory_order_acquire)){}
+        for(auto* q=block->next;q;q=q->next)if(q->first<first)edge=hi(edge,q->top);
+        if(!any(block->top>edge))return;
+        F previous=raw(first),t0=radius(first);
+        for(int i=first+1;i<=last;++i){
+            edge=hi(edge,previous);
+            if(all(edge>h.key.lens.upper))break;
+            F upper=raw(i),t1=radius(i);
+            if(any((upper>edge)&(previous<h.key.lens.upper))){
+                if(!block->rows)block->rows.reset(new(std::nothrow) ProbeBlock::Rows);
+                if(!block->rows)return;
+                F* row=block->rows->value[i-first];
+                row[0]=previous;row[width]=upper;
+                Interval cell{h,*this,nullptr,tangent,V(h.frame.up),t0,t1,edge,F(-1)};
+                for(int half=width/2;half;half/=2)for(int j=half;j<width;j+=2*half){
+                    F t=mix(t1,t0,float(width-j)*(1.f/width));
+                    row[j]=cell.midpoint(t,row[j-half],row[j+half]);
+                }
+                block->active|=1u<<(i-first);
+            }
+            previous=upper;t0=t1;
+        }
+    }
+    struct Prepared {
+        std::unique_ptr<ProbeBlock> blocks[(steps+blockRows-1)/blockRows];
+        explicit Prepared(Construction& work,int begin)noexcept{
+            for(auto* q=work.probes.exchange(nullptr,std::memory_order_acquire);q;q=q->next)
+                blocks[(q->first-begin)/blockRows].reset(q);
+        }
+        const F* at(int offset)const{
+            auto* p=blocks[offset/blockRows].get();int row=offset%blockRows;
+            return p&&(p->active&(1u<<row))?p->rows->value[row]:nullptr;
+        }
+    };
     void merge(const Horizon& h,int begin,int limit,int column,F base,F scale,V tangent,F initial,int group,int part)const{
+        // All block owners have released their contributions before the
+        // final owner enters merge. No cache outlives this radial tier.
+        Prepared prepared(h.work[part][group],begin);
         auto buildRows=[&](Changes* result){
-            build(h,begin,limit,column,base,scale,tangent,initial,group,part,result);
+            build(h,begin,limit,column,base,scale,tangent,initial,group,part,result,prepared);
         };
         if(!changes){buildRows(nullptr);return;}
         auto& range=changes[part*groups+group];
@@ -178,7 +243,7 @@ struct Fine {
         }
         return over(h,group-1,row,lanes-1,ceiling)&&over(h,group+1,row,0,ceiling);
     }
-    void build(const Horizon& h,int begin,int limit,int column,F base,F scale,V tangent,F initial,int group,int part,Changes* result)const{
+    void build(const Horizon& h,int begin,int limit,int column,F base,F scale,V tangent,F initial,int group,int part,Changes* result,const Prepared& prepared)const{
         auto radius=[&](int i){return h.extent(gather(h.lattice,base+i)*scale);};
         F edge=initial,previous=part?prior[group]:initial,t0=radius(begin-1);
         auto* next=spine[part]+group*lanes;
@@ -197,6 +262,7 @@ struct Fine {
             F reach=(t1-t0)*ascent/hi(.00001f,t1);
             if(i!=h.firstSample&&any((hi(previous,raw)+reach)>gate)){
                 Interval cell{h,*this,next,tangent,V(h.frame.up),t0,t1,gate,F(-1)};
+                cell.prepared=prepared.at(i-begin);
                 cell.visit(0,parts,t0,t1,previous,raw,edge<h.key.lens.upper);
                 if(any(cell.best>raw)){
                     _mm512_storeu_ps(h.samples.get()+at,hi(raw,cell.best).v);

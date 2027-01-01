@@ -6,6 +6,7 @@
 #include <atomic>
 #include <array>
 #include <memory>
+#include <new>
 #include <mutex>
 #include <condition_variable>
 #include <cstdlib>
@@ -140,8 +141,27 @@ struct Horizon {
     // Both endpoints of each span lie between complete four-knot shadow
     // groups. The final contributor applies the prefix maximum and light
     // interpolation in their original order, then publishes the column.
+    // First five dyadic levels depend only on a cell's coarse
+    // endpoints. Compute them on the threads that own those rows.
+    // The ordered visibility pass chooses which values it consumes.
+    struct ProbeBlock {
+        static constexpr int width=32;
+        ProbeBlock* next;
+        int first;
+        F top;
+        unsigned active=0;
+        struct Rows {F value[blockRows][width+1];};
+        std::unique_ptr<Rows> rows;
+    };
     struct alignas(64) Construction {
         std::atomic<int> next{0},done{0};
+        std::atomic<ProbeBlock*> probes{nullptr};
+        // The Place outlives every caller of calculate. A final owner
+        // normally detaches this chain. Reclaim a partial tier too.
+        ~Construction(){
+            auto* p=probes.load(std::memory_order_relaxed);
+            while(p){auto* next=p->next;delete p;p=next;}
+        }
     };
     // Everything the ground and the eye decide between them: the radial
     // rows, the visibility profile, its published tiers and the land's
@@ -1181,6 +1201,10 @@ struct Horizon {
             }
             if constexpr(!shared)break;
             if(writer)slot->store(2,std::memory_order_release);
+            if(detail)detail->prepare(*this,pending,group,part,start,end,column,base,scale,tangent);
+            // Each fetch_add acquires the preceding contributor's writes
+            // and releases the whole prefix. Only the last one may read
+            // the completed rows and take ownership of the probe list.
             const int count=end+1-start;
             if(pending.done.fetch_add(count,std::memory_order_acq_rel)+count==limit+1-begin)break;
             start=claim();
