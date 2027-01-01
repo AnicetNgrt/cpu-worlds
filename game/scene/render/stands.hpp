@@ -206,9 +206,40 @@ struct TreeRange{
             constexpr uint32_t tree=255u<<(8*(cover::tree-1));
             const auto* center=cover::active.roots+x+y*n;
             if(center->seed&tree)return false;
+            bool empty=true;
             for(int j=-2;j<=2;j++){
                 const auto* p=center+n*j;
-                if((p[-2].seed|p[-1].seed|p->seed|p[1].seed|p[2].seed)&tree)return false;
+                if((p[-2].seed|p[-1].seed|p->seed|p[1].seed|p[2].seed)&tree){empty=false;break;}
+            }
+            if(empty)return true;
+
+            // PatchGrid starts each quadrant with a corner mean of
+            // four parent seeds, two edge means and its centre. At
+            // zero tree mass all their midpoints stay zero. exchange()
+            // moves at most the lesser mass, so a quadrant with four
+            // zero parents remains empty through every refinement.
+            // A root here is at most 256 m away on the sphere. As in
+            // unseeded(), its chart displacement is < .5*256*n/R,
+            // below 1/16 parent. Include both sides at half knots.
+            constexpr double edge=.5+.0625;
+            static_assert(.5*256*n/R<edge-.5);
+            const int x0=int(n*uv.u-edge),x1=int(n*uv.u+edge);
+            const int y0=int(n*uv.v-edge),y1=int(n*uv.v+edge);
+            for(int j=y0;j<=y1;j++)for(int i=x0;i<=x1;i++)
+                if(cover::active.roots[j*n+i].seed&tree)return false;
+
+            // New support exclusions apply only outside the optional
+            // plant sheets. Keep more than the whole root envelope
+            // plus float coordinate roundoff on either sheet axis.
+            if(landsheet::world.on())return false;
+            for(int k=0;k<landsheet::active.count;k++){
+                const auto& q=landsheet::active.list[k];
+                auto outside=[&](const double* e){
+                    double at=0.,size=1.;
+                    for(int i=0;i<3;i++){at+=anchor[i]*e[i];size+=std::abs(e[i]);}
+                    return std::abs(at/(1.+8360./R))>q.half+1024.*size;
+                };
+                if(!outside(q.e)&&!outside(q.f))return false;
             }
             return true;
         }
@@ -275,8 +306,13 @@ struct TreeRange{
             trees.clear();climates.clear();positions.clear();std::fill_n(row,TreeRange::side+1,uint16_t(0));
             // The unsigned draw can equal exactly zero. A zero habitat
             // probability must still mean no stem in both solvers.
-            const bool planted=!civ::growth().beds.empty()&&civ::growth().near(anchor,1.8*TreeRange::width);
-            if(!planted&&emptySupport()){center={};bound=0.f;return;}
+            const auto* growth=civ::growthSlot().load(std::memory_order_acquire);
+            const bool planted=growth&&!growth->beds.empty()&&growth->near(anchor,1.8*TreeRange::width);
+            const RootVacancies roots(growth!=nullptr);
+            if(!planted&&(roots.barren(axis,side,i,j)||emptySupport())){
+                roots.note(axis,side,i,j);
+                center={};bound=0.f;return;
+            }
             struct Root:wild::Seed {uint8_t x,y;};
             Root pending[nursery::lanes];
             static_assert(nursery::lanes<32);
@@ -472,6 +508,7 @@ struct TreeRange{
             }
             if(count)plant();
             if(planted)CivBeds::join(*this,low,high);
+            if(!planted&&trees.empty())roots.note(axis,side,i,j);
             // These arrays are immutable after planting. Return excess
             // capacity once, before publishing a tile to other cameras.
             if(trees.size()+8<trees.capacity()){

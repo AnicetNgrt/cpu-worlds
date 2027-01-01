@@ -155,8 +155,10 @@ struct StandOptics {
             std::vector<Crown> lobes;
             std::vector<Box> boxes;
             size_t reserve=origin->trees.size()*5/3;
+            const RootVacancies roots(civ::growthSlot().load(std::memory_order_acquire)!=nullptr);
             lobes.reserve(reserve);boxes.reserve(reserve);pigment.reserve(reserve);
             for(int row=j-1;row<=j+1;row++)for(int col=i-1;col<=i+1;col++){
+                if((col!=i||row!=j)&&roots.barren(axis,sign,col,row))continue;
                 auto tile=(col==i&&row==j)?origin:TreeRange::local(axis,sign,col,row,sun);
                 if(tile->trees.empty())continue;
                 Vec relative{float(tile->anchor[0]-anchor[0]),float(tile->anchor[1]-anchor[1]),float(tile->anchor[2]-anchor[2])};
@@ -325,12 +327,29 @@ struct StandOptics {
         // Spread horizontal and vertical strips across sets equally.
         // Each set can retain two independent clipped camera fields.
         using Store=TreeRange::Cache<Page,19,5,16>;
-        static thread_local std::shared_ptr<const Page> recent[256];
-        auto& current=recent[(i&15)+16*(j&15)];
-        if(current&&current->same(i,j,c))return *current;
+        // Preserve locality for empty pages without evicting live pages
+        // from the shared set. An empty page has zero offsets in every bin.
+        struct Hot {
+            int i=0,j=0,axis=-1,sign=0;
+            bool published=false;
+            std::shared_ptr<const Page> content;
+        };
+        static const Page empty{};
+        static thread_local Hot recent[256];
+        auto& slot=recent[(i&15)+16*(j&15)];
+        auto& current=slot.content;
+        const bool cached=slot.i==i&&slot.j==j&&slot.axis==c.axis&&slot.sign==c.sign;
+        if(cached&&current)return *current;
+        const bool published=civ::growthSlot().load(std::memory_order_acquire)!=nullptr;
+        if(cached&&slot.published==published)return empty;
+        if(RootVacancies(published).neighborhood(c.axis,c.sign,i,j)){
+            slot={i,j,c.axis,c.sign,published,{}};
+            return empty;
+        }
         auto same=[&](const Page& p){return p.same(i,j,c);};
         auto create=[&](Page& p){p.generate(i,j,c,sun);};
         current=Store::bank(i,j).get(i,j,same,create);
+        slot.i=i;slot.j=j;slot.axis=c.axis;slot.sign=c.sign;
         return *current;
     }
     // Convolve the projected ellipsoid with the pixel footprint.
