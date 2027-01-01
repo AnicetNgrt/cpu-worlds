@@ -199,6 +199,7 @@ private:
     uint32_t sum = 0; // of the view, see pieces::Answer
     bool urgent = false; // the first one after a key
     std::vector<Piece> pieces;
+    std::vector<size_t> rank; // angular order of each piece, empty on the rectangular walk
     std::vector<Area> areas; // that are there
     unsigned fresh = 0, left = 0; // pieces nobody has got, pieces not there yet
     double cpu = 0;
@@ -611,6 +612,8 @@ private:
   // Gives every VM its run. VMs stay in the order in which they came, so each finds itself about where it was in the picture before.
   void runs(Shot &s, const std::vector<double> &cost) {
     const auto order = bearings(s);
+    s.rank.resize(order.size());
+    for (size_t i = 0; i < order.size(); ++i) s.rank[order[i].second] = i;
     const auto index = [&](size_t i) { return order.empty() ? i : order[i].second; };
     double all = 0, speeds = 0, at = 0, end = 0;
     for (double c : cost) all += c;
@@ -629,6 +632,24 @@ private:
     for (; k < s.pieces.size(); k++) s.pieces[index(k)].run = some;
   }
 
+  // Reserve neighbouring directions only for the newest picture. Once a
+  // newer one exists, keep the original rescue and assignment rules.
+  // A worker sent a newer world may no longer be able to draw this one.
+  bool local(const Shot &s) const {
+    return players.size() == 1 && !s.rank.empty() && &s == &shots.back();
+  }
+
+  // A VM still reporting this picture can usually finish its own chart
+  // sooner than a distant worker could construct it. Use the same timeout
+  // as moment(). A lost order must always be eligible for rescue.
+  bool reporting(const Shot &s, unsigned id) const {
+    if (since(s.began) >= 1) return false;
+    for (const VM *m : vms) if (m->id == id)
+      return in(s, *m) && !barred(s, *m) && since(m->heard) < .06 + 2 * m->way &&
+             std::any_of(m->holds.begin(), m->holds.end(), [&](const Hold &h) { return h.picture == s.number; });
+    return false;
+  }
+
   Piece *fresh(const VM &v, Shot &s) {
     const auto &cost = players.at(s.player).cost;
     // Usually this VM still has pieces of its own. Count other VMs' work
@@ -641,6 +662,28 @@ private:
       if (!best || cost[size_t(&p - s.pieces.data())] > cost[size_t(best - s.pieces.data())]) best = &p;
     }
     if (best) return best;
+    if (local(s)) {
+      // The next column of directions can share a chart already under
+      // construction. Borrow from the nearest edge of the original run.
+      // Keep that edge fixed so borrowing cannot walk across the picture.
+      const size_t column = (s.view.h + set.high - 1) / set.high;
+      const size_t count = s.rank.size();
+      size_t lo = count, hi = 0, nearest = count;
+      for (size_t k = 0; k < count; ++k) if (s.pieces[k].run == v.id) {
+        lo = std::min(lo, s.rank[k]);
+        hi = std::max(hi, s.rank[k]);
+      }
+      for (size_t k = 0; k < count; ++k) {
+        Piece &p = s.pieces[k];
+        if (!p.holders.empty() || p.done) continue;
+        const size_t i = s.rank[k], gap = lo == count ? count : i < lo ? lo - i : i > hi ? i - hi : 0;
+        if (best && gap >= nearest) continue;
+        if (gap > column && reporting(s, p.run)) continue;
+        best = &p;
+        nearest = gap;
+      }
+      return best;
+    }
     std::map<unsigned, double> left;
     for (size_t k = 0; k < s.pieces.size(); k++) {
       const Piece &p = s.pieces[k];
@@ -792,6 +835,8 @@ private:
         const double dt = std::chrono::duration<double>(now - p.due).count();
         const bool stalled = (quiet && silent(p.holders)) || (old && dt > 0 && overdue(s, p));
         if (outside && !stalled && dt < set.more) continue;
+        if (local(s) && !stalled &&
+            std::any_of(p.holders.begin(), p.holders.end(), [&](unsigned id) { return reporting(s, id); })) continue;
         if (alone && !stalled && dt < -.003) continue;
         const double left = stalled ? 1e9 : p.holders.size() > 1 ? 0 : std::abs(dt);
         if (left > theirs) theirs = left, late = &p;
