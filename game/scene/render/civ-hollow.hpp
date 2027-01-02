@@ -16,15 +16,35 @@
 namespace civcity {
 struct Hollow {
     civ::P at,ax[3];double half,tall,deep,front;bool arch;int mat;unsigned key;
+    civ::P centre,extent;
     Hollow(const double* v):at{v[0],v[1],v[2]},half(v[5]/2),tall(v[6]),deep(v[7]),front(v[9]),arch(v[8]>.5),mat(int(v[10])),key(unsigned(v[11])*2654435761u|1u){
         const double c=std::cos(v[3]),s=std::sin(v[3]),k=std::cos(v[4]),r=std::sin(v[4]);ax[0]={c,0,-s};ax[2]={s*k,r,c*k};ax[1]=ax[2].cross(ax[0]);
+        // A point in any section of this hall (including its approach)
+        // must lie in this world box. Round out past the section tolerances.
+        centre=at+back({0,tall/2,(deep-front)/2});
+        const auto size=[](civ::P q){return civ::P{std::abs(q.x),std::abs(q.y),std::abs(q.z)};};
+        const double pad=.125+1e-12*std::max({std::abs(at.x),std::abs(at.y),std::abs(at.z),half,tall,deep,front});
+        extent=size(ax[0])*half+size(ax[1])*(tall/2)+size(ax[2])*((deep+front)/2)+civ::P{pad,pad,pad};
     }
     civ::P turn(civ::P q)const{return {q.dot(ax[0]),q.dot(ax[1]),q.dot(ax[2])};}
     civ::P into(civ::P q)const{return turn(q-at);}
     civ::P back(civ::P q)const{return ax[0]*q.x+ax[1]*q.y+ax[2]*q.z;}
     double spring()const{return tall-half;}
     void box(civ::P& lo,civ::P& hi)const{lo={-half,0,0};hi={half,tall,deep};}      // in the hollow's own axes: all rock a ray can meet lies on or in it
-    bool section(double x,double y,double e)const{return std::abs(x)<=half+e&&y>=-e&&y<=tall+e&&(!arch||y<=spring()||std::hypot(x,y-spring())<=half+e);}
+    bool nearby(civ::P p)const{
+        return std::abs(p.x-centre.x)<=extent.x&&std::abs(p.y-centre.y)<=extent.y&&std::abs(p.z-centre.z)<=extent.z;
+    }
+    // A squared comparison is enough away from the circular edge. At
+    // the edge (or outside the normal scale), keep hypot's rounding.
+    static bool inVault(double x,double y,double r){
+        const double a=x*x+y*y,b=r*r;
+        if(b>1e-200&&b<1e200&&r>0){
+            if(a<b*(1.-1.e-12))return true;
+            if(a>b*(1.+1.e-12))return false;
+        }
+        return std::hypot(x,y)<=r;
+    }
+    bool section(double x,double y,double e)const{return std::abs(x)<=half+e&&y>=-e&&y<=tall+e&&(!arch||y<=spring()||inVault(x,y-spring(),half+e));}
     bool holds(civ::P q,double low,double e)const{return q.z>=low-e&&q.z<=deep+e&&section(q.x,q.y,e);}
     // Where a ray from inside leaves (o, d in the hollow's axes), the normal into the space, and whether that is the mouth.
     double leave(civ::P o,civ::P d,double low,civ::P& n,bool& mouth)const{
@@ -32,7 +52,7 @@ struct Hollow {
         side(half-o.x,d.x,{-1,0,0},false);side(half+o.x,-d.x,{1,0,0},false);side(tall-o.y,d.y,{0,-1,0},false);side(o.y,-d.y,{0,1,0},false);side(deep-o.z,d.z,{0,0,-1},false);side(o.z-low,-d.z,{0,0,1},true);
         if(arch){
             const double y=o.y-spring();
-            if(y+d.y*t>0&&std::hypot(o.x+d.x*t,y+d.y*t)>half){             // it meets the vault first
+            if(y+d.y*t>0&&!inVault(o.x+d.x*t,y+d.y*t,half)){             // it meets the vault first
                 const double A=d.x*d.x+d.y*d.y,B=o.x*d.x+y*d.y,C=o.x*o.x+y*y-half*half,D=B*B-A*C;
                 if(A>1e-18&&D>=0){t=std::max(0.,(-B+std::sqrt(D))/A);n=civ::P{-(o.x+d.x*t),-(y+d.y*t),0}.unit();mouth=false;}
             }
@@ -81,7 +101,16 @@ struct Hollows {
     }
     // Nearest mouth the ray goes in through after `from` and before `first`; first becomes its distance.
     bool enters(civ::P o,civ::P d,double from,double& first)const{
-        bool any=false;const auto ask=[&](const Hollow& q){const civ::P a=q.into(o),b=q.turn(d);if(b.z<=1e-12)return;const double s=-a.z/b.z;if(s>from&&s<first&&q.section(a.x+b.x*s,a.y+b.y*s,0)){first=s;any=true;}};
+        bool any=false;
+        const auto ask=[&](const Hollow& q){
+            const double dz=d.dot(q.ax[2]);
+            if(dz<=1e-12)return;
+            const auto v=o-q.at;
+            const double s=-v.dot(q.ax[2])/dz;
+            if(s>from&&s<first&&q.section(v.dot(q.ax[0])+d.dot(q.ax[0])*s,v.dot(q.ax[1])+d.dot(q.ax[1])*s,0)){
+                first=s;any=true;
+            }
+        };
         if(!planted()){for(const Hollow& q:all)ask(q);return any;}
         const double O[3]={o.x,o.y,o.z},D[3]={d.x,d.y,d.z};double I[3];bool flat[3];for(int i=0;i<3;++i){flat[i]=std::abs(D[i])<1e-30;I[i]=flat[i]?0:1/D[i];}
         const auto reach=[&](const Node& e){                          // where the ray comes into the box, 1e300 if it misses it
@@ -101,18 +130,49 @@ struct Hollows {
     // First rock a ray meets inside our halls. land: the ray starts where the engine's land is cut away; otherwise it starts anywhere and may enter through a mouth.
     bool rock(civ::P o,civ::P d,double from,civ::Found& h,bool land=false)const{
         double t=from;const auto low=[&](const Hollow& q){return land?-q.front:0.;};
-        const civ::P start=o+d*t;if(!round(start,[&](int i){const Hollow& q=all[size_t(i)];return q.holds(q.into(start),low(q),1e-7);})){
-            if(land)return false;double first=h.t;if(!enters(o,d,from,first))return false;t=first;
-        }
-        const bool tree=planted();const Hollow* last=nullptr;civ::P n;bool mouth=false;
-        for(int step=0;step<64&&t<h.t;++step){                             // from space to space, until no other one goes on
-            double best=t+1e-6;const Hollow* next=nullptr;civ::P m;bool open=false;
-            const civ::P here=o+d*t;int near[64],n_=0;bool full=!tree;       // all halls that hold this point, in the order of the list: equal walls are decided by it
-            if(tree)round(here,[&](int i){const Hollow& q=all[size_t(i)];if(!q.holds(q.into(here),low(q),1e-6))return false;if(n_==64)return full=true;int k=n_++;for(;k&&near[k-1]>i;--k)near[k]=near[k-1];near[k]=i;return false;});
-            for(int k_=0,end=full?int(all.size()):n_;k_<end;++k_){
-                const Hollow& q=all[size_t(full?k_:near[k_])];const civ::P a=q.into(here),b=q.turn(d);if(!q.holds(a,low(q),1e-6))continue;civ::P k;bool g;const double s=t+q.leave(a,b,low(q),k,g);if(s>best||(!next&&!last&&s>=t)){best=std::max(best,s);next=&q;m=k;open=g;}
+        const bool tree=planted();
+        const Hollow* last=nullptr;
+        civ::P n;
+        bool mouth=false,inside=false;
+        for(int step=0;step<64&&t<h.t;++step){
+            const civ::P here=o+d*t;
+            // Keep the list order for equal walls, even when the tree
+            // finds them in a different order. Overflow uses the full list.
+            int near[64],count=0;
+            bool full=!tree;
+            if(tree)round(here,[&](int i){
+                if(!all[size_t(i)].nearby(here))return false;
+                if(count==64)return full=true;
+                int k=count++;
+                while(k&&near[k-1]>i){near[k]=near[k-1];--k;}
+                near[k]=i;
+                return false;
+            });
+            double best=t+1e-6;
+            const Hollow* next=nullptr;
+            civ::P m;bool open=false;
+            for(int i=0,end=full?int(all.size()):count;i<end;++i){
+                const Hollow& q=all[size_t(full?i:near[i])];
+                if(full&&!q.nearby(here))continue;
+                const civ::P a=q.into(here);
+                if(!q.holds(a,low(q),1e-6))continue;
+                // The first point must pass a tighter test. Keep its
+                // projection for the exit calculation in the same pass.
+                if(!inside&&q.holds(a,low(q),1e-7))inside=true;
+                civ::P k;bool g;
+                const double s=t+q.leave(a,q.turn(d),low(q),k,g);
+                if(s>best||(!next&&!last&&s>=t)){
+                    best=std::max(best,s);next=&q;m=k;open=g;
+                }
             }
-            if(!next)break;last=next;n=m;mouth=open;t=best;
+            if(!inside){
+                double first=h.t;
+                if(land||!enters(o,d,from,first))return false;
+                t=first;inside=true;--step;
+                continue;
+            }
+            if(!next)break;
+            last=next;n=m;mouth=open;t=best;
         }
         if(!last||mouth||t>=h.t)return false;
         h=civ::Found{};h.t=t;h.n=last->back(n);h.ln=n;h.mat=last->mat;h.key=last->key;h.owner=last->key;h.hit=true;h.local=last->into(o+d*t);for(int i=0;i<3;++i)h.ax[i]=last->ax[i];return true;

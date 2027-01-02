@@ -360,6 +360,7 @@ struct Place {
         finish(all,ends,houses);
         const int boxes=number("PERI_CIV_BOXES",1);boxFrom=int(all.all.size());if(boxes)for(const Block& q:blocks)block(all,q);      // 0: stand-ins left out, 1: grey stone, 2: pink, to find them
         boxTo=boxes==2?int(all.all.size()):boxFrom;if(!blocks.empty())std::fprintf(stderr,"PERI_CIV: %zu plain blocks stand for works that are not built yet: %s\n",blocks.size(),boxes==2?"PINK":boxes?"drawn as they are, NOT for showing":"left out");
+        hollows.plant();
         if(!hollows.empty())std::fprintf(stderr,"PERI_CIV: %zu hollows in the rock\n",hollows.all.size());
         for(const Post& q:posts)streetLamp(all,q.at,q.to,q.high,q.post);
         root=kit.lib.f.add(all.take());shut.make(kit,root);lampsOf(root,{0,0,0},{1,0,0},{0,1,0},{0,0,1});box=kit.lib.f.part[root].box;

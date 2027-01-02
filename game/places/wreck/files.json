@@ -94,7 +94,7 @@
 "tree/render/civ-form.hpp": "places/ships/tree/render/civ-form.hpp",
 "tree/render/civ-forms.hpp": "places/ships/tree/render/civ-forms.hpp",
 "tree/render/civ-ground.hpp": "places/ships/tree/render/civ-ground.hpp",
-"tree/render/civ-hollow.hpp": "places/ships/tree/render/civ-hollow.hpp",
+"tree/render/civ-hollow.hpp": "scene/render/civ-hollow.hpp",
 "tree/render/civ-lakelight.hpp": "places/wreck/tree/render/civ-lakelight.hpp",
 "tree/render/civ-lampray.hpp": "scene/render/civ-lampray.hpp",
 "tree/render/civ-lampbody.hpp": "scene/render/civ-lampbody.hpp",
