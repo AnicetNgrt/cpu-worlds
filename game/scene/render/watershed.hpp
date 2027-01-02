@@ -1315,6 +1315,51 @@ inline const drainageStorage::Reader drainageArchive(std::getenv("PERI_DRAINAGE_
 // The pages of new land (PERI_RANGES), written once by rangerivers.cpp in the same format. Read only where the archive knows open sea.
 inline const drainageStorage::Reader rangeRivers(std::getenv("PERI_RANGES_RIVERS"),drainageRivers,false);
 #endif
+// A coast tile asks for many overlapping catchments. Keep the recently used
+// immutable pages together. The old (i mod 16,j mod 16) pairing evicted active
+// upstream pages while crossing a large catchment, even with other slots idle.
+// On a miss, only the builder stripe waits through construction. Publication
+// and destruction run separately. Descending dependencies are Tile -> Drain
+// -> Patch, and each type has its own locks.
+template<class Page,unsigned groups> struct Catchments {
+    struct Entry {
+        std::shared_ptr<const Page> value;
+        uint64_t used=0;
+    };
+    struct Group {
+        std::mutex guard;
+        uint64_t clock=0;
+        Entry pages[16];
+        std::shared_ptr<const Page> find(Key key) {
+            std::lock_guard<std::mutex> hold(guard);
+            for(auto& page:pages)if(page.value&&page.value->key.same(key)){
+                page.used=++clock;
+                return page.value;
+            }
+            return {};
+        }
+        void publish(std::shared_ptr<const Page> value) {
+            std::lock_guard<std::mutex> hold(guard);
+            auto* slot=&pages[0];
+            for(auto& page:pages)if(page.used<slot->used)slot=&page;
+            slot->used=++clock;
+            slot->value.swap(value);
+        }
+    };
+    static std::shared_ptr<const Page> get(Key key) {
+        static Group table[groups];
+        static std::mutex builders[2048];
+        const uint32_t i=key.i,j=key.j,f=key.face;
+        auto& group=table[(i+19*j+31*f)%groups];
+        if(auto ready=group.find(key))return ready;
+        std::lock_guard<std::mutex> once(builders[(i+103*j+503*f)&2047]);
+        if(auto ready=group.find(key))return ready;
+        auto page=std::make_shared<const Page>(key);
+        group.publish(page);
+        return page;
+    }
+};
+
 // Adjacent catchments share the same 16-cell substrate patches.
 struct Patch {
     static constexpr int size=16,shift=0;
@@ -1373,14 +1418,7 @@ struct Patch {
         }
     }
     static std::shared_ptr<const Patch> get(Key k){
-        struct Slot {std::mutex guard;std::shared_ptr<const Patch> data[2];unsigned cursor=0;};
-        static Slot pages[256];
-        auto& page=pages[(k.j&15)*16+(k.i&15)];
-        std::lock_guard<std::mutex> lock(page.guard);
-        for(auto& d:page.data)if(d&&d->key.same(k))return d;
-        auto& d=page.data[page.cursor++&1];
-        d=std::make_shared<Patch>(k);
-        return d;
+        return Catchments<Patch,128>::get(k);
     }
     template<int row> static bool seed(Key k,int x,int y,Node* nodes){
         bool wet=false;
@@ -1557,14 +1595,7 @@ struct Drain {
         }
     }
     static std::shared_ptr<const Drain> get(Key k){
-        struct Slot{std::mutex guard;std::shared_ptr<const Drain> data[2];unsigned cursor=0;};
-        static Slot pages[256];
-        auto& page=pages[(k.j&15)*16+(k.i&15)];
-        std::lock_guard<std::mutex> lock(page.guard);
-        for(auto& d:page.data)if(d&&d->key.same(k))return d;
-        auto& d=page.data[page.cursor++&1];
-        d=std::make_shared<Drain>(k);
-        return d;
+        return Catchments<Drain,64>::get(k);
     }
     // Each pending reach retains its page when a path crosses a page
     // boundary. A deep catchment grows this temporary stack instead of
@@ -2145,7 +2176,7 @@ IN_FRAME const Tile& fetch(Key key)
         }
     };
     static Group pages[32];
-    static std::mutex build[128];
+    static std::mutex build[2048];
     static thread_local std::shared_ptr<const Tile> recent[32];
     auto& p=recent[(key.i&7)+8*(key.j&3)];
     if(p&&p->key.same(key))return *p;
@@ -2157,7 +2188,7 @@ IN_FRAME const Tile& fetch(Key key)
         // Keep slow reconstruction off the publication lock. Builders
         // of the same tile wait on one stripe, then check for a hit.
         std::shared_ptr<const Tile> evicted;
-        std::lock_guard<std::mutex> once(build[(i+15*j+21*f)&127]);
+        std::lock_guard<std::mutex> once(build[(i+103*j+503*f)&2047]);
         ready=group.find(key,hint);
         if(!ready){
             ready=std::make_shared<Tile>(key);
