@@ -15,6 +15,30 @@ def replace_once(text,before,after):
         raise ValueError('review changed production expression '+repr(before[:110]))
     return text.replace(before,after)
 
+# An array's length that hangs on another argument of the template, as in `T (&out)[Wide::N]`: FTLC takes 1 for it, and then nothing fits. So it is found from the array.
+LENGTH=re.compile(r'(template ?<)([^<>]*)(>\s*[\w:&* ]+\((?:[^(){};]|\(&\w+\))*?\(&\w+\))\[(\w+)::\w+\]')
+CAST=re.compile(r'\((?!__m)[A-Z]\w*\) ?_mm\d*_\w+(?=\()')
+
+def length(m):
+    return f'{m[1]}{m[2]},unsigned long ftl_length{m[3]}[ftl_length]' if re.search(rf'\b(?:class|typename) {m[4]}\b',m[2]) else m[0]
+
+def intel(text):
+    """`(Four)_mm256_sqrt_pd(x)`: who writes such a cast works with the compiler's own vectors, and may give the function one."""
+    for m in reversed([*CAST.finditer(text)]):
+        end,deep,parts,begin=m.end(),0,[],m.end()+1
+        while True:
+            c=text[end];deep+=(c in '([{')-(c in ')]}')
+            if c==',' and deep==1 or not deep:parts.append(text[begin:end]);begin=end+1
+            if not deep:break
+            end+=1
+        parts=[p if re.match(r'\(?_*mm?\d*_|\(__m',p) or not re.search(r'[a-z]',p) else f'ftl_same::intel({p})' for p in parts]
+        text=text[:m.end()+1]+','.join(parts)+text[end:]
+    return text
+
+def common(text):
+    """What holds for every part of the game."""
+    return intel(LENGTH.sub(length,small.inline(text)))
+
 def world_state(text):
     text=replace_once(text,'#pragma once','#pragma once\n#include <immintrin.h>')
     return replace_once(text,'const V root=__builtin_ia32_sqrtps256(t>1.f?1.f:t);',
@@ -105,9 +129,6 @@ struct F {
     if name=='civ-city-draw.hpp':
         text=replace_once(text,'light=foliage::Field{};','light=foliage::Field();')
         text+='\nextern "C" double ftl_land_height(int body,double x,double y,double z){return civcity::landHeight(body,x,y,z);}\n'  # for the towns, see city()
-    if name=='civic-herb.hpp':
-        text=replace_once(text,'const double cell=spacing(l);','const double cell=Parcel::spacing(l);')
-        text=replace_once(text,'wide()?"wide store"', 'Kept::wide()?"wide store"')
     if name=='civ-city-draw.hpp':
         for typ in ('SkyStore','LampTable'):
             text=text.replace('peri::civ::'+typ,'::peri::civ::'+typ)
@@ -142,7 +163,6 @@ struct F {
         __builtin_memcpy(&v,&x,sizeof(v));
         v=_mm512_min_pd(_mm512_set1_pd(b),_mm512_max_pd(_mm512_set1_pd(a),v));
         __builtin_memcpy(&x,&v,sizeof(x));return x;''')
-    if name=='sprays.hpp':text=replace_once(text,'auto r=side(u,v,index);','auto r=this->side(u,v,index);')
     if name=='foliage-path.hpp':
         text=replace_once(text,'_mm512_mask_permutexvar_ps(a.v,~receivers,ivec(k),a.v)',
             '_mm512_mask_blend_ps(__mmask16(~receivers),a.v,_mm512_permutexvar_ps(ivec(k),a.v))')
@@ -221,13 +241,11 @@ template<class To,class From> inline To ftl_packet(const From& x) {
              '_mm512_store_pd(south+first,ftl_packet<__m512d>(phase(ftl_packet<T>(_mm512_sqrt_pd(ftl_packet<__m512d>(u*u+v*v))),s)));'),
             ('_mm512_load_pd(angle+first)*scale','ftl_packet<T>(_mm512_load_pd(angle+first))*scale')]:
             text=replace_once(text,before,after)
-    if name=='civ-vines.hpp':
-        text=replace_once(text,'const Vec all=whole(p);','const Vec all=CivFar::whole(p);')
     if name=='habitat-emitters.hpp':
         for mask,n in [('0xfffe',15),('0xfffc',14),('0xfff0',12),('0xff00',8)]:
             text=replace_once(text,f'_mm512_maskz_alignr_epi32({mask},p,p,{n})',
                f'_mm512_mask_blend_epi32({mask},_mm512_setzero_si512(),_mm512_alignr_epi32(p,p,{n}))')
-    return small.inline(text)
+    return common(text)
 
 def city(name,text):
     """The towns, the cable, the traffic: written for clang."""
@@ -240,4 +258,4 @@ def city(name,text):
     if name=='moon-ground.hpp' and '#include "seat.hpp"' not in text:
         text=replace_once(text,'__attribute__((weak)) double landHeight(int body,double x,double y,double z);',
             'extern "C" double ftl_land_height(int,double,double,double);static double (*const landHeight)(int,double,double,double)=ftl_land_height;')
-    return small.inline(text)
+    return common(text)

@@ -7,7 +7,8 @@
 // whether it must be worked out in its place, whether it is a plain value, and the type to give it if it is only a list in braces.
 //
 // And the members of a class inside another that has an enumerator of the same name. C++ means the member. FTLC takes the enumerator and says
-// nothing: StoneView::ground was Garden's Layer::ground, and so the number 1. One line for each use: file, begin, end, and the text that says it.
+// nothing: StoneView::ground was Garden's Layer::ground, and so the number 1. For a member function it takes any data of that name. One line for
+// each use: file, begin, end, and the text that says it.
 //
 // And each float that becomes an unsigned number: file, begin, end, and what goes round it.
 #include "clang/AST/ASTConsumer.h"
@@ -170,10 +171,10 @@ struct Find : RecursiveASTVisitor<Find> {
         llvm::outs() << line << "]}\n";
         return true;
     }
-    static bool enumerator(const CXXRecordDecl* r, DeclarationName n) {
+    static bool taken(const CXXRecordDecl* r, DeclarationName n, bool function) {
         if (!(r = r->getDefinition())) return false;
-        for (const NamedDecl* d : r->lookup(n)) if (isa<EnumConstantDecl>(d)) return true;
-        for (auto& b : r->bases()) if (auto* p = b.getType()->getAsCXXRecordDecl()) if (enumerator(p, n)) return true;
+        for (const NamedDecl* d : r->lookup(n)) if (isa<EnumConstantDecl>(d) || function && isa<ValueDecl>(d) && !isa<FunctionDecl>(d)) return true;
+        for (auto& b : r->bases()) if (auto* p = b.getType()->getAsCXXRecordDecl()) if (taken(p, n, function)) return true;
         return false;
     }
     void member(const Expr* e, const ValueDecl* d, SourceLocation at) {
@@ -182,23 +183,24 @@ struct Find : RecursiveASTVisitor<Find> {
         auto* own = dyn_cast_or_null<CXXRecordDecl>(home);
         if (!own || !d->getDeclName().isIdentifier()) return;
         bool hidden = false;
-        for (const DeclContext* p = own->getParent(); p; p = p->getParent()) if (auto* r = dyn_cast<CXXRecordDecl>(p)) hidden |= enumerator(r, d->getDeclName());
+        for (const DeclContext* p = own->getParent(); p; p = p->getParent()) if (auto* r = dyn_cast<CXXRecordDecl>(p)) hidden |= taken(r, d->getDeclName(), isa<CXXMethodDecl>(d));
         if (!hidden) return;
         const CharSourceRange whole = Lexer::makeFileCharRange(CharSourceRange::getTokenRange(at, at), sm, c.getLangOpts());
-        if (whole.isInvalid()) { miss(e, "the name of a member in a macro, that an enumerator has too"); return; }
+        if (whole.isInvalid()) { miss(e, "the name of a member in a macro, that a class around its own has too"); return; }
         const FileEntry* file = sm.getFileEntryForID(sm.getFileID(whole.getBegin()));
         const unsigned b = sm.getFileOffset(whole.getBegin()), n = sm.getFileOffset(whole.getEnd());
         if (!file || !StringRef(file->tryGetRealPathName()).starts_with(folder) || !seen.insert({file->getUID() * 0x10000000u + b, n}).second) return;
-        llvm::outs() << "{\"file\":\"" << file->tryGetRealPathName() << "\",\"begin\":" << b << ",\"end\":" << n << ",\"text\":\"" << (isa<FieldDecl>(d) ? std::string("this->") : own->getNameAsString() + "::") << d->getName() << "\"}\n";
+        llvm::outs() << "{\"file\":\"" << file->tryGetRealPathName() << "\",\"begin\":" << b << ",\"end\":" << n << ",\"text\":\"" << (isa<FieldDecl>(d) || isa<CXXMethodDecl>(d) && cast<CXXMethodDecl>(d)->isInstance() ? std::string("this->") : own->getNameAsString() + "::") << d->getName() << "\"}\n";
     }
     bool VisitMemberExpr(MemberExpr* m) {
         const Expr* on = m->getBase();
         while (auto* a = dyn_cast<MemberExpr>(on)) { auto* f = dyn_cast<FieldDecl>(a->getMemberDecl()); if (!f || !f->isAnonymousStructOrUnion()) break; on = a->getBase(); }
-        if (on->isImplicitCXXThis() && isa<FieldDecl>(m->getMemberDecl())) member(m, m->getMemberDecl(), m->getMemberLoc());
+        if (on->isImplicitCXXThis() && (isa<FieldDecl>(m->getMemberDecl()) || isa<CXXMethodDecl>(m->getMemberDecl()))) member(m, m->getMemberDecl(), m->getMemberLoc());
         return true;
     }
     bool VisitDeclRefExpr(DeclRefExpr* r) {
-        if (auto* v = dyn_cast<VarDecl>(r->getDecl()); v && v->isStaticDataMember() && !r->hasQualifier()) member(r, v, r->getLocation());
+        auto* v = dyn_cast<VarDecl>(r->getDecl()); auto* f = dyn_cast<CXXMethodDecl>(r->getDecl());
+        if ((v && v->isStaticDataMember() || f && f->isStatic()) && !r->hasQualifier()) member(r, r->getDecl(), r->getLocation());
         return true;
     }
     // A float that becomes an unsigned number. See Whole in same.hpp.

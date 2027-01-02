@@ -101,6 +101,35 @@ public:
 };
 }
 
+// A number beside one of Intel's vectors stands for a vector full of it, also a float or an int beside doubles: so in g++ and Clang. FTLC has
+// only vectors beside vectors, and its message names a later line, where the result is missing. Written out for each kind: of one template
+// for all FTLC would take the form of the first unit, and that one is built without AVX-512.
+#define FTL_NUMBER(V, FULL, O) \
+template<class S> requires std::is_arithmetic_v<S> inline __attribute__((always_inline)) V operator O(V a, S b) { return a O FULL(b); } \
+template<class S> requires std::is_arithmetic_v<S> inline __attribute__((always_inline)) V operator O(S a, V b) { return FULL(a) O b; } \
+template<class S> requires std::is_arithmetic_v<S> inline __attribute__((always_inline)) V& operator O##=(V& a, S b) { return a = a O FULL(b); }
+#define FTL_NUMBERS(V, FULL) FTL_NUMBER(V, FULL, +) FTL_NUMBER(V, FULL, -) FTL_NUMBER(V, FULL, *) FTL_NUMBER(V, FULL, /)
+FTL_NUMBERS(__m128, _mm_set1_ps) FTL_NUMBERS(__m128d, _mm_set1_pd) FTL_NUMBERS(__m256, _mm256_set1_ps) FTL_NUMBERS(__m256d, _mm256_set1_pd)
+#ifdef __AVX512F__
+FTL_NUMBERS(__m512, _mm512_set1_ps) FTL_NUMBERS(__m512d, _mm512_set1_pd)
+#endif
+#undef FTL_NUMBERS
+#undef FTL_NUMBER
+// Of the compiler's own vectors an Intel function takes none in FTLC. adapt.py puts this round what it is given.
+namespace ftl_same {
+template<class T> inline __attribute__((always_inline)) auto intel(T x) {
+    if constexpr (std::is_scalar_v<T> || !requires { x[0]; }) return x;
+    else {
+        using L = std::remove_cvref_t<decltype(x[0])>;
+        constexpr int kind = std::is_same_v<L, float> ? 0 : std::is_same_v<L, double> ? 1 : 2;
+        const auto as = [&]<class V>(V y) __attribute__((always_inline)) { __builtin_memcpy(&y, &x, sizeof y); return y; };
+        if constexpr (sizeof x == 16) { if constexpr (!kind) return as(__m128()); else if constexpr (kind == 1) return as(__m128d()); else return as(__m128i()); }
+        else if constexpr (sizeof x == 32) { if constexpr (!kind) return as(__m256()); else if constexpr (kind == 1) return as(__m256d()); else return as(__m256i()); }
+        else if constexpr (sizeof x == 64) { if constexpr (!kind) return as(__m512()); else if constexpr (kind == 1) return as(__m512d()); else return as(__m512i()); }
+    }
+}
+}
+
 // The length in three dimensions: GNU's C++ library divides by the largest part first, FTLC's does not, and the last bit differs.
 namespace ftl_same {
 template<class T> inline T length(T x, T y, T z) {

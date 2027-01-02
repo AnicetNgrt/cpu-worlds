@@ -18,7 +18,7 @@ DROP = {'-fopenmp', '-pthread', '-fno-crash-diagnostics', '-fno-caret-diagnostic
 # What more than one town defines, each in its own way.
 OWN = ('civ', 'civcity', 'peri', 'craft', 'ephemeris', 'building', 'fair', 'lit_opening', 'fleet', 'moonsoil', 'moonfield', 'peri_fine', 'building_', 'civtree', 'carved',
        'Camera', 'FarLand', 'LandShade')
-FASTER = {'nanite.cpp': 'city/kit/civ/structure/steps.hpp', 'lazy_share.cpp': 'city/render/civ-farlazy.hpp'}
+FASTER = {'nanite.cpp': 'city/kit/civ/structure/steps.hpp'}
 # The controls and the traffic read this one from the settings, the scene has it fixed. All units are one program here, and of equal names FTLC takes the first.
 SCREEN = '-Dscreen=screen_{}'
 UNITS = {}  # what was compiled, for twins.py
@@ -188,8 +188,12 @@ def town(p, flags):
         files = {k: v for k, v in files.items() if not k.startswith('roles/') or k.startswith(f'roles/{slot}/market/')}
     if 'units' in p:
         made = {os.path.basename(header): faster(*(open(f'{game.GAME}/{files[f]}').read() for f in (header, unit))) for unit, header in FASTER.items()}
+        main, *more = p['units']
+        more = [os.path.relpath(u['unit'], os.path.dirname(main['unit'])) for u in more if u['unit'] not in FASTER]  # these define what the main unit only declares
     def arrange(n, text):
-        return made.get(n, text) if 'units' in p else text
+        if 'units' not in p:
+            return text
+        return made.get(n, text) + (''.join(f'\n#include "{u}"' for u in more) if n == os.path.basename(main['unit']) else '')
     put(top, files, arrange)
     if not os.path.exists(f'{top}/core.h'):
         shutil.copy(f'{game.GAME}/scene/core.h', top)
@@ -200,9 +204,6 @@ def town(p, flags):
         table = open(f"{top}/{g['out']}", 'rb').read()
         open(f"{top}/{g['include']}", 'w').write(''.join('"' + ''.join(f'\\x{b:02x}' for b in table[i:i + 64]) + '"\n' for i in range(0, len(table), 64)))
     if 'units' in p:
-        main = p['units'][0]
-        if {u['unit'] for u in p['units'][1:]} != set(FASTER):
-            raise RuntimeError(f'{name}: its units changed, see FASTER')
         flags, unit, root, includes = main['flags'], f"{top}/{main['unit']}", top, []
     elif 'paired' in p:
         root, includes = f'{top}/roles/{slot}/market/source/tree/render', p['paired']['halves']['market']
@@ -319,8 +320,17 @@ def main(out):
                 failed.append(f'FAILED {running[job]} {e}')
     if failed:
         sys.exit('\n'.join(failed))  # last, whoever reads the log sees only its end
-    if twice := twins.differ(UNITS, f'{TOP}/game/settings/worker.json'):
-        sys.exit('\n'.join([*twice, 'FTLC would take the first for both. Give one a name of its own, see SCREEN.']))
+    def twice():
+        return twins.differ({n: UNITS[n] for n in sorted(UNITS, key=lambda n: (n != 'scene', n))}, f'{TOP}/game/settings/worker.json')
+    again = {}
+    for unit, name, line in twice():  # the later one gets a name of its own, in all of its unit
+        print(line, file=sys.stderr)
+        again.setdefault(unit, set()).add(name)
+    for unit, names in again.items():
+        folder, source, flags = UNITS[unit]
+        compile(unit, folder, [*flags, *(f'-D{n}={n}_{unit.replace("-", "_")}' for n in sorted(names) if re.fullmatch(r'\w+', n) and not n.startswith('operator'))], source)
+    if again and (left := twice()):
+        sys.exit('\n'.join([*(line for *_, line in left), 'FTLC would take the first for both, and a name of its own for one of them did not help.']))
     # The maths first: its tables are made while the program starts, and others work out their fixed values with them then.
     # The controls next: a town asks for its settings while the program starts, and that needs the table of all towns.
     # The scene before the traffic, as in the C++ link: they share headers, and the scene's are the ones that count.

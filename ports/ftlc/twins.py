@@ -89,7 +89,7 @@ def unit(folder, source, flags, settings):
 
 
 def differ(units, settings):
-    """units: {name: (folder, source, flags)}. A line for each function that two of them define differently."""
+    """units: {name: (folder, source, flags)}. For each function that two of them define differently: the later unit, the outermost name, and a line that says it."""
     with open(settings) as f:
         settings = json.load(f)
     first, lines = {}, []
@@ -97,5 +97,5 @@ def differ(units, settings):
         for name, found in zip(units, pool.map(unit, *zip(*units.values()), [settings] * len(units))):
             for function, (body, file) in found.items():
                 if first.setdefault(function, (body, file, name))[0] != body:
-                    lines.append(f'{function[:160]} is one thing in {first[function][2]} {first[function][1]} and another in {name} {file}')
+                    lines.append((name, function.split('(')[0].split('::')[0], f'{function[:160]} is one thing in {first[function][2]} {first[function][1]} and another in {name} {file}'))
     return lines
