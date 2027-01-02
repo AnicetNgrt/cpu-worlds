@@ -170,6 +170,7 @@
 "city/render/civ-lampone.hpp": "places/town-15466/tree/render/civ-lampone.hpp",
 "city/render/civ-lampray.hpp": "places/ice-city/tree/render/civ-lampray.hpp",
 "city/render/civ-lampvalue.hpp": "scene/render/civ-lampvalue.hpp",
+"city/render/civ-lampbody.hpp": "scene/render/civ-lampbody.hpp",
 "city/render/civ-lampwide.hpp": "places/shipstreet/render/civ-lampwide.hpp",
 "city/render/civ-load.hpp": "places/lights/host-src/civ-load.hpp",
 "city/render/civ-means-file.hpp": "places/ships/tree/render/civ-means-file.hpp",

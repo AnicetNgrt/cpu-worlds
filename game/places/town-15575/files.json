@@ -193,6 +193,7 @@
 "src-mlq1/civ-lampone.hpp": "places/town-15466/tree/render/civ-lampone.hpp",
 "src-mlq1/civ-lampray.hpp": "places/town-15466/tree/render/civ-lampray.hpp",
 "src-mlq1/civ-lampvalue.hpp": "scene/render/civ-lampvalue.hpp",
+"src-mlq1/civ-lampbody.hpp": "scene/render/civ-lampbody.hpp",
 "src-mlq1/civ-lampwide.hpp": "places/town-15466/tree/render/civ-lampwide.hpp",
 "src-mlq1/civ-load.hpp": "places/lights/host-src/civ-load.hpp",
 "src-mlq1/civ-means-file.hpp": "places/ships/tree/render/civ-means-file.hpp",

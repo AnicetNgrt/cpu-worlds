@@ -458,7 +458,6 @@ struct Cache {
             "PERI_CIV_LAMPREUSE",
             "PERI_CIV_LAMPRULE",
             "PERI_CIV_LAMPS",
-            "PERI_CIV_LAMPSHELL",
             "PERI_CIV_LAMPSIGHT",
             "PERI_CIV_LAMPSOFT",
             "PERI_CIV_LAMPSOUT",

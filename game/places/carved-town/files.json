@@ -195,6 +195,7 @@
 "src-pel/civ-lampone.hpp": "places/town-15466/tree/render/civ-lampone.hpp",
 "src-pel/civ-lampray.hpp": "places/town-15466/tree/render/civ-lampray.hpp",
 "src-pel/civ-lampvalue.hpp": "scene/render/civ-lampvalue.hpp",
+"src-pel/civ-lampbody.hpp": "scene/render/civ-lampbody.hpp",
 "src-pel/civ-lampwide.hpp": "places/town-15466/tree/render/civ-lampwide.hpp",
 "src-pel/civ-load.hpp": "places/lights/host-src/civ-load.hpp",
 "src-pel/civ-memlist.hpp": "places/town-15466/tree/render/civ-memlist.hpp",

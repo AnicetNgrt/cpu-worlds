@@ -19,7 +19,6 @@ constexpr int RAYS=7;
 // body's frame) is worked out once. Boxes, cylinders and lofts are settled here; the other kinds only when the slabs of their own box, which civ::meet asks first, let a ray through.
 typedef double V8 __attribute__((vector_size(64)));typedef long long M8 __attribute__((vector_size(64)));
 struct Rays8 {V8 x,y,z;};
-inline bool shellOn(){static const bool q=[]{const char* v=std::getenv("PERI_CIV_LAMPSHELL");return v&&*v=='1';}();return q;}      // PERI_CIV_LAMPSHELL=1: shells (lamp hoods, domes) are asked for eight rays at once; same answers
 namespace two {
 #include "civ-lampwide.hpp"
 }

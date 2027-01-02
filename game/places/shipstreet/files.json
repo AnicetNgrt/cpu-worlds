@@ -185,6 +185,7 @@
 "render/civ-lampray.hpp": "places/ice-city/tree/render/civ-lampray.hpp",
 "render/civ-lampvalue.hpp": "scene/render/civ-lampvalue.hpp",
 "render/civ-waylamps.hpp": "scene/render/civ-waylamps.hpp",
+"render/civ-lampbody.hpp": "scene/render/civ-lampbody.hpp",
 "render/civ-lampwide.hpp": "places/shipstreet/render/civ-lampwide.hpp",
 "render/civ-load.hpp": "places/lights/host-src/civ-load.hpp",
 "render/civ-means-file.hpp": "places/ships/tree/render/civ-means-file.hpp",

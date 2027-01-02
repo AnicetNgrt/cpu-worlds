@@ -20,7 +20,6 @@ constexpr int RAYS=7;
 typedef double V8 __attribute__((vector_size(64)));typedef long long M8 __attribute__((vector_size(64)));
 struct Rays8 {V8 x,y,z;};
 inline bool formOn(){static const bool q=[]{const char* v=std::getenv("PERI_CIV_LAMPFORM");return v&&*v=='1';}();return q;}      // PERI_CIV_LAMPFORM=1: moving forms remembered and asked for eight rays at once; same answers
-inline bool shellOn(){static const bool q=[]{const char* v=std::getenv("PERI_CIV_LAMPSHELL");return v&&*v=='1';}();return q;}      // PERI_CIV_LAMPSHELL=1: shells (lamp hoods, domes) are asked for eight rays at once; same answers
 namespace two {
 #include "civ-lampwide.hpp"
 }

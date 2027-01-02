@@ -117,6 +117,7 @@
 "tree/render/civ-ground.hpp": "places/ships/tree/render/civ-ground.hpp",
 "tree/render/civ-hollow.hpp": "places/ships/tree/render/civ-hollow.hpp",
 "tree/render/civ-lampray.hpp": "places/harbour-tropic/tree/render/civ-lampray.hpp",
+"tree/render/civ-lampbody.hpp": "scene/render/civ-lampbody.hpp",
 "tree/render/civ-lampwide.hpp": "places/harbour-tropic/tree/render/civ-lampwide.hpp",
 "tree/render/civ-load.hpp": "places/ships/tree/render/civ-load.hpp",
 "tree/render/civ-points.hpp": "places/harbour-tropic/tree/render/civ-points.hpp",

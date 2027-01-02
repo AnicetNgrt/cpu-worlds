@@ -144,6 +144,7 @@
 "r/civ-hollow.hpp": "scene/render/civ-hollow.hpp",
 "r/civ-lampray.hpp": "places/skylight-city/tree/render/civ-lampray.hpp",
 "r/civ-lampvalue.hpp": "scene/render/civ-lampvalue.hpp",
+"r/civ-lampbody.hpp": "scene/render/civ-lampbody.hpp",
 "r/civ-lampwide.hpp": "places/skylight-city/tree/render/civ-lampwide.hpp",
 "r/civ-load.hpp": "places/lights/host-src/civ-load.hpp",
 "r/civ-means-file.hpp": "places/ships/tree/render/civ-means-file.hpp",

@@ -24,7 +24,6 @@ inline V8 same8(double v){return V8{v,v,v,v,v,v,v,v};}
 // Forms that span the whole section (the flying traffic) may stand beside the tree of a Crowd: all[core...]. A Crowd without `core` has none. afar: they say themselves that nothing of them lies within `far` of o.
 template<class C>inline auto beside(const C& c,int)->decltype(size_t(c.core)){return size_t(c.core);}template<class C>inline size_t beside(const C& c,long){return c.all.size();}
 template<class C>inline auto afar(const C& c,P o,double far,int)->decltype(bool(c.away(o,far))){return c.away(o,far);}template<class C>inline bool afar(const C&,P,double,long){return false;}
-inline bool shellOn(){static const bool q=[]{const char* v=std::getenv("PERI_CIV_LAMPSHELL");return v&&*v=='1';}();return q;}      // PERI_CIV_LAMPSHELL=1: shells (lamp hoods, domes) are asked for eight rays at once; same answers
 namespace two {
 #include "civ-lampwide.hpp"
 }
