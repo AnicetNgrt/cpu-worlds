@@ -1,4 +1,5 @@
 #pragma once
+#include "field-moments.hpp"
 #include "parts.hpp"
 #include "camera-space.hpp"
 #include "maps.hpp"

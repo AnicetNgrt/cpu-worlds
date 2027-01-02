@@ -60,8 +60,9 @@ struct Relief { F height=0; V gradient=V(0); };
 // First derivatives of a fixed 3D potential. Use the same positions and
 // the same fractional phases for hue and slope. Buried fine relief passes
 // into the integrated lobe as the support widens.
+inline F retained(F span,float width){return smooth(.74f*width,.12f*width,span);}
 inline Relief fold(const community::Grain& q,V p,F span,float width){
-    F scale=smooth(.74f*width,.12f*width,span);
+    F scale=retained(span,width);
     if(!any(scale>0.f))return {};
     V cell=p+V(q.phase);
     V a(floorF(cell.x),floorF(cell.y),floorF(cell.z));

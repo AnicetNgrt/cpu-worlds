@@ -50,7 +50,6 @@ struct Margin {
             (1.f-sat(hit.field.riverWet+hit.field.jet))*smooth(.09f,.74f,shore),resolved>0.f);
         if(!any((maskSoil>0.f)&(c.grass+c.trees>0.f)))return sat(c.frost);
         const F span=sqrtF(hi(1.e-10f,width*footprint));
-        if(!any(span<2.35f))return sat(c.frost);
         const F frost=sat(c.frost);
         const F bare=maskSoil*smooth(0.f,.12f,c.grass+c.trees);
         F snow=frost;
@@ -88,7 +87,7 @@ struct Margin {
             smooth(.4f,.05f,hit.field.riverWet)*(1.f-smooth(.62f,.97f,stone));
         const F free=maskSoil*soil*smooth(.05f,.36f,c.grass+.55f*c.trees)*
             (1.f-snow)*forestFloor::herbs;
-        if(landMaterial::enabled()&&any((free>0.f)&(span<1.37f)))
+        if(landMaterial::enabled()&&any(free>0.f))
             underleaf::lay(f,hit,ng,c,free,wet,width,footprint,receiver,film);
         return sat(snow);
     }
