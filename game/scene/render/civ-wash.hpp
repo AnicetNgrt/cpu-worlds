@@ -212,7 +212,7 @@ struct Reader:Place {
     std::vector<Trail> trail;
     int picture=0;
     std::shared_ptr<const Raw> raw(int bx,int bz,double deep)const{
-        return raws().get({picture,bx,bz,0},size_t(1)<<20,[&]{
+        return raws().get({picture,bx,bz,0},size_t(1)<<20,[&]{      // no layer in the key, here and in shade(): deep only picks where the water is read from, and its still height comes out the same from the layer above or below
             auto r=std::make_shared<Raw>();constexpr int tiles=int(side/(grain*B)+.5);const auto down=[](int a,int b){return a>=0?a/b:-((-a+b-1)/b);};const int kx=down(bx,tiles),kz=down(bz,tiles);const Stream* s=tile(kx,kz,deep);if(s->dry)return std::shared_ptr<const Raw>(r);
             r->known=true;for(int n=0;n<B*B;n+=lanes){
                 double x[lanes],y[lanes],z[lanes];const int m=std::min(lanes,B*B-n);
