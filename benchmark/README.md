@@ -34,6 +34,7 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 | `flights/travel.json` | 25 flights that travel on purpose: trips between towns and worlds, dives from space, low passes, one by night, long looks through the binoculars and then the trip |
 | `flights/worlds.json` | Worlds from space, rings, coasts, open ground, and one flight of five minutes |
 | `flights/places.json` | 189 flights at one place. Each begins with an older recording there, `from.flight` in the folder of `--recordings`, and goes on by a rule: round the place, towards it, then back and up until all of it is in view |
+| [flights/motion.json](flights/motion.json) | 50 fixed camera paths at 50 locations across five worlds. Half look at structures and half at natural scenes. See [Motion](#motion) |
 
 Three more flights of five minutes are older recordings and have no route.
 
@@ -42,6 +43,24 @@ Three more flights of five minutes are older recordings and have no route.
 - **The recorded files are what counts.** The trip planner depends on its timing, so a second recording can differ a little. The files lie on the queue's VM, the older ones too.
 - **New land can lie over old flights.** `record.mjs --check FOLDER` names the flights that are under the land of now, or that stay in the leaves of a tree for a second. Run it for every version that changes the land or the trees, with `--game` for the folder `game` of that version. It takes about a minute and draws nothing. On 31 December it found 11 of the 250 older ones.
 - Look at the pictures of a new flight before it goes in. No number says that a wall fills the view.
+
+## Motion
+
+These tracks prescribe the camera at each instant. The 25 zooms look in from a distance at 13 structures and 12 places on Pelagos. Magnification increases at a constant logarithmic rate for five seconds and returns in five. The other 25 keep the eye still, turn 180° in five seconds and then turn back in five. Both change direction immediately at the midpoint.
+
+Generate them on a VM with the gateway's maps and compiled modules. Use an empty output folder separate from the active queue. The default reference time is world second 720. Each location picks the nearest hour with its requested sunlight.
+
+```sh
+node benchmark/flights/motion.mjs "$TRACKS" --game "$GAME"
+node benchmark/flights/motion-test.mjs "$GAME"
+node benchmark/flights/record.mjs --check "$TRACKS" --game "$GAME"
+```
+
+In the recipe, `camera` holds the four fields after the place in [views.mjs](../game/draw/views.mjs). An optional `raise` adds metres along the local vertical. The four zoom fields give the range in metres, peak magnification, tilt from vertical in degrees (zero keeps the original sightline) and the target distance along the original view in metres.
+
+Each `turn-*` or `zoom-*` file contains eight lead cameras followed by 240 timed positions at 24 Hz, all at 1920 × 1080. The last lead camera is time zero. Measured positions 120 and 240 are the reversal and return. The test checks geometry at 60 Hz and every recorded camera. It also checks the names and durations on the benchmark page.
+
+Use the ordinary 30-picture sample for comparisons with the other flights. Pass `TRACK 240` to the player to exercise a whole sequence. The player's per-picture costs help locate expensive views. For stutters measure the full ten-second window in the browser, including delays to the first movement and after the last new picture. Count each newly shown input once. Keep the time until a picture from the return leg arrives, including cases where it never arrives in the window.
 
 ## What a language must bring
 
