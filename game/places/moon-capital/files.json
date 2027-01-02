@@ -172,6 +172,7 @@
 "tree/render/civ-widetree.hpp": "places/ships/tree/render/civ-widetree.hpp",
 "tree/render/civ-wire.hpp": "places/lights/host-src/civ-wire.hpp",
 "tree/render/farmean.hpp": "places/skylight-city/tree/render/farmean.hpp",
+"tree/render/cylinder-projection.hpp": "scene/render/cylinder-projection.hpp",
 "tree/render/farpath.hpp": "places/skylight-city/tree/render/farpath.hpp",
 "tree/render/moon-field.hpp": "places/skylight-city/tree/render/moon-field.hpp",
 "tree/render/moon-ground.hpp": "places/moon-capital/tree/render/moon-ground.hpp",

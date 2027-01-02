@@ -1738,9 +1738,19 @@ struct Place {
     double strength(P q)const{
         if(strong.empty())return 1;for(int i=-1;i<2;++i)for(int j=-1;j<2;++j){const auto c=strong.find(meter(q.x+i,q.z+j));if(c==strong.end())continue;for(const auto& s:c->second)if(std::abs(s[0]-q.x)<.45&&std::abs(s[2]-q.z)<.45&&q.y<s[1]+.1&&q.y>s[1]-1.2)return s[3];}return 1;}
     P tint(P local,double size)const{return tint_(local,size)*strength(local);}
+    struct TintWave {
+        double x,y,z,metres;
+        double sample(P p)const{return .5+.5*std::sin((p.x*x+p.y*y+p.z*z)/metres);}
+        double pitch()const{return M_PI*.5*metres/std::sqrt(x*x+y*y+z*z);}
+    };
+    static constexpr TintWave coat{.61,.33,.72,1.9},paint{-.42,.81,.41,3.1},wear{.27,-.55,.79,2.3};
+    // Four samples per shortest physical cycle. The colour and the
+    // sampling density change together when the material is edited.
+    static double tintPitch(){return std::min({coat.pitch(),paint.pitch(),wear.pitch()});}
     P tint_(P local,double size)const{
-        const P q=origin+outside(local);const auto wave=[&](double a,double b,double c,double long_){return .5+.5*std::sin((q.x*a+q.y*b+q.z*c)/long_);};
-        const double kind=.5*wave(.61,.33,.72,1.9)+.5*wave(-.42,.81,.41,3.1),age=wave(.27,-.55,.79,2.3);const P a=size>.13?P{1,.69,.39}:P{1,.60,.29},b=size>.13?P{1,.75,.46}:P{1,.82,.64};
+        const P q=origin+outside(local);
+        const double kind=.5*coat.sample(q)+.5*paint.sample(q),age=wear.sample(q);
+        const P a=size>.13?P{1,.69,.39}:P{1,.60,.29},b=size>.13?P{1,.75,.46}:P{1,.82,.64};
         P c=a+(b-a)*kind;c={c.x,c.y*(1-.06*age),c.z*(1-.14*age)};return c*((1-.25*age)/(.2126*c.x+.7152*c.y+.0722*c.z));
     }
     void lampsOf(int which,P at,P u,P v,P w,int deep=0){                 // every glowing body of the kit, wherever it hangs
@@ -4210,8 +4220,8 @@ int emitterBounds(const View& v,void* context,void(*const& visit)(void*,const do
         while(i<fixed.size()&&(fixed[i].at[0]!=l.at[0]||fixed[i].at[1]!=l.at[1]||fixed[i].at[2]!=l.at[2]))++i;
         if(i==fixed.size())return int(j);
         const auto& h=hulls[i++];
-        const double a[13]={double(l.at[0])+h.dx[0],double(l.at[1])+h.dx[1],double(l.at[2])+h.dx[2],
-                            h.u[0],h.u[1],h.u[2],h.v[0],h.v[1],h.v[2],h.w[0],h.w[1],h.w[2],double(h.kind)};
+        const double a[14]={double(l.at[0])+h.dx[0],double(l.at[1])+h.dx[1],double(l.at[2])+h.dx[2],
+                            h.u[0],h.u[1],h.u[2],h.v[0],h.v[1],h.v[2],h.w[0],h.w[1],h.w[2],double(h.kind),Place::tintPitch()};
         visit(context,a);
     }
     return int(crowd.bulbs);

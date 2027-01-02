@@ -8,6 +8,7 @@
 #include "ephemeris.hpp"
 #include "craft.hpp"
 #include <array>
+#include <unordered_map>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -316,8 +317,75 @@ struct Picture {
         blades(body,o,d,1e-3,far,[&](double,P,double share,const auto&,P){left*=1.-share;});
         return left;
     }
-    struct Partial {double t,share;P light;int member=-1;};
+    struct Partial {
+        double t,share;P light;int member=-1;
+        double deferred=0,width=0;
+        int actor=-1;
+        bool pane=false,cap=false;
+        P position{},normal{};
+    };
     using Fragments=std::vector<Partial>;
+
+    // Each sub-ray settles opaque depth and the transmission of every
+    // foreground layer first. For a member smaller than one detector use
+    // these exact visible weights to choose its shading point. Opaque and
+    // glazed exposures remain separate, as do different craft and parts.
+    struct Response {
+        struct Item {
+            int actor,piece;
+            bool pane,cap;
+            double weight=0,width=0;
+            P position{},normal{};
+        };
+        std::unordered_map<std::uint64_t,unsigned> lookup;
+        std::vector<Item> items;
+        void add(const Partial& h,double measure){
+            const double area=h.deferred*measure;
+            if(!(area>0.))return;
+            const auto key=(std::uint64_t(h.actor)<<34)|(std::uint64_t(h.member)<<2)|(unsigned(h.cap)<<1)|unsigned(h.pane);
+            const auto where=lookup.emplace(key,unsigned(items.size()));
+            if(where.second)items.push_back({h.actor,h.member,h.pane,h.cap});
+            auto& item=items[where.first->second];
+            item.weight+=area;
+            item.width+=area*h.width;
+            item.position=item.position+h.position*area;
+            item.normal=item.normal+h.normal*area;
+        }
+    };
+    P expose(const Response& response)const{
+        P power{};
+        for(const auto& item:response.items){
+            const auto& s=ship[unsigned(item.actor)];
+            const auto& part=s.body->c.piece[unsigned(item.piece)];
+            const auto& shape=part.s;
+            P x=item.position*(1./item.weight);
+            P n=(item.normal*(1./item.weight)).unit();
+            // The first moment of the visible side can lie under the
+            // skin. Return the sample to the true cone at its measured
+            // axial coordinate before tracing any shadow or lamp ray.
+            if(!item.cap){
+                const auto rel=x-shape.c;
+                const double y=std::clamp(shape.v.dot(rel),-shape.h.y,shape.h.y);
+                const P radial=(n-shape.v*n.dot(shape.v)).unit();
+                const bool cone=shape.kind==::civ::Flare;
+                const double scale=cone?std::sqrt(std::max(0.,shape.s[6])):1.;
+                const double taper=cone&&scale>0.?std::clamp(shape.s[2]/(2.*shape.s[6]),-1.,1.):0.;
+                const double slope=shape.h.x*scale*taper/shape.h.y;
+                x=shape.c+shape.v*y+radial*(shape.h.x*scale+slope*y);
+                n=(radial-shape.v*slope).unit();
+            }
+            craft::Seen hit;
+            hit.pane=item.pane;hit.piece=item.piece;
+            hit.n=n;hit.ln={shape.u.dot(n),shape.v.dot(n),shape.w.dot(n)};
+            const auto offset=x-shape.c;
+            hit.local={shape.u.dot(offset),shape.v.dot(offset),shape.w.dot(offset)};
+            auto coat=s.body->c.look(hit,x,item.width/item.weight);
+            if(s.livery.on)coat.colour=painted(s.livery,*s.body,hit.piece,coat.colour,coat.normal.y);
+            const V3 base=s.mid-(s.pose.right*s.body->mid.x+s.pose.up*s.body->mid.y+s.pose.ahead*s.body->mid.z);
+            power=power+illuminate(s,base,x,hit,coat)*item.weight;
+        }
+        return power;
+    }
 
     P illuminate(const Seen& s,V3 base,P x,const craft::Seen& hit,const craft::Look& k)const{
         const auto in=[&](V3 a){return P{a.dot(s.pose.right),a.dot(s.pose.up),a.dot(s.pose.ahead)};};
@@ -341,9 +409,21 @@ struct Picture {
         if(!s.body->c.hairs.empty()&&end>0.)
             s.body->c.filaments(o,way,width,go,end,s.away+s.body->reach,[&](craft::Seen clip,P x,double share){
                 if(hit.pane&&hit.paneT<clip.t){clip.pane=true;clip.through=hit.through;}
-                auto coat=s.body->c.look(clip,x,width*(go+clip.t));
-                if(s.livery.on)coat.colour=painted(s.livery,*s.body,clip.piece,coat.colour,coat.normal.y);
-                film.push_back({go+clip.t,share,illuminate(s,base,x,clip,coat),clip.piece});
+                const double span=2.*std::max(s.support.rx,s.support.ry);
+                const double shareLight=1.-craft::step(.5,1.5,span);
+                const double pitch=width*(go+clip.t);
+                Partial point{go+clip.t,share,{},clip.piece};
+                if(shareLight<1.){
+                    auto coat=s.body->c.look(clip,x,pitch);
+                    if(s.livery.on)coat.colour=painted(s.livery,*s.body,clip.piece,coat.colour,coat.normal.y);
+                    point.light=illuminate(s,base,x,clip,coat)*(1.-shareLight);
+                }
+                if(shareLight>0.){
+                    point.deferred=clip.through*shareLight;
+                    point.actor=int(&s-ship.data());point.pane=clip.pane;point.position=x;
+                    point.normal=clip.n;point.width=pitch;point.cap=std::abs(clip.ln.y)>1.-1.e-10;
+                }
+                film.push_back(point);
             });
         if(!s.body->c.discs.empty()&&end>0.)
             blades(*s.body,o,way,0.,end,[&](double distance,P normal,double share,const auto& g,P local){
@@ -408,7 +488,8 @@ struct Picture {
             return Slice{parent.last,selected.size(),rate*q.side};
         };
         Fragments film;
-        const auto sample=[&](coverage::Cell q,Slice active,double){
+        Response response;
+        const auto sample=[&](coverage::Cell q,Slice active,double measure){
             const auto aim=ray(q.x,q.y);
             const double k=1./aim.size();
             const auto d=aim*k;
@@ -431,6 +512,11 @@ struct Picture {
                 std::sort(film.begin(),film.end(),[](const auto& a,const auto& b){
                     return a.t==b.t?a.member>b.member:a.t>b.t;
                 });
+                double area=measure*q.side*q.side*k*k*k;
+                for(auto it=film.rbegin();it!=film.rend()&&it->t<far;++it){
+                    if(it->deferred>0.)response.add(*it,area*it->share);
+                    area*=1.-it->share;
+                }
                 for(const auto& hit:film)if(hit.t<far){
                     const footprint::Layer<P,double> front{hit.light*hit.share,1.-hit.share};
                     value={front.over(value.light),hit.share/hit.t+front.clear*value.inverse};
@@ -439,7 +525,9 @@ struct Picture {
             return footprint::integrate(value,q.side*q.side*k*k*k);
         };
         if(root.rate>0.){
-            const auto hull=coverage::integrateSet(whole,root,refine,sample).value();
+            auto integral=coverage::integrateSet(whole,root,refine,sample);
+            if(!response.items.empty())integral.total.light.power=integral.total.light.power+expose(response);
+            const auto hull=integral.value();
             if(hull.inverse>0){
                 power=hull.light.apply(power);
                 depth=float(1.e-6/(hull.inverse+hull.light.clear/world));

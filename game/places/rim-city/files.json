@@ -161,6 +161,7 @@
 "tree/render/far-land.hpp": "places/rim-city/tree/render/far-land.hpp",
 "tree/render/far-light.hpp": "cable/kit/civ/fleet/engine/far-light.hpp",
 "tree/render/farmean.hpp": "places/skylight-city/tree/render/farmean.hpp",
+"tree/render/cylinder-projection.hpp": "scene/render/cylinder-projection.hpp",
 "tree/render/farpath.hpp": "places/skylight-city/tree/render/farpath.hpp",
 "tree/render/groups.hpp": "places/raft-city/kit/civ/fleet/engine/groups.hpp",
 "tree/render/head-store.hpp": "places/ships/kit/civ/fleet/engine/head-store.hpp",

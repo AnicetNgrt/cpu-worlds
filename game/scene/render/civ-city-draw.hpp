@@ -861,6 +861,14 @@ struct City {
                     du[i]-=u*dd[i];
                     dv[i]-=v*dd[i];
                 }
+                // Material density belongs to the source. It is measured
+                // in world space, independently of the observer's zoom.
+                unsigned rate=0;
+                if(b[13]>0.){
+                    double square=0.;
+                    for(int i=3;i<12;++i)square+=b[i]*b[i];
+                    rate=std::max(1u,unsigned(std::ceil(2.*std::sqrt(square)/b[13])));
+                }
                 if(b[12]==1.){
                     // Perspective projection of the affine unit sphere:
                     // complete the square in the dual tangent conic.
@@ -875,9 +883,12 @@ struct City {
                     const double hy=std::sqrt(inner(dv,dv)*inv+dy*dy);
                     if(hx>0.&&hy>0.){
                         const double rho=(inner(du,dv)*inv+dx*dy)/(hx*hy);
-                        support.add(w*.5+scale*(u+dx),h*.5-scale*(v+dy),hx*scale,hy*scale,rho);
+                        support.add(w*.5+scale*(u+dx),h*.5-scale*(v+dy),hx*scale,hy*scale,rho,0,rate);
                     }
-                }else project(w*.5+scale*u,h*.5-scale*v,extent(du)*scale/(d-reach),extent(dv)*scale/(d-reach));
+                }else if(b[12]==0.){
+                    support.box(w*.5+scale*u,h*.5-scale*v,scale,d,du,dv,dd,reach,rate);
+                }else support.tube(w*.5+scale*u,h*.5-scale*v,extent(du)*scale/(d-reach),
+                    extent(dv)*scale/(d-reach),scale,d,du,dv,dd,rate);
             };
             const int covered=civcity::emitterBounds(v,(void*)&add,[](void* context,const double* b){
                 (*static_cast<decltype(add)*>(context))(b);

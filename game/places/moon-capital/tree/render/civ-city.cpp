@@ -488,7 +488,7 @@ static const Rooms& rooms(){static const Rooms r;return r;}
 // taken only from the same surface, has no pattern. Kept per picture, because neighbours are asked before their own turn comes.
 struct Gathered {P p,flat;double up[2]{0,0},down[2]{0,0};double seen=0;P around,aroundLand,back[2];bool any=false;P toward;};
 // The nearest form on the ray through a pixel's middle, searched once (PERI_CIV_ONCE). t: its distance; no form met: up to where was looked.
-struct Eyed {double t=0;float v[16];bool met=false;};
+struct Eyed {double t=0;float v[16];bool met=false,lightBody=false;};
 static bool evenWidth(){static const bool on=[]{const char* e=std::getenv("PERI_CIV_EVENWIDTH");return e&&*e=='1';}();return on;}      // a ray's width as the engine gives it, narrower towards the picture's edge
 struct Kept {
     std::vector<double> key;int w=0,h=0;
@@ -573,10 +573,10 @@ struct View {const Place& at;P eye,sun[2];double radius[2];int open,rays;double 
     std::shared_ptr<const SunFootprint> footprints[2];
     int cellOf(P d)const{const double z=d.dot(ahead);if(z<=0)return 0;const int x=int(std::floor(d.dot(right)/z*scale+w*.5)),y=int(std::floor(d.dot(over)/z*scale+h*.5));return (x&3)|(y&3)<<2;}};      // place of a pixel in its 4 x 4 block
 // place: only where it is and how it faces are wanted, not its light.
-static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best,bool place=false){
+static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best,bool place=false,bool source=false){
     bool any=false;
     v.forms->walk(o,d,from,far,[&](const Posed& q){
-        const P a=q.into(o-q.at),b=q.into(d);FormHit h;const P suns_[2]={q.into(v.sun[0]),q.into(v.sun[1])};if(!place&&civ::farmean::shades())h.suns=suns_;
+        const P a=q.into(o-q.at),b=q.into(d);FormHit h;h.sourceOnly=source;const P suns_[2]={q.into(v.sun[0]),q.into(v.sun[1])};if(!place&&civ::farmean::shades())h.suns=suns_;
         if(q.near(a,b,from,far)&&q.form->trace(a,b,from,far,pixel,h)&&h.t<far){far=h.t;best=h;best.suns=nullptr;best.flat=q.back(h.flat);best.normal=q.back(h.normal);best.paneN=q.back(h.paneN);any=true;}
         return false;
     });
@@ -586,10 +586,10 @@ static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormH
 static bool meetEyed(const View& v,int i,int j,P way,double far,double pixel,FormHit& h){
     bool there=false;v.forms->walk(v.eye,way,.02,far,[&](const Posed& q){there=there||q.near(q.into(v.eye-q.at),q.into(way),.02,far);return there;});if(!there)return false;      // most of the picture: no box on the way, nothing to keep
     Kept& k=*v.kept;auto& page=k.eyes(i,j);const int at=(j%Kept::ch)*Kept::cw+i%Kept::cw;Eyed& e=page.value[at];auto& state=page.state[at];
-    const auto give=[&](const Eyed& e){if(!e.met||!(e.t<far))return false;const float* a=e.v;h=FormHit{};h.t=e.t;h.flat={a[0],a[1],a[2]};h.normal={a[3],a[4],a[5]};h.colour={a[6],a[7],a[8]};h.glow={a[9],a[10],a[11]};h.rough=a[12];h.metal=a[13];h.soft=a[14];h.piece=a[15];return true;};
+    const auto give=[&](const Eyed& e){if(!e.met||!(e.t<far))return false;const float* a=e.v;h=FormHit{};h.lightBody=e.lightBody;h.t=e.t;h.flat={a[0],a[1],a[2]};h.normal={a[3],a[4],a[5]};h.colour={a[6],a[7],a[8]};h.glow={a[9],a[10],a[11]};h.rough=a[12];h.metal=a[13];h.soft=a[14];h.piece=a[15];return true;};
     if(state.load(std::memory_order_acquire)==2&&(e.met||far<=e.t))return give(e);
     FormHit g;const bool met=meet(v,v.eye,way,.02,far,pixel,g);if(met&&g.pane){h=g;return true;}      // clear glass is never kept
-    Eyed mine;mine.met=met;mine.t=met?g.t:far;const P* from[4]={&g.flat,&g.normal,&g.colour,&g.glow};for(int n=0;n<4;++n){mine.v[3*n]=float(from[n]->x);mine.v[3*n+1]=float(from[n]->y);mine.v[3*n+2]=float(from[n]->z);}mine.v[12]=float(g.rough);mine.v[13]=float(g.metal);mine.v[14]=float(g.soft);mine.v[15]=g.piece;
+    Eyed mine;mine.lightBody=g.lightBody;mine.met=met;mine.t=met?g.t:far;const P* from[4]={&g.flat,&g.normal,&g.colour,&g.glow};for(int n=0;n<4;++n){mine.v[3*n]=float(from[n]->x);mine.v[3*n+1]=float(from[n]->y);mine.v[3*n+2]=float(from[n]->z);}mine.v[12]=float(g.rough);mine.v[13]=float(g.metal);mine.v[14]=float(g.soft);mine.v[15]=g.piece;
     unsigned char none=0;if(state.compare_exchange_strong(none,1,std::memory_order_acq_rel,std::memory_order_acquire)){e=mine;state.store(2,std::memory_order_release);}      // somebody else writing: they write the same
     return give(mine);
 }
@@ -964,14 +964,17 @@ static unsigned traceSurface(const View& v,const Rays& r_,int lanes,Hits& out){
             const auto met=[&]{const double far=found?h.t:std::max(open_,under?0.:double(r.far[i]));
                 if(Kept::once()&&v.kept&&!under){const double z=d.dot(v.ahead);if(z>0){const double a=d.dot(v.right)/z*v.scale+v.w*.5,b=d.dot(v.over)/z*v.scale+v.h*.5;const int x=int(std::floor(a)),y=int(std::floor(b));
                     if(x>=0&&y>=0&&x<v.kept->w&&y<v.kept->h&&std::abs(a-x-.5)<.02&&std::abs(b-y-.5)<.02){const P way=(v.ahead+v.right*((x+.5-v.w*.5)/v.scale)+v.over*((y+.5-v.h*.5)/v.scale)).unit();const double wide=way.dot(v.ahead)/v.scale;if(std::abs(r.pixel[i]-wide)<1e-3*wide)return meetEyed(v,x,y,way,far,wide,form);}}}
-                return meet(v,v.eye,d,.02,far,r.pixel[i],form);};
+                return meet(v,v.eye,d,.02,far,r.pixel[i],form,false,emissionOnly);};
             if(!v.forms->empty()&&met()){own=found=true;lift=open_>0&&form.t>r.far[i]?std::max(0.,cover-(v.eye+d*form.t).y):0;if(form.t<r.far[i])hall=nullptr;h.t=form.t;h.n=form.flat;}}
         double glassT=0;P glassN{0,1,0};if(found&&v.at.clear>=0&&!(own&&form.pane)){Found g;g.t=h.t;if(f.trace(v.at.clear,v.eye,d,.02,g)){glassT=g.t;glassN=g.n;}}      // the eye looks through it
         if(!found)continue;
         // Resolve ownership, room cuts, breaks, clear films and foreground
         // occlusion with the normal primary solver. A receiver can only
         // reflect. The caller retains its original reflected and room light.
-        if constexpr(emissionOnly)if(!own&&h.mat!=Lamp)continue;
+        // This pass integrates only the bound emitter's own radiance.
+        // Rooms, reflections and light falling on the wall remain in the
+        // main sample, even where an unrelated lamp is behind the wall.
+        if constexpr(emissionOnly)if(own?!form.lightBody:h.mat!=Lamp)continue;
         double closed=0;                                            // the seam between two pieces of a way is no slot: what lies in it is lit as if level with the paving
         const double t=h.t,px=t*r.pixel[i]/std::max(.15,std::abs(h.n.dot(d)));Surface s;wall::Cause cause;way::Ground paved;track::Track soil;soil.kind=0;double seenSoil=0,asked=0,shift=0;bool onWay=false,thin=false,laid=false;sett::Lane lane;const square::Square* ground=nullptr;double gx=0,gz=0,worn=0;const Solid* plate=nullptr;P spot;Drape veil;Piece piece;
         P flat=h.n;if(flat.dot(d)>0)flat=flat*-1.;
@@ -1044,7 +1047,7 @@ static unsigned traceSurface(const View& v,const Rays& r_,int lanes,Hits& out){
         if(!own&&!pane)if(const double dust=v.at.shopList.dusty.empty()?0:.85*v.at.shopList.dustAt(p,n)){s.colour=s.colour*(1-dust)+P{.33,.31,.28}*dust;s.rough=s.rough+(.95-s.rough)*dust;s.metal=s.metal*(1-dust);}
         if(!own&&h.mat==Lamp&&((h.what&&h.what->kind==Cylinder)?true:!ShopFronts::on()?dark(v):dark(v)?v.at.shopList.burnsAt(p,v.hour):v.at.shopList.byDay(p,v.hour))){own=true;form.glow=v.at.tint(p,h.what?std::max({h.what->h.x,h.what->h.y,h.what->h.z}):0,h.what&&h.what->kind==Cylinder)*((h.what&&h.what->kind==Cylinder?double(peri::civ::lampvalue::tubeBrightness(float(peri::civ::lampvalue::workTube*(2*h.what->h.y/1.2)),float(h.what->h.x),float(2*h.what->h.y))):Place::shining)*M_PI/250);s.colour={.6,.6,.6};s.metal=0;}      // the body that gives the light
         if(glassT>0){const int how_=glassMirror();const double k=how_==0?glass::through(glassN.dot(d)):how_==3?0.:1-glassBoth(glassN.dot(d));s.colour=s.colour*k;form.glow=form.glow*k;form.lamp=form.lamp*k;}
-        put(out.flat,v.at.outside(flat));put(out.normal,v.at.outside(n));put(out.colour,s.colour);put(out.glow,own?dark(v)?form.glow+form.lamp:form.glow:P{0,0,0});
+        put(out.flat,v.at.outside(flat));put(out.normal,v.at.outside(n));put(out.colour,s.colour);put(out.glow,own?(!emissionOnly&&dark(v)?form.glow+form.lamp:form.glow):P{0,0,0});
         if constexpr(emissionOnly){
             if(out.glow[0][i]>0.f||out.glow[1][i]>0.f||out.glow[2][i]>0.f){
                 out.t[i]=float(t);

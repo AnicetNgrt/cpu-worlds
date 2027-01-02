@@ -1,8 +1,10 @@
 #pragma once
+#include "cylinder-projection.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace peri::civcitydraw::samples {
@@ -26,6 +28,86 @@ struct Aperture {
     }
 };
 
+// An affine box projected through the pinhole. Vertices are normalized
+// to the screen-space enclosing rectangle. Use that rectangle only to
+// find the body. The polygon supplies the area and centroid.
+struct Outline {
+    struct P {
+        double x,y;
+        P operator-(P q)const{return {x-q.x,y-q.y};}
+        double cross(P q)const{return x*q.y-y*q.x;}
+    };
+    float x[8]{},y[8]{};
+    unsigned char face[3][4]{};
+    unsigned char count=0;
+    // The visible faces partition the true perspective silhouette.
+    // Preserve each face even when the complete light fits inside one
+    // pixel. Its projected area multiplies its own emitted radiance.
+    void project(const P (&v)[8],const double* du,const double* dv,const double* dd){
+        const double det=dd[0]*(du[1]*dv[2]-du[2]*dv[1])+
+                         dd[1]*(du[2]*dv[0]-du[0]*dv[2])+
+                         dd[2]*(du[0]*dv[1]-du[1]*dv[0]);
+        for(int i=0;i<8;++i){x[i]=float(v[i].x);y[i]=float(v[i].y);}
+        for(int i=0;i<3;++i){
+            const int j=(i+1)%3,k=(i+2)%3;
+            // Under orthographic projection either consistent handedness
+            // partitions the same image. Perspective also fixes which
+            // of the two opposite faces every physical ray first meets.
+            for(int side:{-1,1}){
+                const int a=side>0?1<<i:0,b=a|(1<<j),d=a|(1<<k),c=b|d;
+                const double cross=(v[b]-v[a]).cross(v[d]-v[a]);
+                if(!(cross*side*(det<0.?-1.:1.)<0.))continue;
+                auto& f=face[count++];
+                f[0]=a;f[1]=cross>0.?b:d;f[2]=c;f[3]=cross>0.?d:b;
+                break;
+            }
+        }
+    }
+    bool inside(double u,double v)const{
+        for(int k=0;k<count;++k){
+            const auto& f=face[k];bool in=true;
+            for(int e=0;e<4;++e){
+                const int a=f[e],b=f[(e+1)%4];
+                if((x[b]-x[a])*(v-y[a])<(y[b]-y[a])*(u-x[a])){in=false;break;}
+            }
+            if(in)return true;
+        }
+        return false;
+    }
+    template<class Part> Part piece(double u,double v,double w,double h,
+                                    double l,double b,double r,double t,int which)const{
+        P src[12],dst[12];int n=4;
+        for(int i=0;i<n;++i){const int j=face[which][i];src[i]={u+w*x[j],v+h*y[j]};}
+        for(int edge=0;edge<4&&n>=3;++edge){
+            const auto distance=[&](P a){
+                return edge==0?a.x-l:edge==1?r-a.x:edge==2?a.y-b:t-a.y;
+            };
+            P a=src[n-1];double p=distance(a);int k=0;
+            for(int i=0;i<n;++i){
+                const P z=src[i];const double q=distance(z);
+                if((p<0&&q>0)||(p>0&&q<0)){
+                    const double f=p/(p-q);
+                    dst[k++]={a.x+(z.x-a.x)*f,a.y+(z.y-a.y)*f};
+                }
+                if(q>=0.)dst[k++]=z;
+                a=z;p=q;
+            }
+            n=k;std::copy_n(dst,n,src);
+        }
+        if(n<3)return {};
+        double area=0.,mx=0.,my=0.;
+        for(int i=1;i+1<n;++i){
+            const P a=src[i]-src[0],z=src[i+1]-src[0];
+            const double f=a.cross(z);
+            area+=f;mx+=f*(a.x+z.x);my+=f*(a.y+z.y);
+        }
+        if(!(area>0.))return {};
+        return {std::clamp(src[0].x+mx/(3.*area),l,r),
+                std::clamp(src[0].y+my/(3.*area),b,t),area*.5};
+    }
+};
+
+
 // An affine image of a sphere in the camera tangent plane. A detector
 // clips it to a rectangle. Transform the four edges into unit-disk
 // space and integrate each straight chord or circular arc analytically.
@@ -33,15 +115,28 @@ struct Aperture {
 // piece, even if a subpixel ellipsoid crosses a detector corner.
 struct Ellipse {
     double x,y,w,h,rho;
+    const Outline* hull=nullptr;
+    const footprint::CylinderProjection* tube=nullptr;
+    unsigned rate=1;
     struct Part {double x=0,y=0,area=0;};
     bool round()const{return std::abs(rho)<1.;}
     bool inside(double u,double v)const{
+        if(tube)return tube->inside((u-x)/w,(v-y)/h);
+        if(hull)return hull->inside((u-x)/w,(v-y)/h);
         if(!round())return true;
         const double a=(u-x)/w,b=(v-y)/h;
         return a*a+b*b-2*rho*a*b<=1.-rho*rho;
     }
-    Part piece(double l,double b,double r,double t)const{
+    Part piece(double l,double b,double r,double t,int which=0)const{
         if(!(r>l&&t>b&&w>0.&&h>0.))return {};
+        if(tube){
+            const auto part=tube->clipped((l-x)/w,(b-y)/h,(r-x)/w,(t-y)/h);
+            if(!(part.area>0.))return {};
+            const double a=x+w*part.first.x/part.area,c=y+h*part.first.y/part.area;
+            if(!(a>=l&&a<=r&&c>=b&&c<=t))return {};
+            return {a,c,part.area*w*h};
+        }
+        if(hull)return hull->piece<Part>(x,y,w,h,l,b,r,t,which);
         if(!round())return {(.5*(l+r)),(.5*(b+t)),(r-l)*(t-b)};
         const double k=std::sqrt(1.-rho*rho),jac=w*h*k;
         if(l<=x-w&&r>=x+w&&b<=y-h&&t>=y+h)
@@ -93,10 +188,75 @@ struct Ellipse {
 
 class Apertures {
     struct Cell : Aperture { unsigned first=0; };
-    struct Fragment { float x,y,w,h,rho; unsigned previous; bool left,above; };
-    bool analytic=false;
+    struct Fragment { float x,y,w,h,rho; unsigned previous,shape,rate; bool left,above; };
     struct Tile { Cell cell[256]; };
     std::vector<Fragment> parts;
+    std::vector<Outline> outlines;
+    std::vector<footprint::CylinderProjection> cylinders;
+    static constexpr unsigned Tube=1u<<31;
+    // A diagonal filament can cross hundreds of rows without filling a
+    // single pixel. Its projected support in the transverse direction,
+    // rather than the width of its image-aligned box, controls resolution.
+    struct Strip {
+        double x=0,y=0,offset=0,radius=1.e30;
+        void offer(double a,double b,double lo,double hi){
+            const double n=std::sqrt(a*a+b*b);
+            if(!(n>0.&&hi>=lo&&hi-lo<2.*radius*n))return;
+            x=a/n;y=b/n;offset=(hi+lo)/(2.*n);radius=(hi-lo)/(2.*n);
+        }
+        // Principal direction of the shorter axis of a projected disk.
+        template<class F> static void ellipse(double xx,double xy,double yy,const F& test){
+            const double d=.5*std::atan2(-2*xy,yy-xx);
+            test(std::cos(d),std::sin(d));
+        }
+        void disk(double rx,double ry,double rho){
+            ellipse(rx*rx,rx*ry*rho,ry*ry,[&](double a,double b){
+                const double u=a*rx,v=b*ry;
+                const double r=std::hypot(u+rho*v,v*std::sqrt((1-rho)*(1+rho)));
+                offer(a,b,-r,r);
+            });
+        }
+        void box(const Outline::P (&p)[8]){
+            for(int j=0;j<8;++j)for(int e:{1,2,4})if(!(j&e)){
+                const auto edge=p[j|e]-p[j];
+                double lo=edge.cross(p[0]),hi=lo;
+                for(int i=1;i<8;++i){
+                    const double h=edge.cross(p[i]);
+                    lo=std::min(lo,h);hi=std::max(hi,h);
+                }
+                offer(-edge.y,edge.x,lo,hi);
+            }
+        }
+        void shaft(const footprint::CylinderProjection& shape,double hx,double hy){
+            // The common tangents and both projected end disks bound
+            // the shaft, including an end-on view or an oblique rim.
+            const auto test=[&](double a,double b){
+                const double l=a*hx,m=b*hy;
+                const auto at=[&](const auto& rim){
+                    const double c=l*rim.centre.x+m*rim.centre.y;
+                    const double r=std::hypot(l*rim.xx+m*rim.yx,m*rim.yy);
+                    return std::pair<double,double>{c-r,c+r};
+                };
+                const auto lo=at(shape.lower),hi=shape.turn?at(shape.upper):lo;
+                offer(a,b,std::min(lo.first,hi.first),std::max(lo.second,hi.second));
+            };
+            const auto rim=[&](const auto& s){
+                const double a=hx*s.xx,b=hy*s.yx,c=hy*s.yy;
+                ellipse(a*a,a*b,b*b+c*c,test);
+            };
+            rim(shape.lower);
+            if(shape.turn){
+                rim(shape.upper);
+                for(const auto side:{shape.high0-shape.low0,shape.high1-shape.low1,
+                                    shape.upper.centre-shape.lower.centre})
+                    test(-hy*side.y,hx*side.x);
+            }
+        }
+    };
+    static constexpr unsigned Long=1u<<30;
+    struct Line { double x,y,rx,ry,rho;unsigned shape; };
+    std::vector<Line> lines;
+
     int grid,cols,rows,across;
     std::vector<std::unique_ptr<Tile>> tiles;
     size_t block(int x,int y)const{return size_t(y/16)*across+x/16;}
@@ -111,26 +271,109 @@ public:
     Apertures(int w,int h,int subdivisions):
         grid(subdivisions),cols(w*grid),rows(h*grid),across((cols+15)/16){}
     bool empty()const{return tiles.empty();}
-    void add(double u,double v,double hx,double hy,double rho=2.){
-        if(!(std::min(hx,hy)<2.))return;
+    void box(double u,double v,double scale,double distance,
+             const double* du,const double* dv,const double* dd,double depth,unsigned rate=1){
+        double hx=0.,hy=0.;
+        for(int j=0;j<3;++j){hx+=std::abs(du[j]);hy+=std::abs(dv[j]);}
+        hx*=scale/(distance-depth);hy*=scale/(distance-depth);
+        if(u+hx<=0||v+hy<=0||grid*(u-hx)>=cols||grid*(v-hy)>=rows)return;
+        Outline::P corners[8];double l=hx,r=-hx,b=hy,t=-hy;
+        for(int i=0;i<8;++i){
+            const auto sum=[&](const double* q){
+                return (i&1?q[0]:-q[0])+(i&2?q[1]:-q[1])+(i&4?q[2]:-q[2]);
+            };
+            const double f=scale/(distance+sum(dd));
+            const double a=f*sum(du),c=f*sum(dv);
+            corners[i]={a,c};l=std::min(l,a);r=std::max(r,a);b=std::min(b,c);t=std::max(t,c);
+        }
+        hx=(r-l)*.5;hy=(t-b)*.5;
+        if(!(hx>0.&&hy>0.))return;
+        const double x=(r+l)*.5,y=(t+b)*.5;
+        for(auto& q:corners){q.x=(q.x-x)/hx;q.y=(q.y-y)/hy;}
+        Outline poly;poly.project(corners,du,dv,dd);
+        if(!poly.count)return;
+        outlines.push_back(poly);
+        add(u+x,v-y,hx,hy,2.,unsigned(outlines.size()),rate);
+    }
+
+
+    void tube(double u,double v,double hx,double hy,double scale,double distance,
+              const double* du,const double* dv,const double* dd,unsigned rate=1){
+        if(!(hx>0.&&hy>0.))return;
+        if(u+hx<=0||v+hy<=0||grid*(u-hx)>=cols||grid*(v-hy)>=rows)return;
+        using Cylinder=footprint::CylinderProjection;
+        const auto axis=[&](int i){return Cylinder::Axis{du[i]*scale/hx,dv[i]*scale/hy,dd[i]};};
+        const Cylinder body({0.,0.,distance},axis(0),axis(1),axis(2));
+        unsigned shape=0;
+        if(body.valid){
+            shape=Tube|unsigned(cylinders.size());
+            cylinders.push_back(body);
+        }
+        add(u,v,hx,hy,2.,shape,rate);
+    }
+    Strip measure(double hx,double hy,double rho,unsigned shape)const{
+        Strip strip;
+        if(std::abs(rho)<1.)strip.disk(hx,hy,rho);
+        else if(shape&Tube)strip.shaft(cylinders[shape^Tube],hx,hy);
+        else if(shape){
+            const auto& box=outlines[shape-1];
+            Outline::P corners[8];
+            for(int i=0;i<8;++i)corners[i]={hx*box.x[i],hy*box.y[i]};
+            strip.box(corners);
+        }
+        return strip;
+    }
+    void add(double u,double v,double hx,double hy,double rho=2.,unsigned shape=0,unsigned rate=1){
+        // A source already narrower than a single index cell will be
+        // sampled fully by every larger detector. Finer queries measure
+        // its true transverse span on demand in at().
+        const Strip strip=grid*std::min(hx,hy)>=1.?measure(hx,hy,rho,shape):Strip{};
+        const double half=std::min({hx,hy,strip.radius});
+        if(!(half<2.))return;
         const double x=grid*u,y=grid*v,dx=grid*hx,dy=grid*hy;
-        visit(x,y,dx,dy,[&](int i,int j){
+        const bool thin=std::min(hx,hy)>=1.&&strip.radius<std::min(hx,hy);
+        if(thin){
+            lines.push_back({x,y,dx,dy,rho,shape});
+            shape=Long|unsigned(lines.size()-1);
+        }
+        const auto append=[&](int i,int j){
             if(tiles.empty())tiles.resize(size_t(across)*((rows+15)/16));
             auto& m=tiles[block(i,j)];
             if(!m)m=std::make_unique<Tile>();
             const float a=float(x-i-.5),b=float(j+.5-y),w=float(dx),h=float(dy);
             auto& cell=m->cell[within(i,j)];
-            cell.include(a-w,b-h,a+w,b+h,std::min(w,h));
-            parts.push_back({a,b,w,h,float(rho),cell.first,x-dx<i,y-dy<j});
-            analytic|=std::abs(rho)<1.;
+            cell.include(a-w,b-h,a+w,b+h,float(grid*half));
+            parts.push_back({a,b,w,h,float(rho),cell.first,shape,rate,x-dx<i,y-dy<j});
             cell.first=unsigned(parts.size());
-        });
+        };
+        if(!thin){visit(x,y,dx,dy,append);return;}
+        // Clip the index to the narrow strip. This keeps memory linear
+        // in the length, even for a wire slanting across the entire view.
+        const auto bound=[](double q,int n){return int(std::clamp(q,0.,double(n)));};
+        const int from=bound(std::floor(y-dy),rows),end=bound(std::ceil(y+dy),rows);
+        const double pad=grid*strip.radius+.5*std::abs(strip.y)+
+                         4.e-7*(dx+dy+1.);
+        for(int j=from;j<end;++j){
+            double l=x-dx,r=x+dx;
+            const double mid=grid*strip.offset-strip.y*(y-j-.5);
+            if(std::abs(strip.x)>1.e-14){
+                const double centre=x+mid/strip.x,reach=pad/std::abs(strip.x);
+                l=std::max(l,centre-reach);
+                r=std::min(r,centre+reach);
+            }else if(std::abs(mid)>pad+dx*std::abs(strip.x))continue;
+            if(r>l){
+                const int start=bound(std::floor(l),cols),last=bound(std::ceil(r),cols);
+                for(int i=start;i<last;++i)append(i,j);
+            }
+        }
     }
     // Each clipped fragment belongs to its own detector cell. Integrate
     // disjoint luminous islands over their actual support rather than
     // spending a whole detector's light on a hit in one tiny rectangle.
     template<bool shapes=false,class Visit> void each(double u,double v,double span,const Visit& read)const{
         const double x=grid*u,y=grid*v,side=grid*span;
+        unsigned first=Long;
+        std::vector<unsigned> rest;
         visit(x,y,side*.5,side*.5,[&](int i,int j){
             const auto& m=tiles[block(i,j)];
             if(!m)return;
@@ -139,6 +382,27 @@ public:
             for(unsigned k=cell.first;k;k=parts[k-1].previous){
                 const auto& q=parts[k-1];
                 if constexpr(shapes){
+                    if(q.shape&Long){
+                        // This shape has row-dependent support. A detector
+                        // crossing index cells still owns it only once.
+                        const auto index=q.shape^Long;
+                        if(first==index)continue;
+                        if(first==Long)first=index;
+                        else{
+                            if(std::find(rest.begin(),rest.end(),index)!=rest.end())continue;
+                            rest.push_back(index);
+                        }
+                        const auto& p=lines[index];
+                        const double h=(p.x-x)/side,ky=(y-p.y)/side;
+                        const double w=p.rx/side,height=p.ry/side;
+                        const double l=std::max(-.5,h-w),r=std::min(.5,h+w);
+                        const double b=std::max(-.5,ky-height),t=std::min(.5,ky+height);
+                        if(r>l&&t>b)
+                            read(l,b,r,t,Ellipse{h,ky,w,height,p.rho,
+                                 p.shape&&!(p.shape&Tube)?&outlines[p.shape-1]:nullptr,
+                                 p.shape&Tube?&cylinders[p.shape^Tube]:nullptr,q.rate});
+                        continue;
+                    }
                     // The grid accelerates the search. If the detector
                     // straddles several cells, the first intersection of
                     // source and query owns the entire clipped ellipse.
@@ -149,7 +413,9 @@ public:
                     const float b=std::max(-.5f,(c+q.y-q.h)*inv),t=std::min(.5f,(c+q.y+q.h)*inv);
                     if(r>l&&t>b)
                         read(l,b,r,t,Ellipse{double(a+q.x)*inv,double(c+q.y)*inv,
-                                            double(q.w)*inv,double(q.h)*inv,q.rho});
+                                            double(q.w)*inv,double(q.h)*inv,q.rho,
+                                            q.shape&&!(q.shape&Tube)?&outlines[q.shape-1]:nullptr,
+                                            q.shape&Tube?&cylinders[q.shape^Tube]:nullptr,q.rate});
                 }else{
                     const float l=std::max(-.5f,(a+std::max(-.5f,q.x-q.w))*inv);
                     const float r=std::min(.5f,(a+std::min(+.5f,q.x+q.w))*inv);
@@ -160,98 +426,96 @@ public:
             }
         });
     }
-    template<class Sample> bool clipped(double u,double v,double span,const Sample& emit)const{
-        if(!analytic)return false;
-        int count=0;
-        double total=0.;
-        bool oval=false;
-        each<true>(u,v,span,[&](float l,float b,float r,float t,const Ellipse& shape){
-            ++count;total+=double(r-l)*(t-b);oval|=shape.round();
-        });
-        if(!oval||!count||!(total>0.))return false;
-        struct Point {double x,y,pitch,area;int density=0;};
-        Point ray[36];int used=0;
+    template<class Sample> float sparse(double u,double v,double span,const Aperture& outer,const Sample& emit)const{
+        if(tiles.empty()||!outer.valid()||!(span>0.))return 0.f;
+        struct Point { double x,y,pitch,area;unsigned density=0; };
+        Point local[12];int n=0;std::vector<Point> spill;
         const auto add=[&](Ellipse::Part p,double weight){
-            if(p.area>0.&&weight>0.)ray[used++]={p.x,p.y,p.area,p.area*weight};
-        };
-        // A single resolved emitter or a substantial part of a crowded
-        // detector is visited on its own merits. The remaining small
-        // islands share a fixed budget of four stratified rays.
-        const auto own=[&](double area){return count<=8||area>=total/8.;};
-        double rest=0.;
-        each<true>(u,v,span,[&](float l,float b,float r,float t,const Ellipse& shape){
-            const double a=double(r-l)*(t-b);
-            if(!own(a)){rest+=a;return;}
-            if(shape.round()&&std::max(r-l,t-b)<.125f){
-                add(shape.piece(l,b,r,t),1.);return;
+            if(!(p.area>0.&&weight>0.))return;
+            const Point ray{p.x,p.y,p.area,p.area*weight};
+            if(n<12)local[n]=ray;
+            else{
+                if(n==12)spill.insert(spill.end(),local,local+12);
+                spill.push_back(ray);
             }
-            const double x=.5*(l+r),y=.5*(b+t);
-            add(shape.piece(l,b,x,y),1.);add(shape.piece(x,b,r,y),1.);
-            add(shape.piece(l,y,x,t),1.);add(shape.piece(x,y,r,t),1.);
-        });
-        if(rest>0.){
-            int selected=0;double end=0.;
-            each<true>(u,v,span,[&](float l,float b,float r,float t,const Ellipse& shape){
-                const double a=double(r-l)*(t-b);
-                if(own(a))return;
-                end+=a;
-                while(selected<4&&end>=rest*((selected+.5)/4.)){
-                    add(shape.piece(l,b,r,t),rest/(4.*a));
-                    ++selected;
+            ++n;
+        };
+        // Every clipped source contributes quadrature points. Resolution
+        // changes the number and weight of the points, never their owner.
+        int sources=0;
+        each<true>(u,v,span,[&](double l,double b,double r,double t,const Ellipse& shape){
+            ++sources;
+            // A uniform source has one measure on the detector. The
+            // projected faces of a convex solid do not overlap. Sum
+            // their moments before asking for visibility at the centroid.
+            if(!shape.rate){
+                if(!shape.hull)add(shape.piece(l,b,r,t),1.);
+                else{
+                    Ellipse::Part sum;
+                    for(int i=0;i<shape.hull->count;++i){
+                        const auto face=shape.piece(l,b,r,t,i);
+                        sum.x+=face.x*face.area;
+                        sum.y+=face.y*face.area;
+                        sum.area+=face.area;
+                    }
+                    if(sum.area>0.){
+                        sum.x/=sum.area;
+                        sum.y/=sum.area;
+                        add(sum,1.);
+                    }
                 }
+                return;
+            }
+            if(shape.rate>1){
+                // Partition the source, not the output image. Refining a
+                // camera can clip a cell but never shifts its sampling grid.
+                const double sx=2.*shape.w/shape.rate,sy=2.*shape.h/shape.rate;
+                const double x=shape.x-shape.w,y=shape.y-shape.h;
+                const int n=int(shape.rate);
+                const int a=std::clamp(int(std::floor((l-x)/sx)),0,n);
+                const int b0=std::clamp(int(std::floor((b-y)/sy)),0,n);
+                for(int j=b0;j<n&&y+j*sy<t;++j)for(int i=a;i<n&&x+i*sx<r;++i)
+                    for(int face=0;face<(shape.hull?shape.hull->count:1);++face)
+                        add(shape.piece(std::max(double(l),x+i*sx),std::max(double(b),y+j*sy),
+                                        std::min(double(r),x+(i+1)*sx),std::min(double(t),y+(j+1)*sy),face),1.);
+                return;
+            }
+            if(shape.hull){
+                for(int face=0;face<shape.hull->count;++face)
+                    add(shape.piece(l,b,r,t,face),1.);
+                return;
+            }
+            const double extent=std::max(r-l,t-b);
+            const double a=std::clamp(shape.round()?8.*extent-.5:2.*extent-1.,0.,1.);
+            const double fine=a*a*(3.-2.*a);
+            if(fine<1.)add(shape.piece(l,b,r,t),1.-fine);
+            if(fine>0.){
+                const double x=.5*(l+r),y=.5*(b+t);
+                add(shape.piece(l,b,x,y),fine);add(shape.piece(x,b,r,y),fine);
+                add(shape.piece(l,y,x,t),fine);add(shape.piece(x,y,r,t),fine);
+            }
+        });
+        Point* rays=spill.empty()?local:spill.data();
+        // Allocate coverage to only one layer at each detector location.
+        // Overlapping proposals share a ray's weight. The ray returns the
+        // real nearest material, including opaque surfaces in front.
+        if(sources>1&&n){
+            if(n>12)std::sort(rays,rays+n,[](const Point& a,const Point& b){return a.x<b.x;});
+            each<true>(u,v,span,[&](double l,double b,double r,double t,const Ellipse& shape){
+                const auto mark=[&](Point& p){p.density+=b<=p.y&&p.y<=t&&shape.inside(p.x,p.y);};
+                if(n>12){
+                    auto* p=std::lower_bound(rays,rays+n,l,[](const Point& a,double x){return a.x<x;});
+                    while(p!=rays+n&&p->x<=r)mark(*p++);
+                }else for(int i=0;i<n;++i)if(l<=rays[i].x&&rays[i].x<=r)mark(rays[i]);
             });
         }
-        // Correct for the proposal density on overlaps. Each contribution
-        // is the returned radiance of the nearest actual surface, so opaque
-        // geometry in front of this source really masks its emission.
-        if(count>1&&used)each<true>(u,v,span,[&](float l,float b,float r,float t,const Ellipse& shape){
-            for(int j=0;j<used;++j){
-                auto& q=ray[j];
-                q.density+=l<=q.x&&q.x<=r&&b<=q.y&&q.y<=t&&shape.inside(q.x,q.y);
-            }
-        });
-        for(int j=0;j<used;++j){
-            const auto& q=ray[j];
-            emit(float(q.x),float(q.y),float(q.pitch),float(q.area/std::max(q.density,1)));
+        for(int i=0;i<n;++i){
+            const auto& q=rays[i];
+            emit(float(q.x),float(q.y),float(q.pitch),float(q.area/std::max(q.density,1u)));
         }
-        return true;
+        return sources?1.f:0.f;
     }
 
-    template<class Sample> float sparse(double u,double v,double span,const Aperture& outer,const Sample& emit)const{
-        const double bounds=(outer.x1-outer.x0)*(outer.y1-outer.y0);
-        if(tiles.empty()||!(bounds>0.&&span>0.))return 0.f;
-        if(clipped(u,v,span,emit))return 1.f;
-        double total=0.;
-        int count=0;
-        each(u,v,span,[&](float l,float b,float r,float t){total+=double(r-l)*(t-b);++count;});
-        if(count<2||!(total<.75*bounds))return 0.f;
-        const double f=std::clamp((.75-total/bounds)*2.,0.,1.);
-        const float blend=float(f*f*(3.-2.*f));
-        // A Latin square distributes the visits within each chosen
-        // fragment. Their area strata do not depend on frame or layout.
-        constexpr int N=4;
-        constexpr float X[N]={.375f,.875f,.125f,.625f},Y[N]={.375f,.125f,.625f,.875f};
-        int j=0;
-        double through=0.;
-        float x[N]{},y[N]{},area[N]{};
-        each(u,v,span,[&](float l,float b,float r,float t){
-            const double a=double(r-l)*(t-b);
-            through+=a;
-            while(j<N&&through>=total*((j+.5)/N)){
-                x[j]=l+(r-l)*X[j];y[j]=b+(t-b)*Y[j];area[j]=float(a/N);++j;
-            }
-        });
-        if(j!=N)return 0.f;
-        // Correct for the proposal density where two bounds overlap.
-        // Visibility is determined by the real nearest ray test below.
-        unsigned n[N]{};
-        each(u,v,span,[&](float l,float b,float r,float t){
-            for(int i=0;i<N;++i)n[i]+=l<=x[i]&&x[i]<=r&&b<=y[i]&&y[i]<=t;
-        });
-        for(int i=0;i<N;++i)
-            emit(x[i],y[i],area[i],float(total/N)/std::max(1u,n[i])*blend);
-        return blend;
-    }
 
     // Intersect a primary or child aperture with exactly the same support.
     // The local camera in an interplanetary view may not line up with the
@@ -271,7 +535,16 @@ public:
             const auto& b=m->cell[within(i,j)];
             if(!b.valid())return;
             const float a=float(i+.5-x),c=float(y-j-.5),inv=float(1./side);
-            out.include((a+b.x0)*inv,(c+b.y0)*inv,(a+b.x1)*inv,(c+b.y1)*inv,b.half*inv);
+            float half=b.half;
+            if(side<1.&&half>side){
+                for(unsigned k=b.first;k&&half>side;k=parts[k-1].previous){
+                    const auto& q=parts[k-1];
+                    if(q.shape&Long||std::min(q.w,q.h)>=1.f)continue;
+                    const auto strip=measure(q.w,q.h,q.rho,q.shape);
+                    half=std::min(half,float(strip.radius));
+                }
+            }
+            out.include((a+b.x0)*inv,(c+b.y0)*inv,(a+b.x1)*inv,(c+b.y1)*inv,half*inv);
         });
         return out;
     }

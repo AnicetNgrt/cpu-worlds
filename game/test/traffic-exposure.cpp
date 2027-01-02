@@ -5,7 +5,7 @@
 #include <cstdio>
 
 namespace tr=peri::traffic;
-enum Change { Original, Repainted, Moved, Removed, Glowing };
+enum Change { Original, Repainted, Moved, Removed, Glowing, Tapered };
 
 static tr::Body model(Change change){
     const bool present=change!=Removed;
@@ -17,7 +17,7 @@ static tr::Body model(Change change){
         const double y=change==Moved?.72:0.;
         file<<"rod "<<(change==Glowing?int(craft::Lamp):0)<<' '
             <<(change==Repainted?".1 .85 .1 ":".85 .1 .1 ")
-            <<(change==Glowing?3.:0.)<<" 3 -.86 "<<y<<" 0 .86 "<<y<<" 0 .008 .008\n";
+            <<(change==Glowing?3.:0.)<<" 3 -.86 "<<y<<" 0 .86 "<<y<<(change==Tapered?" 0 .001 .012\n":" 0 .008 .008\n");
     }
     auto c=craft::Craft::read(file,"angular-test");
     assert(c.hairs.size()==size_t(2+present));
@@ -53,25 +53,15 @@ static std::vector<std::array<float,3>> frame(const tr::Body& hull,int diameter,
     return output;
 }
 int main(){
-    // The projected area is that of an axial rectangle and both caps
-    // together. Translating the detector must redistribute that energy.
-    for(double a:{0.,.04,.35,.80,.999,1.})for(double radius:{.008,.34,1.6})
-    for(double w:{.85,1.2,2.4})for(double phase:{.07,.38,.84}){
-        const double h=2.*std::sqrt(1.-a*a);
-        double area=0.;
-        for(int i=-6;i<=6;++i)for(int j=-6;j<=6;++j){
-            area+=w*w*craft::Craft::cylinder((i+phase)*w,(j+phase*.8)*w,radius,h,a,w);
-        }
-        const double integral=4.*radius*h+M_PI*a*radius*radius;
-        assert(std::abs(area-integral)<1.e-10);
-    }
+    // Cylinder and taper area identities are in cylinder-projection.cpp.
+    const auto taper=model(Tapered);
     const auto base=model(Original),paint=model(Repainted),move=model(Moved),
                gone=model(Removed),lamp=model(Glowing),back=model(Original);
     for(int w:{1,4,16,40,96})for(int k=0;k<4;++k)for(int scale:{1,w<20?9:3}){
         auto before=frame(base,w,k,scale);
-        for(const auto* change:{&paint,&move,&gone,&lamp})
+        for(const auto* change:{&paint,&move,&gone,&lamp,&taper})
             assert(frame(*change,w,k,scale)!=before);
         assert(frame(back,w,k,scale)==before);
     }
-    std::puts("162 analytic areas and 40 moving exposures passed, including edits and restoration");
+    std::puts("40 moving exposures passed including material, shape, glow, motion, removal and restoration");
 }

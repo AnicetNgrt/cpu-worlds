@@ -262,12 +262,13 @@ static int wallUse(double lux){return lux<40?Amber:lux<100?Warm:lux<200?Neutral:
             const auto& p=f.part[i];auto& to=luminous[i];
             for(size_t j=0;j<p.solid.size();++j){
                 const Solid& s=p.solid[j];
-                if(bright(s.mat)>0&&slim(s)==0)to.push_back(int(j));
+                if(lightBody(s))to.push_back(int(j));
             }
             for(size_t j=0;j<p.copy.size();++j)
                 if(!luminous[size_t(p.copy[j].part)].empty())to.push_back(-1-int(j));
         }
     }
+    static bool lightBody(const Solid& s){return bright(s.mat)>0&&slim(s)==0;}
     void emit(int part,const Emission& to)const{
         const auto& p=f.part[size_t(part)];
         for(int i:luminous[size_t(part)]){
@@ -276,7 +277,8 @@ static int wallUse(double lux){return lux<40?Amber:lux<100?Warm:lux<200?Neutral:
                 emit(c.part,to.child(c.at,c.u*c.sx,c.v*c.sy,c.w*c.sz));
             }else{
                 const Solid& s=p.solid[size_t(i)];
-                to.body(s.c,s.u*s.h.x,s.v*s.h.y,s.w*s.h.z);
+                to.body(s.c,s.u*s.h.x,s.v*s.h.y,s.w*s.h.z,
+                        s.kind==civ::Oval?1:s.kind==civ::Cylinder?2:0);
             }
         }
     }
@@ -591,7 +593,10 @@ static int wallUse(double lux){return lux<40?Amber:lux<100?Warm:lux<200?Neutral:
     // From afar one ray meets one single thing out of many in its pixel: a lit floor now, a dark roof in the next picture. So the colour and the lamp light of a pixel that covers more than 2 m are the mean of several looks spread over it.
     // Place, normal, sun and sky stay those of the middle ray. Rays from the eye start at 2 cm, those for shadow, sky and mirrors at 1 mm: only the first are asked more than once. PERI_MOON_FINE=number of further looks, 0: none, as before.
     bool trace(P o,P d,double from,double far,double pixel,FormHit& out)const override{
-        if(!one(o,d,from,far,pixel,out))return false;static const int looks=[]{const char* q=std::getenv("PERI_MOON_FINE");return q?std::clamp(std::atoi(q),0,16):6;}();const double w=out.t*pixel;static const double start=[]{const char* q=std::getenv("PERI_MOON_FROM");return q?std::atof(q):.5;}();if(!looks||civ::farmean::mode()||from<.015||w<=start)return true;
+        const bool source=out.sourceOnly;
+        if(!one(o,d,from,far,pixel,out))return false;
+        if(source&&!out.lightBody)return true;
+        static const int looks=[]{const char* q=std::getenv("PERI_MOON_FINE");return q?std::clamp(std::atoi(q),0,16):6;}();const double w=out.t*pixel;static const double start=[]{const char* q=std::getenv("PERI_MOON_FROM");return q?std::atof(q):.5;}();if(!looks||civ::farmean::mode()||from<.015||w<=start)return true;
         const double k=std::clamp((w-start)/(1.5*start),0.,1.);const P u=(std::abs(d.y)<.9?P{0,1,0}:P{1,0,0}).cross(d).unit(),v=d.cross(u);P c=out.colour,l=out.lamp,g=out.glow,face=out.normal;double n=1,pane_=out.windows.glass;static const bool faces=[]{const char* q=std::getenv("PERI_MOON_MEANFACE");return !q||*q!='0';}();
         for(int i=0;i<looks;++i){const double r=.62*pixel*std::sqrt((i+.7)/looks),a=2.399963*i+.4;FormHit h;if(!one(o,(d+u*(r*std::cos(a))+v*(r*std::sin(a))).unit(),from,far,pixel,h))continue;c=c+h.colour*k;l=l+h.lamp*k;g=g+h.glow*k;n+=k;if(faces){face=face+h.normal*k;pane_+=h.windows.glass*k;if(!(out.windows.glass>0)&&h.windows.glass>0&&w>2)out.windows=h.windows;}}
         out.colour=c*(1/n);out.lamp=l*(1/n);out.glow=g*(1/n);if(faces){if(face.size()>.15*n)out.normal=face.unit();if(out.normal.dot(d)>-.02)out.normal=(out.normal-d*(out.normal.dot(d)+.02)).unit();if(out.windows.glass>0)out.windows.glass=pane_/n;}return true;}
@@ -709,8 +714,17 @@ static int wallUse(double lux){return lux<40?Amber:lux<100?Warm:lux<200?Neutral:
         const auto past=[&](Hit& q,bool glass_){bool there=true;for(int i=0;i<4&&there&&marks>=0&&from>=.015&&!q.far&&q.what&&q.mat==Glim;++i){const double r=slim(*q.what);if(!(r>0)||2*r>q.t*pixel)break;Hit n;n.t=far;there=look(o,d,q.t+.01,pixel,n,floor,glass_);q=n;}return there;};if(hit)hit=past(h,true);      // lamps that veils() draws as a line
         cables(o,d,from,h.t,pixel,[&](const Solid& s){double r;P m;if(civ::meet(s,o,d,from,h.t,r,m)&&s.h.x>=Thick*r*pixel){h.t=r;h.n=h.ln=m;h.at=o+d*r;h.what=&s;h.mat=Cable;h.key=7;h.far=false;h.path.n=0;hit=true;floor=-1;}});
         civ::farmean::Layers::Sum group;if(soft_&&layers.n){group=layers.over(hit?h.t:far);if(!hit&&group.W>.02){hit=true;h.t=group.t;h.n=h.ln=group.n.size()>1e-6?group.n.unit():d*-1;h.at=o+d*h.t;h.what=nullptr;h.mat=int(Rib);h.key=11;h.part=-1;h.far=false;h.path.n=0;floor=-1;group.T=0;}}      // nothing behind: the black sky keeps its share
-        if(!hit)return false;const P* suns=out.suns;out=FormHit{};const bool row_=civ::farwindows::on()&&h.part>=0&&rowIn[size_t(h.part)]&&h.what&&std::abs(h.ln.z)>.5;const double rowFar=row_?std::clamp((h.t*pixel-2)/2,0.,1.):0;const bool rowPane=row_&&h.mat==Vault&&h.what->h.y<1.2,glass_=rowPane&&rowFar>=1;const Hit pane=h;const bool wallPane_=islands()&&h.mat==Vault&&!h.far&&h.what&&h.part>=0&&size_t(h.part)<wallIn.size()&&wallIn[size_t(h.part)];static const int panes_=[]{const char* q=std::getenv("PERI_MOON_PANES");return q&&*q?std::atoi(q):1;}();const double paneShare=wallPane_?h.t*pixel/std::max(.5,2*std::min(h.what->h.x,h.what->h.y)):0,wallFar=!wallPane_||!panes_?0:panes_==2?1:std::clamp((paneShare-.25)/.25,0.,1.);const bool clear=h.mat==Vault&&!h.far&&h.what&&!glass_&&wallFar<1;if(glass_)h.mat=Slate;bool under=false;
+        if(!hit)return false;
+        const bool source=out.sourceOnly;
+        const P* suns=out.suns;out=FormHit{};const bool row_=civ::farwindows::on()&&h.part>=0&&rowIn[size_t(h.part)]&&h.what&&std::abs(h.ln.z)>.5;const double rowFar=row_?std::clamp((h.t*pixel-2)/2,0.,1.):0;const bool rowPane=row_&&h.mat==Vault&&h.what->h.y<1.2,glass_=rowPane&&rowFar>=1;const Hit pane=h;const bool wallPane_=islands()&&h.mat==Vault&&!h.far&&h.what&&h.part>=0&&size_t(h.part)<wallIn.size()&&wallIn[size_t(h.part)];static const int panes_=[]{const char* q=std::getenv("PERI_MOON_PANES");return q&&*q?std::atoi(q):1;}();const double paneShare=wallPane_?h.t*pixel/std::max(.5,2*std::min(h.what->h.x,h.what->h.y)):0,wallFar=!wallPane_||!panes_?0:panes_==2?1:std::clamp((paneShare-.25)/.25,0.,1.);const bool clear=h.mat==Vault&&!h.far&&h.what&&!glass_&&wallFar<1;if(glass_)h.mat=Slate;bool under=false;
         const typename Isle::Hall* hall_=islands()&&(h.mat==Vault)?hallAt(o+d*h.t):nullptr;const bool road_=islands()&&h.mat==Vault&&h.part>=0&&(h.part==ringHall||h.part==tram);double wallMean_=78.3;const double inside_=road_?45.:hall_?hall_->lux:islands()&&h.part>=0&&size_t(h.part)<wallIn.size()&&wallIn[size_t(h.part)]&&h.what?wallRoom([&]{const P e=h.at-h.what->c,p=o+d*h.t;const double turn=std::atan2(h.n.x,h.n.z)-std::atan2(h.ln.x,h.ln.z),c=std::cos(turn),s=std::sin(turn);return P{p.x-(e.x*c+e.z*s),p.y-e.y,p.z-(e.z*c-e.x*s)};}(),rnd(int(h.key),int(h.what-f.part[size_t(h.part)].solid.data()),93),int(h.key)*31+int(h.what-f.part[size_t(h.part)].solid.data()),h.t*pixel,wallMean_):luxOf(rnd(int(h.key),92,6)/(rowPane?awake(crowdAt(o+d*h.t)):1.));const bool closed_=!road_&&hall_&&hall_->closed;if(clear&&!closed_){Hit in;in.t=far;const int was_=floor;if(look(o,d,h.t+.01,pixel,in,floor,false)&&past(in,false)){h=in;under=in.t-pane.t<3000&&floor<0;if(!under&&hall_&&!road_&&in.t-pane.t<std::max(3000.,2.6*hall_->r))under=hallAt(o+d*in.t)==hall_;}else{h=pane;floor=was_;}}if(closed_&&h.mat==Vault)h.mat=rnd(int(hall_->x),int(hall_->z),94)<.5?Slate:Dust;
+        // Opaque foreground still wins the same depth comparison.
+        // Through panes and the line overlay have already been resolved.
+        out.lightBody=floor<0&&h.what&&lightBody(*h.what);
+        if(source&&!out.lightBody){
+            out.t=group.W>.5&&h.t>group.t?group.t:h.t;
+            return true;
+        }
         double busy=.5,night_=0;if(civ::farwindows::on()&&h.what){const P e=h.at-h.what->c,p=o+d*h.t;const double turn=std::atan2(h.n.x,h.n.z)-std::atan2(h.ln.x,h.ln.z),c=std::cos(turn),s=std::sin(turn);const P mid{p.x-(e.x*c+e.z*s),0,p.z-(e.z*c-e.x*s)};
             const double big=grain(mid*(1/2100.),41)*.65+grain(mid*(1/700.),42)*.35,q=std::clamp((big-.36)/.28,0.,1.);busy=q*q*(3-2*q);if((h.part>=0&&size_t(h.part)<wallIn.size()&&wallIn[size_t(h.part)])||(h.what->kind==civ::Loft&&h.what->h.y>45)){double H_=0;for(const Isle& u:isle)if(std::abs(p.y-u.c.y)<9000&&std::hypot(p.x-u.c.x,p.z-u.c.z)<1.25*u.r){H_=std::abs(p.y-u.c.y);break;}night_=(.20+.34*busy)*(1-.6*std::clamp(H_/2600,0.,1.));busy=.55+.45*busy;}}      // the great walls house many uses: work, inns and homes side by side
         out.t=h.t;out.piece=floor>=0?-0.f:civ::piece::mark(h.what,99.);if(h.n.dot(d)>0)h.n=h.n*-1;const bool stone_=paved()&&floor<0&&stone(h);if(stone_&&d.y<0)h.n=h.ln=P{0,1,0};out.flat=out.normal=h.n;if(civ::farwindows::on()){out.windows=windows(h,h.t,pixel,d,busy,night_);paint(h,h.t*pixel,out,out.windows.glass*(out.windows.glass>0?civ::farwindows::share(out.windows):0.));}else paint(h,h.t*pixel,out);

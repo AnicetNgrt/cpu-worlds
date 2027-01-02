@@ -1,4 +1,5 @@
 #pragma once
+#include "cylinder-projection.hpp"
 #include <atomic>
 #include <cstdlib>
 // One craft as exact solids, for the engine's render(). Reads what craft-out.mjs wrote. No light and no sky in here:
@@ -585,7 +586,7 @@ public:
         }
     }
     static bool filament(const Piece& p){
-        return p.shape==Exact&&p.s.kind==civ::Cylinder&&p.kind!=Glass
+        return p.shape==Exact&&(p.s.kind==civ::Cylinder||p.s.kind==civ::Flare)&&p.kind!=Glass
             &&p.s.h.x==p.s.h.z&&p.s.h.y>p.s.h.x;
     }
     static double unresolved(const Piece& p,P o,P d,double pixel,double go){
@@ -595,27 +596,6 @@ public:
     }
     static bool filter(const Piece& p,P o,P d,double pixel,double go){
         return go<0.?fine(p,o,pixel):filament(p)&&unresolved(p,o,d,pixel,go)>0.;
-    }
-    // Cross-section of the unit disk in the oriented rectangle [0,x]x[0,y].
-    static double quadrant(double x,double y){
-        const double u=std::min(std::abs(x),1.),v=std::min(std::abs(y),1.);
-        if(u*u+v*v<=1.)return std::copysign(u*v,x*y);
-        const auto arc=[](double t){return std::asin(t)+t*std::sqrt(std::max(0.,1.-t*t));};
-        return std::copysign(.5*(arc(u)+arc(v)-M_PI/2),x*y);
-    }
-    // Orthogonal projection of a cylinder is a rectangle plus two half
-    // ellipses. Integrate both caps as the axis turns towards the lens.
-    static double cylinder(double a,double b,double r,double h,double cos,double w){
-        const double x=a-.5*w,X=a+.5*w,y=b-.5*w,Y=b+.5*w;
-        if(X<=-h-r||x>=h+r||Y<=-r||y>=r)return 0.;
-        double area=std::max(0.,std::min(X,h)-std::max(x,-h))*
-                    std::max(0.,std::min(Y,r)-std::max(y,-r));
-        const double l=std::abs(cos)*r;
-        if(l>0.)for(double sign:{-1.,1.}){
-            const double lo=std::max(0.,(a*sign-.5*w-h)/l),hi=std::min(1.,(a*sign+.5*w-h)/l);
-            if(hi>lo)area+=r*l*(quadrant(hi,Y/r)-quadrant(lo,Y/r)-quadrant(hi,y/r)+quadrant(lo,y/r));
-        }
-        return std::clamp(area/(w*w),0.,1.);
     }
     template<class Receive> void filaments(P o,P d,double pixel,double go,double far,double bound,const Receive& receive)const{
         if(wideHair<0)return;
@@ -632,34 +612,30 @@ public:
             const P delta=s.c-o;
             const double z=delta.dot(d),a=s.v.dot(d),h=s.h.y,r=s.h.x;
             if(z-h*std::abs(a)-r>=far)return false;
-            const double w=(z+go)*pixel;
-            const double l=std::sqrt(std::max(0.,1.-a*a));
-            const P u=l>1.e-9?(s.v-d*a)*(1./l):s.u,b=d.cross(u);
-            const double along=delta.dot(u),beside=delta.dot(b);
-            if(std::abs(beside)>=r+.5*w||std::abs(along)>=h*l+r+.5*w)return false;
-            double cover=cylinder(along,beside,r,h*l,a,w);
-            if(!(cover>0.))return false;
+            const bool cone=s.kind==civ::Flare;
+            const double radial=cone?std::sqrt(std::max(0.,s.s[6])):1.;
+            const double taper=cone&&radial>0.?std::clamp(s.s[2]/(2.*s.s[6]),-1.,1.):0.;
+            // 'o' is shifted along the primary ray. Reconstruct the
+            // original eye for the perspective projection, then shift
+            // the actual centroid ray onto that same near plane.
+            const auto beam=peri::footprint::CylinderProjection::section(
+                delta+d*go,d,s.v,s.w,r*radial,h,taper,pixel,go,go+far);
+            if(!(beam.share>0.))return false;
             Seen q;q.piece=i;
-            if(mix<1.){
+            const auto sample=[&](P ray,double share){
+                const double cosine=d.dot(ray);
+                if(!(cosine>0.))return false;
+                const P start=o+(ray*(1./cosine)-d)*go;
                 double t;P n;int id=0;
-                if(meet(p,o,d,0.,far,t,n,id)){
-                    const P x=o+d*t-s.c;
-                    q.t=t;q.ln=n;q.face=id;
-                    q.local={s.u.dot(x),s.v.dot(x),s.w.dot(x)};
-                    q.n=(s.u*n.x+s.v*n.y+s.w*n.z).unit();
-                    receive(q,o+d*t,1.-mix+mix*cover);
-                    return false;
-                }
-            }
-            const double at=l>1.e-9?std::clamp(-along/l,-h,h):0.;
-            const P normal=((u*a-d*l)*(2*h*l)+s.v*(-M_PI*.5*r*a)).unit();
-            const P x=s.c+s.v*at+normal*r,rel=x-s.c;
-            q.t=(x-o).dot(d);
-            if(!(q.t>0.&&q.t<far))return false;
-            q.n=normal;
-            q.local={s.u.dot(rel),s.v.dot(rel),s.w.dot(rel)};
-            q.ln={s.u.dot(normal),s.v.dot(normal),s.w.dot(normal)};
-            receive(q,x,mix*cover);
+                if(!meet(p,start,ray,0.,far/cosine,t,n,id))return false;
+                const P point=start+ray*t,x=point-s.c;
+                q.t=t*cosine;q.ln=n;q.face=id;
+                q.local={s.u.dot(x),s.v.dot(x),s.w.dot(x)};
+                q.n=(s.u*n.x+s.v*n.y+s.w*n.z).unit();
+                receive(q,point,share);return true;
+            };
+            if(mix<1.&&sample(d,1.-mix+mix*beam.share))return false;
+            sample(beam.ray,mix*beam.share);
             return false;
         };
         // Only clip the member after integrating its silhouette. A

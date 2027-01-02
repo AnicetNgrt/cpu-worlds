@@ -12,10 +12,11 @@ unsigned traceEmission(const View& v,const Rays& r,int lanes,Hits& out);
 // Additional glowing faces in custom geometry. A bound is a centre and
 // three half-axes in the same east, up, north chart as a LampSpot. It
 // describes where a ray may hit a luminous object, never its brightness.
-// Source centre, three transformed half axes and support kind
-// (box 0, ellipsoid 1, cylinder 2). The returned prefix of lamps()
+// Source centre, three transformed half axes, support kind
+// (box 0, ellipsoid 1, cylinder 2) and the spatial sampling pitch of
+// the emitting material in metres (zero for uniform). The returned lamps() prefix
 // is represented here. Dynamic or unregistered lamps still follow.
-using EmitterVisit=void(*)(void*,const double box[13]);
+using EmitterVisit=void(*)(void*,const double box[14]);
 int emitterBounds(const View& v,void* context,EmitterVisit visit);
 bool searches(const View& v);                                   // this place has lampsIn()
 bool opens(const View& v);                                      // and openTo()

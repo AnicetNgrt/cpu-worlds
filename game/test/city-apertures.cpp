@@ -64,8 +64,133 @@ int main(){
             assert(close((one.x1-one.x0)*(one.y1-one.y0),.04));
         }
     }
+    // Orthographic affine box. Its silhouette is a two-dimensional
+    // zonotope, with area four times the sum of the generators' minors.
+    for(int grid:{1,2,4,8})for(int j=0;j<300;++j){
+        const double a[3]={radius(engine),-radius(engine),radius(engine)};
+        const double b[3]={radius(engine),radius(engine),-radius(engine)};
+        const double d[3]={};
+        const double expected=4*(std::abs(a[0]*b[1]-a[1]*b[0])
+                             +std::abs(a[0]*b[2]-a[2]*b[0])
+                             +std::abs(a[1]*b[2]-a[2]*b[1]));
+        const double x=12.+where(engine),y=8.+where(engine);
+        Apertures m(32,32,grid);m.box(x,y,1.,1.,a,b,d,0.);
+        double s=0.,u=0.,v=0.;
+        for(int p=11;p<=13;++p)for(int q=7;q<=9;++q){
+            const auto part=m.at(p+.5,q+.5,1.);
+            m.sparse(p+.5,q+.5,1.,part,[&](float i,float k,float,float weight){
+                s+=weight;u+=weight*(p+.5+i-x);v+=weight*(q+.5-k-y);
+            });
+        }
+        assert(std::abs(s-expected)<1.e-7);
+        assert(std::abs(u)+std::abs(v)<1.e-7);
+    }
+
     using peri::civcitydraw::samples::Ellipse;
     constexpr double pi=3.14159265358979323846;
+    // Thin at any orientation. A long diagonal crosses many cells and
+    // both sides of index seams. Rotation, shift, shape and deletion must
+    // all propagate to every enclosing detector.
+    for(const int view:{0,1,2,3,4,5,6,7,8,9,10}){
+        const double a=view*.161,b=std::cos(a),c=std::sin(a);
+        const double x=16.+std::sin(view)*.163,y=16.+std::cos(view)*.7;
+        for(int shape=0;shape<3;++shape)for(const int g:{1,8}){
+            constexpr double h=8.4,r=.023;
+            const double u[3]={-r*c,h*b,0},v[3]={r*b,h*c,0},d[3]={};
+            const double w=std::hypot(u[0],u[1]),height=std::hypot(v[0],v[1]);
+            Apertures index(32,32,g);
+            if(shape==0)index.box(x,y,1.,1.,u,v,d,0.,0);
+            if(shape==1)index.add(x,y,w,height,(u[0]*v[0]+u[1]*v[1])/(w*height),0,0);
+            if(shape==2){
+                const double depth[3]={0.,0.,r};
+                index.tube(x,y,(std::abs(u[0])+std::abs(u[1]))/(1.-r/1000),
+                               (std::abs(v[0])+std::abs(v[1]))/(1.-r/1000),
+                           1000.,1000.,u,v,depth,0);
+            }
+            const double truth=(shape==1?pi:4.)*r*h;
+            for(const int n:{1,3,5}){
+                const double size=1./n;
+                double power=0,mx=0,my=0;
+                for(int i=-10*n;i<10*n;++i)for(int j=-10*n;j<10*n;++j){
+                    const double px=16.+(i+.5)*size,py=16.+(j+.5)*size;
+                    const auto aperture=index.at(px,py,size);
+                    if(!aperture.valid())continue;
+                    assert(aperture.weight()==1.f);
+                    int count=0;
+                    index.sparse(px,py,size,aperture,[&](float dx,float dy,float,float weight){
+                        const double da=weight*size*size;
+                        power+=da;mx+=(px-x+dx*size)*da;my+=(y-py+dy*size)*da;
+                        ++count;
+                    });
+                    assert(count<=1);
+                }
+                assert(std::abs(power-truth)<truth*5.e-5);
+                assert(std::abs(mx)+std::abs(my)<truth*2.e-4);
+            }
+            index=Apertures(32,32,g);
+            assert(!index.at(x,y,1.).valid());
+        }
+    }
+    // An independent support reference. Project both ends of a densely
+    // tessellated physical cylinder and take the convex hull. Every
+    // scale must give the same total emission and its first moment.
+    for(int view=0;view<81;++view){
+        const double a=view*.021,b=view*2.479,h=.26,r=.009;
+        const double u[3]={-r*std::sin(b),h*std::sin(a)*std::cos(b),r*std::cos(a)*std::cos(b)};
+        const double v[3]={r*std::cos(b),h*std::sin(a)*std::sin(b),r*std::cos(a)*std::sin(b)};
+        const double d[3]={0,h*std::cos(a),-r*std::sin(a)};
+        const double x=15.99+.07*std::sin(view),y=15.98+.09*std::cos(view);
+        const double reach=std::hypot(d[0],d[2])+std::abs(d[1]);
+        const auto half=[&](const double* q){return (std::hypot(q[0],q[2])+std::abs(q[1]))/(1.-reach);};
+        struct P {double x,y;};
+        std::vector<P> points,hull;
+        for(int z:{-1,1})for(int i=0;i<1024;++i){
+            const auto at=[&](const double* q){
+                return std::cos(i*pi/512)*q[0]+z*q[1]+std::sin(i*pi/512)*q[2];
+            };
+            points.push_back({at(u)/(1+at(d)),at(v)/(1+at(d))});
+        }
+        std::sort(points.begin(),points.end(),[](P p,P q){return p.x!=q.x?p.x<q.x:p.y<q.y;});
+        const auto cross=[](P p,P q){return p.x*q.y-p.y*q.x;};
+        for(int side=0;side<2;++side){
+            const auto left=hull.size();
+            for(auto p:points){
+                while(hull.size()>=left+2){
+                    const P l=hull[hull.size()-2],m=hull.back();
+                    if(cross({m.x-l.x,m.y-l.y},{p.x-m.x,p.y-m.y})>0.)break;
+                    hull.pop_back();
+                }
+                hull.push_back(p);
+            }
+            hull.pop_back();
+            std::reverse(points.begin(),points.end());
+        }
+        double truth=0,tx=0,ty=0;
+        for(size_t j=0;j<hull.size();++j){
+            const P l=hull[j],m=hull[(j+1)%hull.size()];
+            const double area=.5*cross(l,m);
+            truth+=area;tx+=area*(l.x+m.x)/3.;ty+=area*(l.y+m.y)/3.;
+        }
+        for(const int g:{1,4,8})for(const unsigned rate:{0u,1u,3u}){
+            Apertures index(32,32,g);
+            index.tube(x,y,half(u),half(v),1.,1.,u,v,d,rate);
+            for(const int n:{1,2,4,8}){
+                const double size=1./n;
+                double power=0,mx=0,my=0;
+                for(int i=-n;i<n;++i)for(int j=-n;j<n;++j){
+                    const double px=16.+(i+.5)*size,py=16.+(j+.5)*size;
+                    const auto aperture=index.at(px,py,size);
+                    if(!aperture.valid())continue;
+                    index.sparse(px,py,size,aperture,[&](float dx,float dy,float,float weight){
+                        const double da=weight*size*size;
+                        power+=da;mx+=(px-x+dx*size)*da;my+=(y-py+dy*size)*da;
+                    });
+                }
+                assert(std::abs(power-truth)<truth*2.e-5+2.e-9);
+                assert(std::abs(mx-tx)+std::abs(my-ty)<truth*1.e-5+2.e-9);
+            }
+        }
+    }
     // True centroids, area conservation and correlation through every
     // subdivision, including highly eccentric ellipses and tiny sources.
     std::uniform_real_distribution<double> phase(-.3,.3),shape(-.99,.99);
@@ -110,10 +235,20 @@ int main(){
         Apertures crowd(32,32,grid);
         for(int i=0;i<300;++i)crowd.add(16.1+.002*i,16.12,.0002,.0002,.1);
         crowd.add(16.87,16.64,.015,.02,0.);
-        double energy=0;
+        double energy=0,all=0;
+        bool visited[300]{};
         const auto accepted=crowd.sparse(16.5,16.5,1.,crowd.at(16.5,16.5,1.),
-            [&](float x,float y,float,float w){if(x>.3&&y<-.1)energy+=w;});
+            [&](float x,float y,float,float w){
+                if(x>.3&&y<-.1)energy+=w;
+                else{
+                    const int j=int(std::lround((double(x)+.4)/.002));
+                    assert(j>=0&&j<300);
+                    visited[j]=true;
+                    all+=w;
+                }
+            });
+        for(bool seen:visited)assert(seen);
         assert(accepted==1.f&&std::abs(energy-pi*.015*.02)<1e-7);
+        assert(std::abs(all-300*pi*.0002*.0002*std::sqrt(.99))<1e-7);
     }
-
 }
