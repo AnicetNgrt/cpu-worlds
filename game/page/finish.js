@@ -952,6 +952,7 @@ function cameraLight(){
       dest.globalCompositeOperation='screen';dest.imageSmoothingEnabled=true;
       dest.drawImage(flat,0,0,w,h);
     }finally{dest.restore()}
+    return pixels
   }
   function job(s,id){return {id,w:s.w,h:s.h,node:s.node,entries:[]}}
   function contribute(j,m,visible){

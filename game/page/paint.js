@@ -22,7 +22,7 @@ function validate(p){
     p.colors.every(c=>typeof c==='string'&&/^[a-f0-9]{6}$/i.test(c))
 }
 const sizeLabel=w=>w+' × '+w*9/16
-const {films,compile}=window.periPigment
+const {films,compile,prepare}=window.periPigment
 window.periPaint=function(args,request){
   let stored={}
   try{stored=JSON.parse(localStorage.getItem(store))||{}}catch{}
@@ -31,6 +31,9 @@ window.periPaint=function(args,request){
   let width=args.has('pixels')?Number(args.get('pixels')):args.has('bench')?0:stored.width
   if(!sizes.includes(width))width=0
   let selected=find(args.get('palette'))||find(stored.palette)||films[0]
+  const mode=args.has('dither')?Number(args.get('dither')):stored.dither
+  let dither=[0,1,2].includes(mode)?mode:1
+  const modes=$('ditherModes').querySelectorAll('button')
   let last=width||(sizes.includes(stored.last)?stored.last:480)
   let shader,paper,press,context,loading,shown
   const screen=document.createElement('canvas')
@@ -41,22 +44,39 @@ window.periPaint=function(args,request){
   const panel=$('paint'),rate=$('paintPerf')
   let updateAt=0,unpaintAt=0
   function persist(){
-    try{localStorage.setItem(store,JSON.stringify({width,last,palette:selected.id,saved}))}
+    try{localStorage.setItem(store,JSON.stringify({width,last,dither,palette:selected.id,saved}))}
     catch{notice.textContent='This palette works for this flight. Browser storage is full or disabled.'}
   }
   function format(){
     for(const b of grid.querySelectorAll('button'))b.setAttribute('aria-pressed',+b.dataset.width===width)
+    for(const b of modes)b.setAttribute('aria-pressed',+b.dataset.dither===dither)
     for(const b of paletteList.children)b.setAttribute('aria-pressed',width>0&&selected.id===b.dataset.ink)
     trigger.classList.toggle('painted',!!width)
     trigger.title=width?selected.name+' · '+sizeLabel(width)+' (F7)':'Pixel art (F7)'
     $('paintMode').textContent=width?sizeLabel(width):'Pixel art'
     document.body.classList.toggle('inking',!!width)
   }
+  let preparing
+  function prime(p){
+    preparing?.abort()
+    const controller=preparing=new AbortController()
+    const pending=prepare(p,controller.signal)
+    if(!pending){preparing=null;return}
+    notice.textContent='Mixing '+p.colors.length+' colors…'
+    pending.then(()=>{
+      if(preparing!==controller)return
+      preparing=null
+      notice.textContent=''
+      if(width&&shown)paint(...shown)
+    })
+  }
   function choose(w,p=selected){
     loading?.abort();loading=null
     notice.textContent=''
     if(width!==w||selected!==p)shader=null
     selected=p
+    if(w)prime(p)
+    else {preparing?.abort();preparing=null}
     if(width!==w){
       width=w
       if(w)last=w
@@ -66,6 +86,10 @@ window.periPaint=function(args,request){
     }
     persist();format()
     if(width&&shown)paint(...shown)
+  }
+  for(const b of modes)b.onclick=()=>{
+    dither=+b.dataset.dither
+    choose(width||last)
   }
   for(const w of [0,...sizes]){
     const b=document.createElement('button')
@@ -110,6 +134,10 @@ window.periPaint=function(args,request){
       if(loading!==controller)return
       if(!validate(data))throw Error('colors')
       const p={name:data.name,id:'lospec:'+slug,colors:data.colors,author:typeof data.author==='string'?data.author:''}
+      clearTimeout(stop)
+      notice.textContent='Mixing '+p.colors.length+' colors…'
+      await prepare(p,controller.signal)
+      if(loading!==controller)return
       const i=saved.findIndex(q=>q.id===p.id)
       if(i>=0)saved.splice(i,1)
       saved.unshift(p);saved.length=Math.min(5,saved.length)
@@ -131,6 +159,7 @@ window.periPaint=function(args,request){
   })
   box.addEventListener('focus',()=>box.select())
   paletteButtons();format()
+  if(width)prime(selected)
   function paint(frame,copy,fps){
     shown=[frame,copy,fps]
     if(!panel.hidden&&performance.now()>=updateAt){
@@ -144,6 +173,7 @@ window.periPaint=function(args,request){
       }
       return
     }
+    if(preparing)return
     const h=width*9/16
     if(!shader){
       if(!press||screen.width!==width){
@@ -157,8 +187,8 @@ window.periPaint=function(args,request){
     // A previous-size packet can still arrive while the cluster switches.
     // Present it with hard samples until the first native frame replaces it.
     press.imageSmoothingEnabled=false
-    copy(press,width,h)
-    context.putImageData(shader(press.getImageData(0,0,width,h)),0,0)
+    const glow=copy(press,width,h)
+    context.putImageData(shader(press.getImageData(0,0,width,h),glow,dither),0,0)
     if(!screen.isConnected)$('status').before(screen)
   }
   return {

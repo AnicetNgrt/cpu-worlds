@@ -18,6 +18,7 @@
   <script defer src="aim.js"></script>
   <script defer src="zoom.js"></script>
   <script defer src="loadmap.js"></script>
+  <script defer src="mixtures.js"></script>
   <script defer src="pigment.js"></script>
   <script defer src="paint.js"></script>
   <script defer src="flight.js"></script>
@@ -123,6 +124,12 @@
         <section id="paint" aria-label="Pixel art settings" hidden>
           <div class="line"><h2 class="cap" id="rasterTitle">Resolution</h2><span id="paintPerf"></span></div>
           <div id="pixelSizes" role="group" aria-labelledby="rasterTitle"></div>
+          <h2 class="cap" id="ditherTitle">Dithering</h2>
+          <div id="ditherModes" role="group" aria-labelledby="ditherTitle">
+            <button type="button" data-dither="0" title="Use solid colors">Off</button>
+            <button type="button" data-dither="1" title="Match two or three inks to the surface lighting">Adaptive</button>
+            <button type="button" data-dither="2" title="Use larger marks with the same ink proportions">Bold</button>
+          </div>
           <h2 class="cap" id="inkTitle">Palette</h2>
           <div id="inkChoices" role="group" aria-labelledby="inkTitle"></div>
           <form id="lospecForm" autocomplete="off">

@@ -555,6 +555,8 @@ nav [data-panel=paint].painted{border-color:var(--accent);color:#ffc49c}
 #paint button[aria-pressed=true]{color:#ffb38f;background:#ff905511;border-color:var(--accent)}
 #pixelSizes button{font:500 13px/1.3 var(--mono);letter-spacing:-.03em}
 #pixelSizes button:first-child{grid-column:span 2;font:500 15px/1.2 Funnel,Arial,sans-serif}
+#ditherModes{display:grid;grid-template-columns:1fr 1.4fr 1fr;gap:7px}
+#paint #ditherModes button{font-size:14px;padding:8px 4px}
 #inkChoices{grid-template-columns:minmax(0,1fr)}
 #inkChoices button{display:grid;text-align:left;grid-template-columns:minmax(0,1fr) max-content;gap:7px}
 #inkChoices span:first-child{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

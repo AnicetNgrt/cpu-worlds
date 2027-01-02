@@ -1287,10 +1287,10 @@ window.periTiles=function({onReady,onAck,onError,mode='layers',acceleration,frag
       const cut=front.cuts[i];
       dest.drawImage(front.canvases[i],cut.x||0,cut.y);
     }
-    light.copy(dest,w,h);
+    return light.copy(dest,w,h);
   }
   return {readLight:light.read,showLight:(p,anchor)=>light.whole(p,edges.whole(p,anchor)),
-    clearLight:()=>{edges.clear();light.clear()},copyLight:(dest,w,h)=>{edges.copy(dest,w,h,null);light.copy(dest,w,h)},
+    clearLight:()=>{edges.clear();light.clear()},copyLight:(dest,w,h)=>{edges.copy(dest,w,h,null);return light.copy(dest,w,h)},
     between,push,reset,hide,copyShown,setAcceleration,permitResize,strips:()=>front?.views??null,stats:()=>({...stats,overlap:overlaps.counts(),light:light.stats(),aa:edges.stats(),...(between?{between:between.stats()}:null),late:{...late,waits:late.waits.slice(),slowest:late.slowest.slice(),strips:front?.views?.map(v=>v?.frame??-1)??null},...(rgba?{rgba:{...rgba}}:{}),fragments:rolling||independent?fragments:null,
     refs:{...refs,parts:Object.fromEntries(Object.entries(refs.parts).map(([k,v])=>[k,{...v}]))},
     ...(independent?{newest,claims:claims.length}:null),pending:pictures.size,staged:staged.size,

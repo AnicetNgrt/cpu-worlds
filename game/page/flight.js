@@ -2928,11 +2928,11 @@ $('loadMap').onclick=()=>window.periLoadMap?.next();
 // No capture work until the player invokes Save view.
 let shownView=null, copyBands=null, savingView=false;
 function copyLitScene(dest,w,h){
-  if(isWhole(shownView))player.copyLit(dest,w,h);
-  else if(shownView.shard)copyBands(dest,w,h);
+  if(isWhole(shownView))return player.copyLit(dest,w,h);
+  else if(shownView.shard)return copyBands(dest,w,h);
   else{
     dest.drawImage(videoSurface?.el||view,0,0,w,h);
-    copyBands?.(dest,w,h);
+    return copyBands?.(dest,w,h);
   }
 }
 function localPose(f){

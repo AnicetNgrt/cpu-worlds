@@ -1,9 +1,10 @@
 // No browser or drawing VMs needed for these final-pass invariants.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {runInNewContext} from 'node:vm'
+import {compileFunction} from 'node:vm'
 const window={}
-runInNewContext(readFileSync(new URL('../page/pigment.js',import.meta.url),'utf8'),{window})
+for(const name of ['mixtures','pigment'])
+  compileFunction(readFileSync(new URL('../page/'+name+'.js',import.meta.url),'utf8'),['window'])(window)
 const {films,compile}=window.periPigment
 function check(palette){
   const w=256,h=108,shade=compile(palette,w,h)
@@ -26,6 +27,16 @@ function check(palette){
   shade({data:next})
   assert.deepEqual(next,data)
   if(allowed.size>1)assert(used.size>1)
+  for(const mode of [0,1,2]){
+    const input=original.slice()
+    shade({data:input},undefined,mode)
+    const p=new Uint32Array(input.buffer)
+    for(let i=0;i<p.length;i++){
+      const x=i%w,c=p[i]
+      assert(x>0&&p[i-1]===c||x+1<w&&p[i+1]===c||p[i-w]===c||p[i+w]===c)
+    }
+    if(palette.id&&mode!==1)assert.notDeepEqual(input,data)
+  }
 }
 for(const film of films)check(film)
 check({colors:['ffffff']})

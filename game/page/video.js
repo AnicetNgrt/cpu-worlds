@@ -74,7 +74,7 @@ window.periVideo=function(view){
     },
     // Pixel art keeps the radiance and the glow. Skip display anti-aliasing
     // because it would soften geometry before the discrete color pass.
-    copyLit(dest,w,h){dest.drawImage(canvas,0,0,w,h);light.copy(dest,w,h)},
+    copyLit(dest,w,h){dest.drawImage(canvas,0,0,w,h);return light.copy(dest,w,h)},
     copy(dest,w,h){dest.drawImage(canvas,0,0,w,h);edges.copy(dest,w,h,null);light.copy(dest,w,h)},
     restart:stop,
     accelerate(preference){hardware=preference},
