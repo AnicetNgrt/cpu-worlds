@@ -84,7 +84,7 @@ def put(folder, files, change=lambda name, text: text):
 def compile(name, folder, flags, unit):
     UNITS[name] = folder, unit, flags
     out = f'{WORK}/{name}.o'
-    r = subprocess.run([FTLC, '-j', '1', '-fstrict-std', '-include', f'{HERE}/wide.hpp', '-include', f'{HERE}/same.hpp', f'-I{WORK}/primes', '-include', f'{HERE}/table.hpp', *(f for f in flags if f not in DROP and not f.startswith('-fno-builtin')), '-c', unit, '-o', out],
+    r = subprocess.run([FTLC, '-j', '1', '-fstrict-std', '-include', f'{HERE}/wide.hpp', '-include', f'{HERE}/choose.hpp', '-include', f'{HERE}/same.hpp', f'-I{WORK}/primes', '-include', f'{HERE}/table.hpp', *(f for f in flags if f not in DROP and not f.startswith('-fno-builtin')), '-c', unit, '-o', out],
                        cwd=folder, capture_output=True, text=True, errors='replace')  # it cuts long lines of the source inside a letter
     if r.returncode:
         raise RuntimeError(f'{name}: {r.stderr[-2500:]}')
