@@ -1,8 +1,4 @@
-// One curve for the whole trip to a menu place. PERI_CURVE=1; without it nothing here runs.
-// No legs: position and view are smooth functions of one clock from the first step to the last, for any start and any place.
-//   Beside the start the way is straight up, beside the place straight down on it; how far, grows and shrinks as an exponential of an eased clock,
-//   so the ground moves through the picture at an even pace. In between the direction from the planet's centre turns, only while high up.
-//   To another planet both ends are such ways, each turned to the side that faces the other planet, and the one passes over into the other.
+// One continuous clock for the climb, tangent flight and approach to a menu place.
 //   A planet beside the way pushes the curve aside, early and softly.
 //   The view turns from where the player looks to the place, and stays on it. At the end that is the arrival view by itself.
 // p.plan.curve holds plain values only, so a pilot can be handed to the next server; tables are made from them again.
@@ -10,8 +6,7 @@ import {domain,position,forward,inverse} from './ephemeris.mjs'
 import * as tether from './tether.mjs'
 import {Worker,isMainThread,parentPort,workerData} from 'node:worker_threads'
 export const enabled=true                                                   // no switch: without this part a hand on the mouse ended the trips
-const ONESIDE=process.env.PERI_CURVE_SIDE==='1'
-const DEG=Math.PI/180,RATE=36*DEG,ACC=50*DEG,N=200,LONGEST=14.9,FIRST=80*DEG,SEEN=1.65,LIMIT=80,SOFT=48,SLICE=4,INSIDE=24*DEG,WIDE=3.5
+const DEG=Math.PI/180,RATE=36*DEG,ACC=50*DEG,N=200,LONGEST=14.9,FIRST=96*DEG,SEEN=1,LIMIT=80,SOFT=48,SLICE=4,INSIDE=24*DEG,WIDE=3.5
 // Seconds a pilot is at least within so many metres of the place before he stands there: as long as on today's trip, so that the machines
 // that draw a city get no less time for it than now. PERI_CURVE_NEAR=0: as short as the view allows.
 const CLOSE=process.env.PERI_CURVE_NEAR==='0'?[]:[[60000,5],[8000,3.3],[1000,2.6]]
@@ -45,15 +40,82 @@ function sky(){
 const out=(f,p)=>add(f.c,forward(f.l,p)),into=(f,p)=>inverse(f.l,add(p,f.c,-1))
 
 // ---- the way. Metres, in the axes of the start's (A) or the goal's (B) planet, measured from that chart's own planet.
-const d0=(c,t)=>c.l0*Math.expm1(c.k0*ease(t/c.up,.3,.4)),d1=(c,t)=>c.l1*Math.sinh(c.k1*ease((c.T-t)/c.down,c.soft,.3))
+const d0=(c,t)=>c.l0*Math.expm1(c.k0*ease(t/(c.up*c.scale),.3,.4)),d1=(c,t)=>c.l1*Math.sinh(c.k1*ease((c.T-t)/(c.down*c.scale),c.soft,.3))
 const over=(c,t)=>ease((t-c.m0)/(c.m1-c.m0),.36,.36)
-// An end that has no way up (the pilot is far out already) turns by the clock alone.
-const high=(d,c,end)=>{const free=end?c.free1:c.free0;if(free<0)return 1;const q=Math.max(0,d-free);return (q/(q+(end?c.wide1:c.wide0)))**2}
-function table(c){                                                       // how far the direction has turned: only high up, both ends
-  const make=f=>{const v=[0];for(let i=1;i<=N;i++)v.push(v[i-1]+f((i-.5)/N*c.T));const all=v[N]||1;return v.map(x=>x/all)}
-  const still=t=>(c.free0<0?S(t/c.T*3):1)*(c.free1<0?S((c.T-t)/c.T*3):1)
-  if(c.same)return {q:make(t=>high(d0(c,t),c,0)*high(d1(c,t),c,1)*still(t))}
-  return {q:make(t=>high(d0(c,t),c,0)*(1-over(c,t))*(c.free0<0?S(t/c.T*4):1))}
+// Plan in metres in the departure chart. Cut across clear sky on a chord.
+// When a body hides the other end, the geodesic outside its clearance
+// sphere consists of two tangents and the intervening great-circle arc.
+function table(c){
+  const A=frame0(c.from,c.clock+c.half),B=c.same?A:frame0(c.to,c.clock+c.half)
+  const a=c.r0+d0(c,c.m0),b=c.r1+d1(c,c.m1)
+  const x=mul(c.n0,a),origin=inverse(A.l,add(out(B,c.toC),out(A,c.fromC),-1))
+  const y=add(origin,inverse(A.l,forward(B.l,c.n1)),b)
+  const way=[]
+  let length=0
+  function line(p,q){
+    const size=len(add(q,p,-1))
+    if(size>1e-6)way.push({p,q,start:length,end:length+=size})
+  }
+  function arc(o,r,p,q){
+    const size=r*angle(p,q)
+    if(size>1e-6)way.push({o,r,p,q,start:length,end:length+=size})
+  }
+  if(c.same){
+    const r=Math.min(a,b,c.R0+Math.min(120000,.35*Math.max(0,Math.min(a,b)-c.R0)))
+    const alpha=Math.acos(r/a),beta=Math.acos(r/b),theta=angle(c.n0,c.n1)
+    if(theta<=alpha+beta)line(x,y)
+    else{
+      const u=slerp(c.n0,c.n1,alpha/theta),v=slerp(c.n0,c.n1,1-beta/theta)
+      line(x,mul(u,r));arc([0,0,0],r,u,v);line(mul(v,r),y)
+    }
+  }else{
+    // Solve the common tangent once. Recomputing the side each frame
+    // can flip it as the destination passes behind a pole.
+    const tangent=(n,r,d)=>{
+      const theta=angle(n,d),h=Math.acos(clamp(r/len(d)))
+      return theta<=h?n:slerp(n,unit(d),1-h/theta)
+    }
+    const last=unit(add(y,origin,-1))
+    let u=c.n0,v=last
+    for(let i=0;i<6;i++){
+      u=tangent(c.n0,a,add(origin,v,b))
+      v=tangent(last,b,add(mul(u,a),origin,-1))
+    }
+    arc([0,0,0],a,c.n0,u);line(mul(u,a),add(origin,v,b));arc(origin,b,v,last)
+  }
+  return {way,length,x,y,a,b,A:A.l,B:B.l}
+}
+// Integral of a smooth step. Split the clock at each corner over a
+// short interval, keeping both position and velocity continuous.
+const corner=(t,h)=>t<=-h?0:t>=h?t:2*h*R((t+h)/(2*h))
+function track(c,tab,t,A,B){
+  const {way,length,x,y,a,b}=tab,span=c.m1-c.m0
+  const h=Math.min(.18,c.m0,c.T-c.m1,span/4)
+  if(t<=c.m0-h)return out(A,add(c.fromC,c.n0,c.r0+d0(c,t)))
+  if(t>=c.m1+h)return out(B,add(c.toC,c.n1,c.r1+d1(c,t)))
+  const start=corner(t-c.m0,h),end=corner(c.m1-t,h)
+  let w=clamp((t<c.half?start:span-end)/span)
+  if(!c.top0)w=ease(w,.24,0)
+  if(!c.top1)w=ease(w,0,.24)
+  // Cover long empty stretches faster without changing the line.
+  const k=Math.max(0,Math.log(length/Math.min(a,b))/2)
+  if(k>.01)w=.5+.5*Math.tanh(k*(2*w-1))/Math.tanh(k)
+  // Reserve more of the crossing for the destination side, where
+  // a small change of position moves the target fastest on screen.
+  if(!c.same)w=6*w/(1+5*w)
+  const d=length*w,leg=way.find(l=>d<=l.end)??way.at(-1)
+  const q=leg?clamp((d-leg.start)/(leg.end-leg.start)):0
+  const p=!leg?x:leg.o?add(leg.o,slerp(leg.p,leg.q,q),leg.r):mix(leg.p,leg.q,q)
+  // The two local frames continue to move while we fly. Anchor each
+  // end to its own world, interpolating their drift only in transit.
+  let point=out(A,add(c.fromC,p))
+  if(!c.same){
+    const offset=inverse(tab.B,forward(tab.A,add(p,y,-1)))
+    point=mix(point,out(B,add(add(c.toC,c.n1,b),offset)),S(w))
+  }
+  if(t<c.m0+h)point=add(point,forward(A.l,c.n0),c.r0+d0(c,t-start)-a)
+  if(t>c.m1-h)point=add(point,forward(B.l,c.n1),c.r1+d1(c,t+end)-b)
+  return point
 }
 // ---- the elevator. It stands in the axes of planet 0 (chart 0). For every 2,048 m of height: how far it reaches from its middle line, spokes, ring and all.
 // Taken from the same shape as the picture and the contacts, once, when the server starts. A server without the trunk has the bare cable there: reach 0.
@@ -117,20 +179,8 @@ function laneSide(c,t,A,B){
   const w=over(c,t);return unit(add(mul(p,1-w),q,w))
 }
 function place(c,tab,t,A,B){                                             // among the stars
-  const w=over(c,t),x=t/c.T*N,a=c.r0+d0(c,t),b=c.r1+d1(c,t)
-  let p
-  if(c.same)p=out(A,add(c.fromC,slerp(c.n0,c.n1,read(tab.q,x),c.about),a+(b-a)*w))
-  else{
-    const u=w<1?out(A,add(c.fromC,slerp(c.n0,c.f0,read(tab.q,x)),a)):null,v=w>0?out(B,add(c.toC,c.n1,b)):null
-    if(!v||!u)p=v??u
-    else{
-      // Round the goal's planet, never through it: its distance shrinks from the one to the other, evenly for the eye near either planet; the side changes later, beside the goal.
-      const h=out(B,c.toC),x=add(u,h,-1),y=add(v,h,-1),rx=len(x),ry=len(y),k=Math.max(.02,Math.min(.5,a/rx)),g=Math.max(.02,Math.min(.5,ry/rx)),L=v=>Math.log(v/(1-v)),q=L(k)+(L(1-g)-L(k))*w,free=1-g-k,z=free>1e-6?clamp((1/(1+Math.exp(-q))-k)/free):w       // both far out (k=g=.5): then z is w
-      // Opposite the goal there is no nearer side: then by way of a direction chosen once with the plan (oneSide).
-      if(c.mid){const s=z**1.5,X=unit(x),Y=unit(y),M=forward(B.l,c.mid);p=add(h,slerp(slerp(X,M,s),slerp(M,Y,s),s),rx+(ry-rx)*z)}
-      else p=add(h,slerp(unit(x),unit(y),z**1.5),rx+(ry-rx)*z)
-    }
-  }
+  const w=over(c,t)
+  let p=track(c,tab,t,A,B)
   if(c.push.length){                                                      // only out in space, never beside the start's or the goal's planet
     const gone=len(add(p,out(A,c.fromC),-1)),f=(near0(c)?S(gone/(300*c.r0)):S(gone/(5*c.R0)-.3))*S(len(add(p,out(B,c.toC),-1))/(5*c.R1)-.3)
     if(f)for(const h of c.push)p=add(p,h.by,f*S(1-Math.abs(t-h.at)/h.wide))
@@ -143,31 +193,21 @@ function place(c,tab,t,A,B){                                             // amon
   return p
 }
 const at=(c,t)=>c.clock+t
-// Does the way pass opposite the goal, as seen from the middle of the goal's planet? Then the short side changes there within a few steps and the planet leaps in the picture.
-// Only such a way goes by way of a direction in the planet's axes that is chosen here once: of six round the goal's side the one that turns most evenly.
-function leap(way,mid){                                                   // the most the planet turns from one sample to the next, beyond what it does shortly before and after
-  const a=[];let p0=null;for(const {X,Y,l,s} of way){let p;if(mid){const M=forward(l,mid);p=slerp(slerp(X,M,s),slerp(M,Y,s),s)}else p=slerp(X,Y,s);if(p0)a.push(angle(p0,p)/DEG);p0=p}
-  let bad=0;for(let i=0;i<a.length;i++)bad=Math.max(bad,a[i]-Math.max(a[i-8]??0,a[i+8]??0)+a[i]*.05)
-  return bad
-}
-function* oneSide(c,tab,frame){
-  c.mid=undefined;const way=[];let most=0
-  const spot=t=>{const A=frame(c.from,at(c,t)),B=frame(c.to,at(c,t)),h=out(B,c.toC),v=add(out(A,add(c.fromC,slerp(c.n0,c.f0,read(tab.q,t/c.T*N)),c.r0+d0(c,t))),h,-1)
-    const X=unit(v),Y=forward(B.l,c.n1),rx=len(v),ry=c.r1+d1(c,t),r=c.r0+d0(c,t),w=over(c,t)
-    const k=Math.max(.02,Math.min(.5,r/rx)),g=Math.max(.02,Math.min(.5,ry/rx)),L=v=>Math.log(v/(1-v)),free=1-g-k,z=free>1e-6?clamp((1/(1+Math.exp(-L(k)-(L(1-g)-L(k))*w))-k)/free):w
-    return{X,Y,l:B.l,s:z**1.5}}
-  for(let i=1;i<120;i++){if(i%60===0)yield 7;const {X,Y}=spot(c.m0+(c.m1-c.m0)*i/120);most=Math.max(most,angle(X,Y))}
-  if(most<60*DEG)return
-  for(let i=1;i<480;i++){if(i%60===0)yield 7;way.push(spot(c.m0+(c.m1-c.m0)*i/480))}
-  let best=leap(way);if(best<1.2)return
-  let from=null,to=c.n1,least=9;for(const {X,Y,l} of way){const a=angle(X,Y);if(a<least){least=a;from=inverse(l,X)}}
-  const half=slerp(from,to,.5);for(let j=0;j<6;j++){yield 7;const mid=unit(spin(half,to,j*Math.PI/3)),bad=leap(way,mid);if(bad<best){best=bad;c.mid=mid}}
-}
 // ---- the view, as one table over the whole trip: forward and up in the axes of A before the middle of the passage, of B after it.
 function* look(c,tab,frame){
   const f=[],up=[],F0=frame(c.from,at(c,0)),first=forward(F0.l,c.f)
   const goal=[]
-  for(let i=0;i<=N;i++){const t=i/N*c.T,A=frame(c.from,at(c,t)),B=c.same?A:frame(c.to,at(c,t));goal.push(unit(add(out(B,c.aim),place(c,tab,t,A,B),-1)));if(i%50===49)yield 2}
+  for(let i=0;i<=N;i++){
+    const t=i/N*c.T,A=frame(c.from,at(c,t)),B=c.same?A:frame(c.to,at(c,t))
+    const eye=place(c,tab,t,A,B),aim=add(out(B,c.aim),eye,-1),center=add(out(B,c.toC),eye,-1)
+    // Until the destination clears the limb, frame its world. Hand
+    // over to the precise sightline as the horizon opens.
+    const d=len(center),target=unit(aim),along=dot(center,target)
+    const hidden=along>0&&along<len(aim)?c.R1-len(cross(center,target)):0
+    const weight=S(hidden/(.18*c.R1))*S((c.T-t)/1.5)
+    goal.push(weight&&d?slerp(target,unit(center),weight):target)
+    if(i%50===49)yield 2
+  }
   // Turn once, straight to where the place will be when the turn is done, not after it while it still moves. The shortest such turn within the limits.
   // Is the place outside the picture at the start, this turn alone may be faster, so that it comes into the picture within SEEN seconds.
   const need=a=>{
@@ -237,7 +277,7 @@ export function* plan(p,visit,bodies,time,room,ground){
   const from=p.sector??0,to=domain(visit.body),near=bodies[p.near],goal=bodies[visit.body],m=(x,o)=>mul(add(x,o,-1),1e6)
   const fromC=m(near.pos,bodies[from].pos),toC=m(goal.pos,bodies[to].pos),off=m(p.pos,near.pos),end=m(visit.eye,goal.pos)
   const c={site:visit.site,near:p.near,goal:visit.body,from,to,same:near===goal&&from===to,clock:time,fromC,toC,n0:unit(off),n1:unit(end),r0:len(off),r1:len(end),
-    aim:m(visit.aim,bodies[to].pos),f:p.forward.slice(),u:p.up.slice(),head:visit.up.slice(),t:0,push:[],about:null}
+    aim:m(visit.aim,bodies[to].pos),f:p.forward.slice(),u:p.up.slice(),head:visit.up.slice(),t:0,push:[]}
   if(p.lane)c.lanes=(p.lane&1?1:-1)*Math.ceil(p.lane/2)*LANE
   const F=unit(add(c.aim,add(toC,end),-1));c.head=unit(add(c.head,F,-dot(c.head,F)))
   const v=len(p.motion??[0,0,0])>0&&p.speed>1e-6?mul(p.velocity&&len(p.velocity)?p.velocity:p.motion,1e6):null
@@ -249,41 +289,31 @@ export function* plan(p,visit,bodies,time,room,ground){
     const a=angle(c.n0,c.n1),way=a*R0,top=clamp(way*.42,Math.min(30000,way+6000),.75*R0)
     const roof=Math.max(R0+top,Math.min(c.r0,R0*1.75),c.r1+Math.min(top,R0*.2));c.top0=Math.max(0,roof-c.r0);c.top1=Math.max(0,roof-c.r1)
     if(way<60)c.top0=c.top1=0
-    c.free=Math.min(20000,.12*top);c.wide0=c.wide1=Math.min(.12*R0,.5*top);c.lane=.3+2.4*a/Math.PI
+    c.free=Math.min(20000,.12*top);c.lane=.3+2.4*a/Math.PI
   }else{
     const h0=out(frame0(from,time),fromC),h1=out(frame0(to,time),toC),gap=len(add(h0,h1,-1))
-    c.top0=Math.max(0,Math.min(1.9*R0,.34*gap)-(c.r0-0));c.top1=Math.max(R1*.2,Math.min(2.3*R1,.4*gap)-c.r1)
+    c.top0=Math.max(0,Math.min(1.9*R0,.34*gap)-(c.r0-0));c.top1=Math.max(R1*.08,Math.min(1.7*R1,.4*gap)-c.r1)
     if(c.top0<60000&&p.agl<.02)c.top0=Math.max(c.top0,Math.min(.5*R0,.3*(gap-c.r0-R1)))
-    c.free=20000;c.wide0=.12*R0;c.wide1=.12*R1;c.far=gap>6e7;c.lane=clamp(2.1+.4*Math.log(gap/3e7),2.1,3.4)
+    c.free=20000;c.far=gap>6e7;c.lane=clamp(2.1+.4*Math.log(gap/3e7),2.1,3.4)
   }
-  c.free0=c.top0<c.free*3?-1:c.free;c.free1=c.top1<c.free*3?-1:c.free;delete c.free
   // Without a way up the turn begins at once. That is right far out in space and for a few metres, never beside the ground: then today's trip flies.
-  if(!why.force&&c.free0<0&&p.agl<.02&&!(c.same&&!c.top0&&!c.top1)){why.last='no way up';return null}
+  if(!why.force&&c.top0<c.free*3&&p.agl<.02&&!(c.same&&!c.top0&&!c.top1)){why.last='no way up';return null}
   const inring=(chart,o,v)=>chart===0&&tether.enabled&&reach&&within(tether.toLocal(add(bodies[0].pos,add(o,v),1e-6))),in0=inring(from,fromC,off),in1=inring(to,toC,end)
   if(in0)c.l0=Math.min(c.l0,1500)
   c.k0=Math.log1p(c.top0/c.l0);c.k1=Math.asinh(c.top1/c.l1)
   // The last swing, from the place below to the place ahead, gets the time it needs.
   const swing=angle(mul(c.n1,-1),F);c.last=clamp(swing/DEG/26,1.4,3.4)+(in1?1.2:0)
-  c.up=.7+c.k0/3.8;c.down=.4+c.k1/3.1+c.last*.5
+  c.up=.5+c.k0/5.6;c.down=.4+c.k1/2.95+c.last*.5
   const slow=()=>cost()>SOFT*share,dead=()=>cost()>LIMIT*share&&!why.force,heaven=sky(),frame=heaven
   const set=()=>{
     c.soft=Math.min(.62,c.last/c.down)
-    c.T=Math.max(c.up*.7+c.down*.82+c.lane,2.6);if(c.T>LONGEST){const k=LONGEST/c.T;c.up*=k;c.down*=k;c.T=LONGEST}
-    // The passage from one way to the other ends while the second is still high up.
-    c.m0=c.up*.62;c.m1=c.T-c.down*.55;if(c.m1<c.m0+1.4){const q=(c.m0+c.m1)/2;c.m0=Math.max(0,q-.7);c.m1=c.m0+1.4}
-    if(!c.same){
-      c.m0=(c.top0?c.up*.54:.1+(c.late??0))+(c.wait??0);let rest=c.down;while(rest>.1&&d1({...c,T:c.down},c.down-rest)>.3*c.R1)rest-=.05
-      c.T=c.m0+c.lane+rest;if(c.T>LONGEST){c.lane=Math.max(1.6,c.lane-(c.T-LONGEST));c.T=c.m0+c.lane+rest}
-      c.m1=c.m0+c.lane
-    }
+    const lift=c.top0 ? .72*c.up : .18,drop=c.top1 ? .96*c.down : .18
+    const total=Math.max(2.6,lift+drop+Math.max(1.4,c.lane)+(c.wait??0))
+    const scale=c.scale=Math.min(1,LONGEST/total)
+    c.T=total*scale;c.m0=(lift+(c.wait??0))*scale;c.m1=c.T-drop*scale
     c.half=(c.m0+c.m1)/2
-    if(!c.same&&!c.f0){
-      // The sides that face each other, at the hour of the passage.
-      const t=at(c,c.half),P=frame(from,t),Q=from===to?P:frame(to,t),x=out(P,fromC),y=out(Q,toC),d=unit(add(y,x,-1))
-      c.f0=inverse(P.l,d);c.late=!near0(c)?1.9*Math.max(0,angle(c.n0,c.f0)-.6)/Math.PI:0
-    }
   }
-  set();if(c.late&&!c.top0)set()
+  set()
   // As long beside the place as on today's trip (CLOSE), measured on the way itself. Of a ship or a capital seen from tens of kilometres away only the
   // distances of that size count.
   const wide=len(add(c.aim,add(toC,end),-1)),marks=CLOSE.filter(([far])=>far>wide*.5&&c.top1>far)
@@ -298,7 +328,6 @@ export function* plan(p,visit,bodies,time,room,ground){
   const bend=function*(){
     c.push=[];if(c.round){c.round=null;c.bow=null}
     const tab=table(c)
-    if(ONESIDE&&!c.same)yield* oneSide(c,tab,frame)
     let left=null
     for(let n=0;n<16&&!dead();n++){
       if(n===6){if(from&&to||!left||len(left.q)>1.02e6*bodies[left.o.i].radius)return;c.push=[];c.round=[];c.bow=[...c.bow??[],...c.round]}
@@ -313,7 +342,7 @@ export function* plan(p,visit,bodies,time,room,ground){
         }
       }
       left=bad;if(!bad)return
-      const wide=Math.min(bad.t,c.T-bad.t,3.2);if(wide<.5)return            // it starts or ends there: nothing to go round
+      const wide=Math.min(bad.t,c.T-bad.t,3.2,c.round&&!c.same?bad.t-c.m0:Infinity);if(wide<.5)return            // it starts or ends there: nothing to go round
       // Aside means across the way, else the curve would only slow down in front of the planet.
       const u=bad.t-.05,v=unit(add(bad.e,place(c,tab,u,frame(from,at(c,u)),frame(to,at(c,u))),-1));let n1=add(bad.q,v,-dot(bad.q,v));n1=len(n1)>1e-3*bad.o.r?unit(n1):side(v)
       const b=dot(bad.q,n1),need=Math.sqrt(Math.max(0,b*b+bad.o.r**2-dot(bad.q,bad.q)))-b
@@ -534,7 +563,7 @@ export function step(p,c,bodies,dt,time){
   const tab=tables(c),was=c.t<c.half||c.same?c.from:c.to;c.t=Math.min(c.T,c.t+dt)
   const t=c.t,A=frame0(c.from,time),B=c.same?A:frame0(c.to,time),late=!c.same&&t>=c.half,G=late?B:A,id=late?c.to:c.from,home=bodies[id].pos,x=t/c.T*N
   let eye
-  if(late&&over(c,t)===1&&!(c.lanes&&laneShare(c,t))&&!c.push.some(h=>Math.abs(t-h.at)<h.wide)&&!c.bow?.some(h=>Math.abs(t-h.at)<h.wide))eye=add(c.toC,c.n1,c.r1+d1(c,t))      // near the place without the detour over the stars
+  if(late&&t>=c.m1+.18&&!(c.lanes&&laneShare(c,t))&&!c.push.some(h=>Math.abs(t-h.at)<h.wide)&&!c.bow?.some(h=>Math.abs(t-h.at)<h.wide))eye=add(c.toC,c.n1,c.r1+d1(c,t))      // near the place without the detour over the stars
   else eye=into(G,place(c,tab,t,A,B))
   if(t===c.T)eye=add(c.toC,c.n1,c.r1)
   const next=add(home,eye,1e-6),old=p.sector===id?p.pos:add(home,into(G,out(frame0(p.sector,time),mul(add(p.pos,bodies[p.sector].pos,-1),1e6))),1e-6)

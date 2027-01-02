@@ -128,7 +128,6 @@
  "PERI_CROWN_RECEIVER": "1",
  "PERI_CRUST": "{game}/maps/09b107d4d5f26598-pelagos.pcr",
  "PERI_CURVE": "1",
- "PERI_CURVE_SIDE": "1",
  "PERI_DIRECT_WORLD": "1",
  "PERI_DRAINAGE_ARCHIVE": "{game}/maps/8a1135eec5a0b71d-pelagos.pda",
  "PERI_DRAINAGE_PREFETCH_MIB": "64",
