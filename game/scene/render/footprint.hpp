@@ -35,9 +35,9 @@ template<class T> constexpr T mean(T a,T b,T c,T d){
 // transmitted along this ray. An empty child has zero power and unit
 // transmission. Do the depth ordering in the child, then reduce. Applying
 // mean transmission to the mean of a different layer loses their covariance.
-template<class Colour,class Scalar> struct Layer {
+template<class Colour,class Scalar,class Transmission=Scalar> struct Layer {
     Colour power;
-    Scalar clear;
+    Transmission clear;
     constexpr Colour apply(const Colour& below)const{return power+below*clear;}
     constexpr Layer over(const Layer& below)const{return {apply(below.power),clear*below.clear};}
     constexpr Layer operator+(const Layer& rhs)const{return {power+rhs.power,clear+rhs.clear};}
@@ -56,6 +56,59 @@ template<class T,class Scalar> struct Integral {
 };
 template<class T,class Scalar> constexpr Integral<T,Scalar> integrate(const T& value,Scalar area){
     return {value*area,area};
+}
+
+// A footprint is also an interval in ray depth. A source may be outside
+// the eye frustum and still overlap a light, reflection or scattering ray.
+// Bounds are expressed in the chart of the query, including its aperture.
+// An uncertain bound overlaps. Touching and zero-width sources survive.
+template<class T> struct Bounds {
+    T left,top,right,bottom,nearDepth,farDepth;
+    constexpr bool overlaps(const Bounds& q)const{
+        return !(right<q.left||q.right<left||bottom<q.top||q.bottom<top||
+                 farDepth<q.nearDepth||q.farDepth<nearDepth);
+    }
+    constexpr Bounds joined(const Bounds& q)const{
+        return {lower(left,q.left),lower(top,q.top),upper(right,q.right),upper(bottom,q.bottom),
+                lower(nearDepth,q.nearDepth),upper(farDepth,q.farDepth)};
+    }
+private:
+    // Preserve an unknown endpoint through every ancestor.
+    static constexpr T lower(T a,T b){return a<=b?a:b<a?b:a+b;}
+    static constexpr T upper(T a,T b){return a>=b?a:b>a?b:a+b;}
+};
+
+// Cut the same support at any scale. A child may describe glass, a surface,
+// participating matter, or an emitter with unit transmission. Trace overlapping
+// paths in depth order with Layer::over *before* adding distinct ray areas.
+// A parent has no independent pigment, normal, threshold or material table.
+template<class Moment,class T,class Transmission=T> struct Cluster {
+    using Response=Layer<Moment,T,Transmission>;
+    Bounds<T> bounds;
+    Integral<Response,T> measure;
+    static constexpr Cluster leaf(Bounds<T> support,Response path,T solidAngle){
+        return {support,integrate(path,solidAngle)};
+    }
+    constexpr Cluster operator+(const Cluster& b)const{
+        return {bounds.joined(b.bounds),measure+b.measure};
+    }
+    constexpr Response value()const{return measure.value();}
+};
+
+// A missing summary has a different meaning from an empty footprint.
+// Reduce a partition from its leaves on a cache miss. The source owns
+// the partition: an unrecognised/new leaf still runs the exact evaluator.
+// A stored reduction can only answer the same version of this query.
+// Read and make use the same spatial order for floating-point reproducibility.
+template<class Node,class Source> inline auto resolve(const Node& node,Source& source)
+    -> decltype(source.trace(node)){
+    const auto n=source.children(node);
+    if(!n)return source.trace(node);
+    if(const auto* measured=source.lookup(node))return *measured;
+    auto total=resolve(source.child(node,0),source);
+    for(decltype(+n) i=1;i<n;i++)total=total+resolve(source.child(node,i),source);
+    source.publish(node,total);
+    return total;
 }
 
 // Pixel or material coordinates. The four children partition the parent's
