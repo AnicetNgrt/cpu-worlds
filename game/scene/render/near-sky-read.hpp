@@ -1548,7 +1548,10 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
             const Mask folded=k?0:_mm512_test_epi32_mask(visible,ivec(1<<(24+deck)));
             const Mask test=(near_|folded)&potential[deck]&_mm512_test_epi32_mask(visible,ivec(1<<(4*deck+k)));
             if(!test)continue;
-            const auto& h=r.at(deck,k,test);const F fade=pick(s.fade,h.kind);
+            const auto& h=r.at(deck,k,test);
+            // Upper air always uses the continuous pressure law, even
+            // when only part of the simulated layer contains ice.
+            const F fade=deck?F(widest):pick(s.fade,h.kind);
             const Mask on=test&h.there&(folded|((off<fade)&~h.duplicate(k,u,v)));
             if(!on)continue;
             if(deck)lid=sel(on,lo(lid,h.q[13]),lid);
@@ -1900,7 +1903,11 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
                 hitY=sel(wide_,mix(hitY,y,fraction),hitY);
                 hitZ=sel(wide_,mix(hitZ,centre,fraction),hitZ);
             }
-            const Mask flat=full&~(pick(s.soft,h.kind)<widest);
+            // The profile can use an untapered extinction coefficient
+            // while its chart still fades by overlap. Keep the two
+            // operations separate so pressure, rays and light agree.
+            const Mask tapered=~(pick(s.soft,h.kind)<widest);
+            const Mask flat=deck?full:Mask(full&tapered);
 
             F weighed=state;
             if(flat&((state>0.f)|(wet>0.f))){
@@ -1909,7 +1916,7 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
                 // cannot attenuate rain below the cloud base.
                 const F area=sel(h.oneX,1.f,sat(.5f-(absF(dx)-.5f)*(.5f/widest)))*
                              sel(h.oneY,1.f,sat(.5f-(absF(dy)-.5f)*(.5f/widest)));
-                const F part=area*support;
+                const F part=area*sel(tapered,support,1.f);
                 const F shower=mask(area*sq(wet*gain*.1f),flat);
                 falling[deck]=falling[deck]+shower;
                 wetPrefix[deck]=wetPrefix[deck]+mask(area*dropsEarly,flat);
@@ -2675,9 +2682,9 @@ F shade(V /*eye*/,V pos,F height,V sun,double time){
             const F dx=absF(u-float(k&1)),dy=absF(v-float(k>>1)),off=hi(dx,dy)-.5f;
             const Mask by=off<widest;if(!by)continue;
             const auto& q=round.at(deck,k,by);
-            const Mask sheet=~(pick(s.soft,q.kind)<widest);
+            const Mask sheet=deck?Mask(0xffff):Mask(~(pick(s.soft,q.kind)<widest));
             const Mask duplicate=q.duplicate(k,u,v);
-            const Mask in=by&q.there&(off<pick(s.fade,q.kind))&(~duplicate|sheet);
+            const Mask in=by&q.there&(off<(deck?F(widest):pick(s.fade,q.kind)))&(~duplicate|sheet);
             if(!in)continue;
             const F z=pick(s.inside,q.kind)+hi(0.f,height-sea-q.q[13])*q.q[14];
             const Mask under=in&(z<toF(pick(s.m,q.kind)));if(!under)continue;

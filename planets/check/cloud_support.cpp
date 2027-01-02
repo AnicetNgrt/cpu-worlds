@@ -138,8 +138,64 @@ static bool checkSupport(const nearsky::Sky& s){
     }
     return good;
 }
+// Horizontal cross-fade is a property of the deck. A partly cloudy
+// upper parcel must still see both neighbours throughout their full
+// overlapping charts. Narrow or widen the isolated-storm search limit
+// while keeping ice density, profiles and ray geometry identical.
+static bool checkUpper(nearsky::Sky& s){
+    using namespace nearsky;
+    const int n=s.head.weather;
+    const double now=s.head.time+781.561;
+    bool upper[16]={};
+    for(int f=0;f<6;f++)for(int y=0;y<n;y++)for(int x=0;x<n;x++){
+        const int id=s.place(f,x,y).kind>>4;
+        if(id!=15&&s.head.kind[id].n)upper[id]=true;
+    }
+    if(!std::any_of(upper,upper+16,[](bool b){return b;}))return true;
+    std::mt19937 rng(384981);
+    int seen=0,changed=0;
+    for(int packet=0;packet<4096;packet++){
+        alignas(64) float row[3][16];
+        for(int i=0;i<16;i++){
+            const int f=rng()%6;
+            const double x=2+rng()%(n-4),y=2+rng()%(n-4);
+            const double edge=.5+(rng()%2?1.:-1.)*(.04+(widest-.04)*rng()/4294967296.);
+            const double along=rng()/4294967296.;
+            const bool vertical=rng()%2;
+            const double u=inverse(x+(vertical?along:edge),n),v=inverse(y+(vertical?edge:along),n);
+            const auto up=cube::unit(cube::out[f]+cube::right[f]*u+cube::up[f]*v);
+            const auto p=Sky::to_game(up*(10.+sea));
+            row[0][i]=float(p.x);row[1][i]=float(p.y);row[2][i]=float(p.z);
+        }
+        const V centre{F(_mm512_load_ps(row[0])),F(_mm512_load_ps(row[1])),F(_mm512_load_ps(row[2]))};
+        const V dir=norm(centre);
+        Round r(s,now);F u,v;
+        stand(s,r,centre,0xffff,u,v);
+        const auto& p=r.at(1,packet%4,0xffff);
+        if(!p.there)continue;
+        const F high=p.q[13]+p.above*float((packet/4)%11+1)*(1.f/12.f);
+        const F h=sea+high;
+        const V at=dir*(10.f+h);
+        const F width=(packet/44)%2?.0008f:1.e-6f;
+        auto sample=[&](float fade){
+            for(int j=0;j<16;j++)if(upper[j]){s.soft[j]=.03f;s.fade[j]=fade;}
+            Round q(s,now);Here hit{};
+            find(s,q,at,h,F(1),dir,width,p.there,hit);
+            return hit;
+        };
+        const auto a=sample(.03f),b=sample(widest);
+        const Mask ice=p.there&((a.found&a.high)|(b.found&b.high));
+        seen+=__builtin_popcount(ice);
+        changed+=__builtin_popcount(ice&((a.high^b.high)|(a.found^b.found)|
+                  _mm512_cmp_ps_mask(a.thick.v,b.thick.v,_CMP_NEQ_UQ)));
+    }
+    std::printf("Upper overlap: %d illuminated samples, %d changed when narrowing isolated storm support.\n",seen,changed);
+    return seen&&!changed;
+}
 }
 int main(){
-    if(!nearsky::there()){std::fprintf(stderr,"Set PERI_NEAR_SKY to a packed cloud atlas.\n");return 2;}
-    return checkSupport(nearsky::sky())?0:1;
+    const char* path=std::getenv("PERI_NEAR_SKY");
+    if(!path||!*path){std::fprintf(stderr,"Set PERI_NEAR_SKY to a packed cloud atlas.\n");return 2;}
+    nearsky::Sky sky(path);
+    return checkSupport(sky)&&checkUpper(sky)?0:1;
 }
