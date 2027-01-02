@@ -17,7 +17,17 @@ inline float earlierDryContact(const Frame& frame,const Horizon& h,const Ray& so
         F bed=h.pressure.sampleBed(frame,p.dp,t,hi(.00001f,t*h.key.projection));
         F gap=frame.clearance+p.delta-bed;
         unsigned hit=_mm512_cmp_ps_mask(gap.v,F(0.f).v,_CMP_LE_OQ);
-        if(!hit)return limit;
+        if(!hit){
+            if(pass>=2)return limit;
+            // A grazing screen ray can dip through the crest and emerge
+            // again between two samples. Revisit the narrowest positive
+            // clearance. Only a measured sign change may select a hit.
+            int least=0;
+            for(int j=1;j<16;++j)if(gap.v[j]<gap.v[least])least=j;
+            if(least==0||least==15||gap.v[least] > (b-a)/15.f)return limit;
+            a=t.v[least-1];b=t.v[least+1];
+            continue;
+        }
         int n=__builtin_ctz(hit);
         if(!n){
             // If already underground, try one span nearer the eye.

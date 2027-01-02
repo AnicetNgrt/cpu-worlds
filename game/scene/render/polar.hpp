@@ -1588,7 +1588,7 @@ struct Horizon {
 #endif
     struct Interval {
         F t0,t1,guess,alpha,fall,light,az,rank;
-        F first=0.f,last=0.f,earlier=0.f;
+        F first=0.f,last=0.f,earlier=0.f,ridge=0.f,from=0.f;
     };
     IN_GROUND Interval bracket(V ray,F pixel,F y,F* fraction=nullptr,int sx=-1,int sy=-1,const PolarLens* detector=nullptr)
 #ifdef PART_GROUND
@@ -1814,6 +1814,37 @@ struct Horizon {
         F drop=span/hi(.000001f,t1-t0);
         guess=sel(first,frame.clearance/hi(.001f,-y),guess);
         const F firstRange=t0,lastRange=t1;
+        // The long-lens path below already compares the continuous
+        // angular charts. On wider lenses, the running maximum itself
+        // identifies spans that may conceal a nearer silhouette.
+        F ridge=0.f,ridgeFrom=0.f;
+        if(!detail){
+            // A flat prefix means the next sample failed to exceed a
+            // previous crest. It can hide an earlier view of that crest
+            // even though the rear surface individually solves exactly.
+            auto prefix=[&](F row){
+                F z=lo(float((nearRow-firstSample+1)*stripe),hi(0.f,(row-(firstSample-1))*stripe));
+                return mix(gather(samples.get(),column0+z),gather(samples.get(),column1+z),weight);
+            };
+            F after=loY,peak=prefix(l-1.f);
+            F start=0.f;
+            constexpr int count=3;
+            for(int step=1;step<=count;step++){
+                F row=l-float(step);
+                F left=prefix(row-1.f);
+                F rise=peak-left;
+                F margin=.5f*rise+support;
+                F room=rise*.25f;
+                const auto possible=(y-peak<margin)&(after-peak<room)&(rise>0.f)&(row>float(firstSample))&(cov>.999f);
+                start=sel(possible,row,start);
+                after=peak;peak=left;
+            }
+            if(any(start>0.f)){
+                F at=hi(start,float(firstSample+1));
+                ridge=mask(chord(at+1.f)*scale,start>0.f);
+                ridgeFrom=mask(chord(at-1.f)*scale,start>0.f);
+            }
+        }
         F earlier=guess;
         if(detail){
             // First select a single visible pressure cell. A finer knot
@@ -1856,7 +1887,7 @@ struct Horizon {
         };
         F light=frame.id>1?F(1):mix(visibility(l),visibility(r),fract);
         if(parent)light=mix(parent->priorLight(a0,a1,phase,l,r,fract),light,arrival);
-        return {t0,t1,guess,cov,drop,light,az,l+fract,firstRange,lastRange,earlier};
+        return {t0,t1,guess,cov,drop,light,az,l+fract,firstRange,lastRange,earlier,ridge,ridgeFrom};
     }
 #else
     ;

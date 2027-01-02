@@ -456,7 +456,7 @@ IN_GROUND Intersection polarTrace(const Frame& frame,Horizon& horizon,V d,F pixe
         field=evaluate<true>(frame,p.dp,x,footprint,1+.83f*smooth(.65f,.129f,absF(ray.cosine)));
     };
     if(!net)material();
-    if(frame.id==0&&!net){
+    if((frame.id==0||any(interval.ridge>0.f))&&!net){
         // A disagreement with the bed or an earlier foreground spoke
         // warrants another pressure sample on the actual ray. A settled
         // wet endpoint and partial sky coverage remain untouched.
@@ -465,12 +465,13 @@ IN_GROUND Intersection polarTrace(const Frame& frame,Horizon& horizon,V d,F pixe
         const F drift=hi(interval.first-x,x-interval.last);
         const Mask sure=(interval.alpha>.9999f)&(interval.first>0.f)&
                         (interval.last>interval.first)&(field.bed>frame.low);
-        const Mask lost=sure&(hi(8.f*error,drift)>pitch);
+        const Mask lost=frame.id==0?sure&(hi(8.f*error,drift)>pitch):Mask(0);
         const F prior=interval.earlier;
-        const Mask second=sure&(prior>0.f)&(x-prior>pitch*4.f)&(interval.first-prior>pitch);
-        if(any(lost|second)){
+        const Mask second=(frame.id==0?sure:Mask(0))&(prior>0.f)&(x-prior>pitch*4.f)&(interval.first-prior>pitch);
+        const Mask priorRidge=sure&(interval.ridge>interval.from)&(interval.from>0.f)&(x>interval.from+4.f*pitch);
+        if(any(lost|second|priorRidge)){
             const F old=x;
-            for(unsigned mask=lost|second;mask;mask&=mask-1){
+            for(unsigned mask=lost|second|priorRidge;mask;mask&=mask-1){
                 const int i=__builtin_ctz(mask);
                 const float pad=4.f*pitch.v[i];
                 auto probe=[&](float a,float b){
@@ -478,6 +479,7 @@ IN_GROUND Intersection polarTrace(const Frame& frame,Horizon& horizon,V d,F pixe
                 };
                 if((1u<<i)&lost)probe(interval.first.v[i],interval.last.v[i]);
                 if((1u<<i)&second)probe(prior.v[i],prior.v[i]);
+                if((1u<<i)&priorRidge)probe(interval.from.v[i],interval.ridge.v[i]);
             }
             if(any(x<old)){
                 auto refresh=[&]{
