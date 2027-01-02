@@ -607,6 +607,9 @@ struct Forest {
     }
     // A shadow asks only for existence. Keep the same open interval,
     // copy scales and child order. No hit record travels up the stack.
+    bool blocks(int which,P o,P d,double from,double far)const{
+        return occluded(which,o,d,from,far);
+    }
     bool occluded(int which,P o,P d,double from,double far,int first=0)const{
         const Part& q=part[size_t(which)];
 #ifdef __AVX2__

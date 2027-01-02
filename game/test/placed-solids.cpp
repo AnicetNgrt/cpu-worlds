@@ -87,12 +87,46 @@ static void compare(int layout,P offset){
         y=f.trace(id,o,d,.001,e,true);
 #endif
         assert(x==y);
+        assert(x==f.blocks(id,o,d,.001,k%2?a.t:245.));
         stops+=x;
     }
     assert(hits>1000&&stops>1000);
     std::printf("Matched 200000 contacts and 200000 shadow rays (%d hits, %d occluded)\n",hits,stops);
     f.compile(-1);
     assert(!f.indexBytes());
+}
+// More than 16^4 bounds requires both the float and compressed levels.
+// Aim at tile joins as well as almost parallel to the floor.
+static void broad(){
+    Forest f;
+    Part room;
+    Solid tile{{0,0,0},{1,0,0},{0,1,0},{0,0,1},{1200,1,1200}};
+    tile.kind=Box;tile.mat=Brick;
+    for(int z=-2;z<=2;++z)for(int x=-2;x<=2;++x){
+        tile.c={2400.*x,double((x+z)&1),2400.*z};
+        room.solid.push_back(tile);
+    }
+    const int root=f.add(std::move(room));
+    f.compile(root);
+    assert(f.indexBytes()>0);
+    std::mt19937 rng(401);
+    auto choose=[&](){return double(rng())/rng.max()-.5;};
+    int hits=0;
+    for(int i=0;i<20000;++i){
+        P o{choose()*14000.,5.+std::abs(choose())*500.,choose()*14000.};
+        P d=P{choose(),-1.,choose()}.unit();
+        if(i%3==0){o.x=1200.*(1+2*(i%5-2));d={0,-1,0};}
+        if(i%5==0)d=P{choose(),-.001,choose()}.unit();
+        Found a,b;
+        const bool got=f.traceBase(root,o,d,.001,a);
+        assert(got==f.trace(root,o,d,.001,b)&&(!got||same(a,b)));
+        hits+=got;
+        Found c;
+        c.t=i%2==0?a.t:1000.;
+        const bool hidden=f.traceBase(root,o,d,.001,c,true);
+        assert(hidden==f.blocks(root,o,d,.001,i%2==0?a.t:1000.));
+    }
+    assert(hits>1000);
 }
 // Crossing a construction limit must abandon the whole index. Otherwise a
 // ray might miss a body visited after the builder stopped.
@@ -134,6 +168,7 @@ int main(){
         compare(0,{1.e7,-3.e6,8.e6});
         compare(1,{0,0,0});
         compare(2,{0,0,0});
+        broad();
         return 0;
     }
 #endif

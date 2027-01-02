@@ -12,10 +12,17 @@
 // A world-space index for the placed solids. The silhouettes, normals, texture coordinates
 // and material IDs still come from meet() in the original solid’s coordinate system.
 struct Spatial {
-    struct Ray { P o,d; double from,far; unsigned key; int part; bool any; };
+    struct Ray { P o,d; double from,far; unsigned key; int part; };
     struct alignas(64) Wide16{
         float origin[3],step[3];unsigned count;alignas(16) uint8_t side[6][16];int child[16];
     };
+    // Keep the first levels in floats. A byte step at the city scale spans
+    // many windows. Only the smaller lower branches use compressed bounds.
+    struct alignas(64) Upper {
+        float side[6][16];int child[16];unsigned count;
+    };
+    static constexpr int upperTag=1<<28;
+    std::vector<Upper> upper;
     struct Transform {
         P t,u,v,w;
         P line(P p)const{return u*p.x+v*p.y+w*p.z;}
@@ -180,6 +187,21 @@ struct Spatial {
             if(at<0)break;
             group[count++]=split(group[at]);
         }
+        if(level<4){
+            const int index=int(upper.size());
+            upper.emplace_back();
+            Upper w{};
+            w.count=unsigned(count);
+            for(int i=0;i<count;++i){
+                for(int j=0;j<3;++j){
+                    w.side[j][i]=group[i].box.a[j];
+                    w.side[j+3][i]=group[i].box.b[j];
+                }
+                w.child[i]=build(group[i],level+1);
+            }
+            upper[index]=w;
+            return upperTag+index;
+        }
         const int index=int(nodes.size());nodes.emplace_back();
         Wide16 c{};
         for(int j=0;j<3;++j){
@@ -222,13 +244,13 @@ struct Spatial {
     }
 
     size_t bytes()const{
-        return nodes.capacity()*sizeof(Wide16)+refs.capacity()*sizeof(Object)+paths.capacity()*sizeof(Path);
+        return upper.capacity()*sizeof(Upper)+nodes.capacity()*sizeof(Wide16)+refs.capacity()*sizeof(Object)+paths.capacity()*sizeof(Path);
     }
 
-    template<class Contact> bool shoot(const Forest& f,const Ray& r,Contact& h)const{
+    template<bool Any,class Contact> bool shoot(const Forest& f,const Ray& r,Contact& h)const{
         // Equal depths can belong to distinct copies. Only the original order of
         // the part hierarchy decides those ties, so go back to it in that case.
-        const auto recover=[&](){const int id=h.id;h=Found{};h.t=r.far;h.id=id;return f.traceBase(r.part,r.o,r.d,r.from,h,r.any,r.key);};
+        const auto recover=[&](){const int id=h.id;h=Found{};h.t=r.far;h.id=id;return f.traceBase(r.part,r.o,r.d,r.from,h,Any,r.key);};
         P o=r.o,d=r.d;
         if(relative){
             const auto& loc=f.part[base].copy[0];
@@ -247,56 +269,91 @@ struct Spatial {
         const __m512 least=_mm512_set1_ps(float(r.from)*.999999f),less=_mm512_set1_ps(.9999994f),more=_mm512_set1_ps(1.0000006f);
         struct Pending{int i;float t;};
         // At each level at most 15 siblings wait. The builder checks this bound.
-        Pending st[512];int n=0;bool found=false;
+        std::conditional_t<Any,int,Pending> st[512];int n=0;bool found=false;
         float far_=float(h.t)*1.0000002f;
-        st[n++]={entry,0};
+        if constexpr(Any)st[n++]=entry;else st[n++]={entry,0};
         int cached=-1,winning=-1;P s,v;int route[32];unsigned keys[32];int count=0;
         while(n){
-            const Pending next=st[--n];if(next.t>far_)continue;
-            if(next.i>=0){
-                const auto& w=nodes[size_t(next.i)];
-                const auto read=[&](int k,int at){
-                    __m512 values=_mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)w.side[at])));
-                    return _mm512_add_ps(_mm512_set1_ps(w.origin[k]),_mm512_mul_ps(_mm512_set1_ps(w.step[k]),values));
+            int index;
+            if constexpr(Any)index=st[--n];
+            else{
+                const Pending next=st[--n];if(next.t>far_)continue;
+                index=next.i;
+            }
+            if(index>=0){
+                const auto visit=[&](const auto& w,const auto& read){
+                    const auto lo=[&](int k){return _mm512_mul_ps(_mm512_sub_ps(read(k,near_[k]),on[k]),in[k]);};
+                    const auto hi=[&](int k){return _mm512_mul_ps(_mm512_sub_ps(read(k,near_[k]>2?near_[k]-3:near_[k]+3),of[k]),in[k]);};
+                    const __m512 a=_mm512_max_ps(_mm512_mul_ps(_mm512_max_ps(_mm512_max_ps(lo(0),lo(1)),lo(2)),less),least);
+                    const __m512 b=_mm512_min_ps(_mm512_mul_ps(_mm512_min_ps(_mm512_min_ps(hi(0),hi(1)),hi(2)),more),_mm512_set1_ps(far_));
+                    unsigned mask=unsigned(_mm512_cmp_ps_mask(a,b,_CMP_LE_OQ))&((1u<<w.count)-1u);
+                    if(!mask)return;
+                    if constexpr(Any){
+                        const auto choices=_mm512_loadu_si512(w.child);
+                        _mm512_mask_compressstoreu_epi32(st+n,__mmask16(mask),choices);
+                        n+=__builtin_popcount(mask);
+                    }else{
+                        const int start=n;
+                        alignas(64) float at[16];_mm512_store_ps(at,a);
+                        while(mask){
+                            const int k=__builtin_ctz(mask);mask&=mask-1;
+                            int i=n++;float t=at[k];
+                            while(i>start&&st[i-1].t<t){st[i]=st[i-1];--i;}
+                            st[i]={w.child[k],t};
+                        }
+                    }
                 };
-                const auto lo=[&](int k){return _mm512_mul_ps(_mm512_sub_ps(read(k,near_[k]),on[k]),in[k]);};
-                const auto hi=[&](int k){return _mm512_mul_ps(_mm512_sub_ps(read(k,near_[k]>2?near_[k]-3:near_[k]+3),of[k]),in[k]);};
-                const __m512 a=_mm512_max_ps(_mm512_mul_ps(_mm512_max_ps(_mm512_max_ps(lo(0),lo(1)),lo(2)),less),least);
-                const __m512 b=_mm512_min_ps(_mm512_mul_ps(_mm512_min_ps(_mm512_min_ps(hi(0),hi(1)),hi(2)),more),_mm512_set1_ps(far_));
-                unsigned mask=unsigned(_mm512_cmp_ps_mask(a,b,_CMP_LE_OQ))&((1u<<w.count)-1u);
-                if(!mask)continue;
-                const int start=n;
-                alignas(64) float at[16];_mm512_store_ps(at,a);
-                while(mask){
-                    const int k=__builtin_ctz(mask);mask&=mask-1;
-                    int i=n++;float t=at[k];
-                    while(i>start&&st[i-1].t<t){st[i]=st[i-1];--i;}
-                    st[i]={w.child[k],t};
+                if(index>=upperTag){
+                    const auto& w=upper[size_t(index-upperTag)];
+                    visit(w,[&](int,int at){return _mm512_load_ps(w.side[at]);});
+                }else{
+                    const auto& w=nodes[size_t(index)];
+                    const auto read=[&](int k,int at){
+                        __m512 values=_mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)w.side[at])));
+                        return _mm512_add_ps(_mm512_set1_ps(w.origin[k]),_mm512_mul_ps(_mm512_set1_ps(w.step[k]),values));
+                    };
+                    visit(w,read);
                 }
                 continue;
             }
-            const auto idx=refs[size_t(~next.i)];
+            const auto idx=refs[size_t(~index)];
             if(cached!=idx.path){
                 cached=idx.path;count=0;
                 for(int b=cached;paths[b].parent!=-1;b=paths[b].parent){if(count>=31)return recover();route[count++]=b;}
                 unsigned k=r.key;keys[count]=k;
-                s=r.o;v=r.d;
-                for(int i=count;i-->0;){
+                int begin=count;
+                s=o;v=d;
+                if(relative){
+                    --begin;
+                    if constexpr(!Any){
+                        const auto& e=f.part[base].copy.front();
+                        k=(k^e.seed)*2654435761u+e.name;
+                        keys[begin]=k;
+                    }
+                }
+                for(int i=begin;i-->0;){
                     const auto x=paths[route[i]];const Copy& e=f.part[paths[x.parent].which].copy[x.index];const P r0=s-e.at;
                     s={r0.dot(e.u)/e.sx,r0.dot(e.v)/e.sy,r0.dot(e.w)/e.sz};v={v.dot(e.u)/e.sx,v.dot(e.v)/e.sy,v.dot(e.w)/e.sz};
-                    k=(k^e.seed)*2654435761u+e.name;keys[i]=k;
+                    if constexpr(!Any){k=(k^e.seed)*2654435761u+e.name;keys[i]=k;}
                 }
             }
             // Admit an equal distance to detect ties across paths and
             // recheck those rays in the original binary order.
             double far=h.t;
-            if(!r.any){uint64_t u;std::memcpy(&u,&far,8);++u;std::memcpy(&far,&u,8);}
+            if constexpr(!Any){
+                uint64_t bits;
+                std::memcpy(&bits,&far,sizeof(bits));++bits;
+                std::memcpy(&far,&bits,sizeof(far));
+            }
             if(idx.solid<0){
+                if constexpr(Any){
+                    if(f.blocks(paths[cached].which,s,v,r.from,far))return true;
+                    continue;
+                }
                 // The visitor returns in the saved coordinate frame, with
                 // the same copy key it would have inherited in the forest.
                 Found probe;probe.t=far;probe.id=h.id;
-                if(!f.traceBase(paths[cached].which,s,v,r.from,probe,r.any,keys[0]))continue;
-                if(r.any)return true;
+                if(!f.traceBase(paths[cached].which,s,v,r.from,probe,Any,keys[0]))continue;
                 if(probe.t==h.t)return recover();
                 if(probe.t>=h.t)continue;
                 h=probe;winning=cached;
@@ -304,7 +361,7 @@ struct Spatial {
                 const Solid& obj=f.part[paths[cached].which].solid[idx.solid];
                 double t;P m;
                 if(!meet(obj,s,v,r.from,far,t,m))continue;
-                if(r.any)return true;
+                if constexpr(Any)return true;
                 if(t==h.t){
                     if(winning!=cached||h.what!=&obj)return recover();
                     continue;
@@ -354,7 +411,8 @@ inline void Forest::compile(int which){
     }
 }
 inline bool Forest::accelerate(int which,P o,P d,double from,Found& h,bool any,unsigned key)const{
-    return spatial->shoot(*this,{o,d,from,h.t,key,which,any},h);
+    const Spatial::Ray r{o,d,from,h.t,key,which};
+    return any?spatial->shoot<true>(*this,r,h):spatial->shoot<false>(*this,r,h);
 }
 inline size_t Forest::indexBytes()const{return spatial?spatial->bytes():0;}
 #else
