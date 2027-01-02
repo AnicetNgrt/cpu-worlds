@@ -676,6 +676,9 @@ struct Weather {
     void gasRows(const airbank::Rays& ray,F* rows,int from,int to)const;
     template<class At> void gasAlong(V d,F t,F r2,const At& at,F* rows,int from,int to,int parts)const;
     void cloudRows(airbank::Bank& bank,const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const;
+    template<class Read> void volume(const pelagic::Medium& air,V d,F width,const F* at,F* rows,int to,F begin,const V* right,const V* up,const Read& read)const;
+    template<class Read> void compose(V d,F depth,F t,F in,F out,const pelagic::Flux& cloud,V& color,const daylight::LandSample* land,F r2,V* surfacePass,const Read& read)const;
+    void fromReceiver(V d,F width,F depth,F t,F r2,F in,F out,F start,F finish,F cut,V& color,const daylight::LandSample* land,V* surfacePass)const;
     void nearRows(airbank::Bank& bank,const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const;
     pelagic::Flux cloudAt(airbank::Bank& bank,const pelagic::Medium& air,const Camera& c,const airbank::Spot& spot,V d,F s,F alone,F begin=F(0))const;
     void fromBank(airbank::Bank& bank,const Camera& c,V d,F depth,F t,F in,F out,F start,F finish,F cut,V& color,const daylight::LandSample* land,F r2,V* surfacePass)const;

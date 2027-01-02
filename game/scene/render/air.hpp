@@ -22,6 +22,23 @@ inline void condensed(I uv,double seconds,F& low,F& high){
 #include "near-sky-read.hpp"
 #include "near-sky-transfer.hpp"
 namespace airbank {
+// Radiance and optical depth along a single ray. Concentrate sample
+// positions on either side of the nearest approach to the surface.
+struct Direct {
+    static constexpr int before_=12,after=8,last=before_+after;
+    F rows[(last+1)*6],in,out,low;
+    Direct(F a,F b,F t):in(a),out(b),low(hi(a,lo(t,b))){}
+    F at(int i)const{
+        return i<=before_?low-(low-in)*sq(F(1.f-float(i)/before_)):low+(out-low)*sq(F(float(i-before_)/after));
+    }
+    void read(F s,V& through,V& glow)const{
+        const F u=sel(s<low,float(before_)*(1.f-sqrtF(sat((low-s)/hi(1.e-9f,low-in)))),float(before_)+float(after)*sqrtF(sat((s-low)/hi(1.e-9f,out-low))));
+        const F i=lo(float(before_+after-1),floorF(u)),w=u-i;const I lane=_mm512_setr_epi32(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);F q[6];
+        for(int f=0;f<6;f++){const I k=addi(muli(toI(i),6*airbank::lanes),addi(lane,ivec(f*airbank::lanes)));const float* all=reinterpret_cast<const float*>(rows);q[f]=mix(F(_mm512_i32gather_ps(k,all,4)),F(_mm512_i32gather_ps(addi(k,ivec(6*airbank::lanes)),all,4)),w);}
+        through=daylight::transmission(V(q[0],q[1],q[2]));
+        glow=V(q[3],q[4],q[5]);
+    }
+};
 struct Bank {
     Camera camera{},clouds{};bool used=false;
     // Tilt the angular grid halfway between screen axes and diagonals,
@@ -156,6 +173,28 @@ static inline V nightLight(const pelagic::Medium& air,V n,V d,F height,F rise){
     V thin(0),down(0);pelagic::Medium::Return::get(air.seconds).apply(n*(air.R+height),d,n,hi(0.f,height-.00779f),F(0),thin,down);
     return (down*V(.11f,.13f,.155f)+V(.00023f,.00038f,.00072f))*night;
 }
+template<class Read> void Weather::volume(const pelagic::Medium& air,V d,F width,const F* at,F* rows,int to,F begin,const V* right,const V* up,const Read& read)const{
+    F seen[(airbank::cloudRows+1)*nearsky::fields];
+    nearsky::sensor(air.p,F(air.eyeHeight),d,air.light,width,air.seconds,at,seen,to,begin,right,up);
+    // A row depends only on the material up to that row. A longer request may arrive
+    // after the first one or before it, including when two cameras share this process.
+    const auto incident=air.incident(d);auto* path=radiometry::AtmosphereTransit::get(air.seconds);
+    const auto illuminate=[&](F distance,const F* v){
+        const V place=air.p+d*distance,n=norm(place);const F height=len(place)-air.R;auto lamp=incident;
+        if(path){
+            const auto pass=path->at(place);
+            lamp.whitePower=lamp.whitePower*radiometry::AtmosphereTransit::white(pass.key);lamp.orangePower=lamp.orangePower*radiometry::AtmosphereTransit::red(pass.rim);
+        }
+        const F solar=dot(n,air.light),amber=dot(n,lamp.companion),mu=dot(d,air.light),nu=dot(d,lamp.companion);const auto disks=radiometry::solar<0>().both(height-.00779f,solar,amber);
+        auto turn=[](F mu,float g){const F q=1.f+g*g-2.f*g*mu;return (1.f-g*g)/(q*sqrtF(q));};
+        // Straight light turns once, forward; young light has a trace of its way left, old light almost none.
+        const V white=disks.key*V(1,.944f,.843f)*lamp.whitePower,red=disks.rim*V(1.33f,.863f,.527f)*(.112f*lamp.orangePower);
+        const F first=.25f*(.96f*turn(mu,.86f)+.04f),second=.25f*turn(mu,.55f),third=.42f*turn(mu,.12f),other=.36f*turn(nu,.25f);
+        const V heaven=V(.20f,.36f,.62f)*(.44f*daylight::transmission(height*(1/.012f))*(skyLight(solar)*lamp.whitePower+.112f*skyLight(amber)*lamp.orangePower))+nightLight(air,n,d,height,solar);
+        return white*(v[0]*first+v[1]*second+v[2]*third)+red*((v[1]+v[2])*other)+heaven*v[3];
+    };
+    nearsky::intervals(at,seen,rows,to,illuminate,read);
+}
 // The same from the simulated skies of near-sky.hpp, with the light where the ray's cloud lies: both stars through the
 // air above it, and the sky.
 void Weather::nearRows(airbank::Bank& bank,const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const{
@@ -174,25 +213,6 @@ void Weather::nearRows(airbank::Bank& bank,const pelagic::Medium& air,const Came
         begin=mask(begin,begin>entry);
     }
     const footprint::Cone cone(lens,d,width);
-    F seen[(airbank::cloudRows+1)*nearsky::fields];
-    nearsky::sensor(air.p,F(air.eyeHeight),d,air.light,width,air.seconds,at,seen,to,begin,&cone.right,&cone.up);
-    // A row depends only on the material up to that row. A longer request may arrive
-    // after the first one or before it, including when two cameras share this process.
-    const auto incident=air.incident(d);auto* path=radiometry::AtmosphereTransit::get(air.seconds);
-    const auto illuminate=[&](F distance,const F* v){
-        const V place=air.p+d*distance,n=norm(place);const F height=len(place)-air.R;auto lamp=incident;
-        if(path){
-            const auto pass=path->at(place);
-            lamp.whitePower=lamp.whitePower*radiometry::AtmosphereTransit::white(pass.key);lamp.orangePower=lamp.orangePower*radiometry::AtmosphereTransit::red(pass.rim);
-        }
-        const F solar=dot(n,air.light),amber=dot(n,lamp.companion),mu=dot(d,air.light),nu=dot(d,lamp.companion);const auto disks=radiometry::solar<0>().both(height-.00779f,solar,amber);
-        auto turn=[](F mu,float g){const F q=1.f+g*g-2.f*g*mu;return (1.f-g*g)/(q*sqrtF(q));};
-        // Straight light turns once, forward; young light has a trace of its way left, old light almost none.
-        const V white=disks.key*V(1,.944f,.843f)*lamp.whitePower,red=disks.rim*V(1.33f,.863f,.527f)*(.112f*lamp.orangePower);
-        const F first=.25f*(.96f*turn(mu,.86f)+.04f),second=.25f*turn(mu,.55f),third=.42f*turn(mu,.12f),other=.36f*turn(nu,.25f);
-        const V heaven=V(.20f,.36f,.62f)*(.44f*daylight::transmission(height*(1/.012f))*(skyLight(solar)*lamp.whitePower+.112f*skyLight(amber)*lamp.orangePower))+nightLight(air,n,d,height,solar);
-        return white*(v[0]*first+v[1]*second+v[2]*third)+red*((v[1]+v[2])*other)+heaven*v[3];
-    };
     // Each interval sees the stars through the air above its own
     // optical centre, and the eye through the atmosphere in front of it.
     // In particular a distant veil behind a nearby cloud cannot make
@@ -204,7 +224,7 @@ void Weather::nearRows(airbank::Bank& bank,const pelagic::Medium& air,const Came
     const F own=above()?1.f-steep(r2,t,.06f,.12f):F(0);
     const airbank::Spot spot(bank.camera,d);
     gasProfile(bank,bank.camera,spot,d,t,r2,enter,exit,own,[&](const auto& read){
-        nearsky::intervals(at,seen,rows,to,illuminate,read);
+        volume(air,d,width,at,rows,to,begin,&cone.right,&cone.up,read);
     });
 }
 // Clouds and rain along the rays of one block, front to back.
@@ -592,15 +612,13 @@ template<class Use> void Weather::gasProfile(airbank::Bank& bank,const Camera& c
         through=daylight::transmission(a+some);
         glow=early+(late-early)*V(share(lost.x,all.x,part.x),share(lost.y,all.y,part.y),share(lost.z,all.z,part.z));
     };
-    // Along the edge a pixel gathers its air itself: stops close together where the ray is lowest.
-    constexpr int before_=12,after=8;F along[(before_+after+1)*6];const F low=hi(in,lo(t,out));
-    if(any(alone))gasAlong(d,t,r2,[&](int i){return i<=before_?low-(low-in)*sq(F(1.f-float(i)/before_)):low+(out-low)*sq(F(float(i-before_)/after));},along,0,before_+after,1);
+    airbank::Direct gas(in,out,t);
+    if(any(alone))gasAlong(d,t,r2,[&](int i){return gas.at(i);},gas.rows,0,gas.last,1);
     auto mine=[&](F s,V& through,V& glow){
-        const F u=sel(s<low,float(before_)*(1.f-sqrtF(sat((low-s)/hi(1.e-9f,low-in)))),float(before_)+float(after)*sqrtF(sat((s-low)/hi(1.e-9f,out-low))));
-        const F i=lo(float(before_+after-1),floorF(u)),w=u-i;const I lane=_mm512_setr_epi32(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);F q[6];
-        for(int f=0;f<6;f++){const I k=addi(muli(toI(i),6*airbank::lanes),addi(lane,ivec(f*airbank::lanes)));const float* all=reinterpret_cast<const float*>(along);q[f]=mix(F(_mm512_i32gather_ps(k,all,4)),F(_mm512_i32gather_ps(addi(k,ivec(6*airbank::lanes)),all,4)),w);}
-        const V t1=daylight::transmission(V(q[0],q[1],q[2]));
-        through=any(shared)?mix(through,t1,own):t1;const V g(q[3],q[4],q[5]);glow=any(shared)?mix(glow,g,own):g;
+        V source(0),pass(1);
+        gas.read(s,pass,source);
+        through=any(shared)?mix(through,pass,own):pass;
+        glow=any(shared)?mix(glow,source,own):source;
     };
     int have=0;
     auto read=[&](F s,V& through,V& glow){
@@ -617,40 +635,72 @@ template<class Use> void Weather::gasProfile(airbank::Bank& bank,const Camera& c
     };
     use(read);
 }
+template<class Read> void Weather::compose(V d,F depth,F t,F in,F out,const pelagic::Flux& cloud,V& color,const daylight::LandSample* land,F r2,V* surfacePass,const Read& read)const{
+    V through(1),glow(0);
+    read(out,through,glow);
+    V vapour(0),veil=glow;
+    if(nearsky::there()){
+        vapour=cloud.source;veil=glow*cloud.clear;
+    }else if(any(cloud.clear<1.f)){
+        const F cover=1.f-cloud.clear;
+        const F range=lo(out,cloud.moment/hi(.00001f,cover));
+        V front,before;
+        front=V(1);before=V(0);
+        read(range,front,before);
+        vapour=cloud.source*front;
+        veil=glow*cloud.clear+before*cover;
+    }
+    if(surfacePass)*surfacePass=sel(out>in,through*cloud.clear,V(1.f));
+    const V surface=color*color*through*cloud.clear;
+    V radiance=surface+vapour+veil;
+    if(land){
+        const F height=(R+altitude)-sqrtF(r2+sq(t-out));
+        const F zenith=dot(p+d*hi(0.f,lo(out,t)),light)*(1/R);
+        // The ground correction needs a haze estimate separately
+        // from the radiance. Scattered light has already been included.
+        if(nearsky::there()&&any((cloud.clear>0.f)&(cloud.clear<1.f)&(land->area>0.f))){
+            const F taken=1.f-cloud.clear;
+            V front(1),before(0);
+            read(lo(out,cloud.moment/hi(1.e-5f,taken)),front,before);
+            veil=veil+before*taken;
+        }
+        radiance=land->develop(radiance,surface,veil,through,cloud.clear,height,zenith,out,mask(F(1),depth>out));
+    }
+    color=daylight::root(radiance);
+}
 void Weather::behind(airbank::Bank& bank,const Camera& c,const airbank::Spot& spot,V d,F depth,F t,F in,F out,const pelagic::Flux& cloud,F own,V& color,const daylight::LandSample* land,F r2,V* surfacePass)const{
     gasProfile(bank,c,spot,d,t,r2,in,out,own,[&](const auto& read){
-        V through(1),glow(0);
-        read(out,through,glow);
-        V vapour(0),veil=glow;
-        if(nearsky::there()){
-            vapour=cloud.source;veil=glow*cloud.clear;
-        }else if(any(cloud.clear<1.f)){
-            const F cover=1.f-cloud.clear;
-            const F range=lo(out,cloud.moment/hi(.00001f,cover));
-            V front,before;
-            front=V(1);before=V(0);
-            read(range,front,before);
-            vapour=cloud.source*front;
-            veil=glow*cloud.clear+before*cover;
-        }
-        if(surfacePass)*surfacePass=sel(out>in,through*cloud.clear,V(1.f));
-        const V surface=color*color*through*cloud.clear;
-        V radiance=surface+vapour+veil;
-        if(land){
-            const F height=(R+altitude)-sqrtF(r2+sq(t-out));
-            const F zenith=dot(p+d*hi(0.f,lo(out,t)),light)*(1/R);
-            // The ground correction needs a haze estimate separately
-            // from the radiance. Scattered light has already been included.
-            if(nearsky::there()&&any((cloud.clear>0.f)&(cloud.clear<1.f)&(land->area>0.f))){
-                const F taken=1.f-cloud.clear;
-                V front(1),before(0);
-                read(lo(out,cloud.moment/hi(1.e-5f,taken)),front,before);
-                veil=veil+before*taken;
-            }
-            radiance=land->develop(radiance,surface,veil,through,cloud.clear,height,zenith,out,mask(F(1),depth>out));
-        }
-        color=daylight::root(radiance);
+        compose(d,depth,t,in,out,cloud,color,land,r2,surfacePass,read);
     });
+}
+void Weather::fromReceiver(V d,F width,F depth,F t,F r2,F in,F out,F start,F finish,F cut,V& color,const daylight::LandSample* land,V* surfacePass)const{
+    // A hemisphere projection is a set of world-space directions. It has
+    // no screen coordinates to share, but it looks through the exact
+    // medium seen by the primary detector, with its own beam width.
+    // Keep every gas sample on the visible segment, just as on a primary
+    // ray. A chord through a solid planet can be thousands of times longer.
+    // Its first interval would include underground air at surface density.
+    airbank::Direct gas(in,hi(in,out),t);
+    gasAlong(d,t,r2,[&](int i){return gas.at(i);},gas.rows,0,gas.last,3);
+    auto read=[&](F where,V& pass,V& sent){gas.read(where,pass,sent);};
+    pelagic::Flux cloud{V(0),F(1),F(0)};
+    if(any(finish>start)){
+        const pelagic::Medium field{R,tau,seconds,p,light,&eclipse,nimbus::Stack(seconds),pressure,altitude};
+        const F end=sel(finish>start,finish,F(0));
+        const F begin=mask(start,cut>0.f);
+        const pelagic::Radial shell(R,altitude,t);
+        const F entry=hi(0.f,shell.enter(outer,shell.root(outer,r2)));
+        constexpr int count=airbank::cloudRows;
+        F stops[count+1],values[(count+1)*5];
+        stops[0]=0.f;
+        const auto& distance=airbank::cloudReach();
+        for(int i=1;i<count;i++)stops[i]=lo(end,entry+distance.at[i]);
+        stops[count]=end;
+        volume(field,d,width,stops,values,count,begin,nullptr,nullptr,read);
+        auto* q=values+count*5;
+        cloud={V(q[0],q[1],q[2]),q[3],q[4]};
+    }
+    compose(d,depth,t,in,out,cloud,color,land,r2,surfacePass,read);
 }
 // The shadow that clouds cast, a small square of columns at a time.
 void pelagic::Eclipse::Atlas::build(V beam,float radius,int requested,int previous){
@@ -829,6 +879,10 @@ void Weather::apply(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beam
         }
         color=coarse;
         }
+    }
+    if((!beams||!camera)&&id==0&&dynamic&&eclipse.nearest&&!fallback&&nimbus::water()){
+        fromReceiver(d,pixel,depth,t,r2,in,out,start,finish,cut,color,land,surfacePass);
+        return;
     }
     if(beams&&camera&&id==0&&dynamic&&meter::linear()&&ephemeris::travelling()&&!fallback&&nimbus::water()){
         // Low over the ground a ray leaves the air soon, and rays shared by many pixels save nothing: there every
