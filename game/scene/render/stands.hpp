@@ -1617,8 +1617,10 @@ struct TreeRange{
             // filter margins and the current tip displacement.
             if(clipped(center,3.f*bound+2.f))return;
             auto& form=forms[guideFor()];
-            branches=CrownForms::boughs(species,q.code,q.family);
-            envelope=branches->support*(1.f+std::sqrt(dot3(form.drift,form.drift))/std::min(l,r));
+            const auto* stock=CrownForms::boughs(species,q.code,q.family);
+            branches=stock->pair(r/l);
+            envelope=std::max(branches->support,branches->upper()->support)*
+                     (1.f+std::sqrt(dot3(form.drift,form.drift))/std::min(l,r));
             bound*=envelope;
         }
         Vec shift=diff(measured,localCenter);

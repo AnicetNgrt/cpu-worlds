@@ -107,10 +107,10 @@ struct CrownForms {
         Vec project(Vec p)const{
             return {dot3(east,p)/width,dot3(axis,p)/height,dot3(north,p)/width};
         }
-        void grow(int form,uint32_t slot,uint8_t family=0){
+        void grow(int form,uint32_t slot,uint8_t family=0,float dilation=1.f){
             const auto& tree=Scaffold::model(form,slot,family);
             bool pine=(form&3)==0;
-            float spread=meanSpread*Scaffold::breadth(form,family);
+            float spread=meanSpread*Scaffold::breadth(form,family)*dilation;
             float load=.12f;
             float span=spread*(1.f+(pine?-.157f:.183f)*load);
             constexpr Vec bend{1,0,0};
@@ -525,9 +525,28 @@ struct CrownForms {
     // with an independent translucent area and visible tissue moment.
     struct Boughs:Sprays::Sections<45,15,4,true>{
         static Vec restore(Vec p,int axis){return turn(p,axis==0?0:3-axis);}
-        void grow(int species,uint32_t slot,uint8_t family){
+        // The size of an individual terminal in all three dimensions
+        // follows the horizontal spread of its host. The height of its
+        // supporting joint still follows the trunk. Keep both lengths.
+        float aspect=1.f,stretch=1.f;
+        int form=0;
+        uint32_t habit=0;
+        uint8_t tissue=0;
+        mutable std::once_flag taller,shorter;
+        mutable std::unique_ptr<Boughs> wide,narrow;
+        const Boughs* above=nullptr;
+        void grow(int species,uint32_t slot,uint8_t family,float dilation=1.f){
             Anatomy frame;
-            frame.grow(species,slot,family);
+            form=species;habit=slot;tissue=family;
+            frame.grow(form,habit,tissue,dilation);
+            aspect=frame.width/frame.height;
+            // Adjust the chart to include the protruding leaf tips.
+            for(int i=0;i<frame.tips;i++){
+                const auto& a=frame.atoms[i];
+                float y=std::abs(dot3(frame.axis,diff(a.center,frame.center)));
+                stretch=std::max(stretch,(y+a.gain)/(frame.height*spacing*(.5f*(extent-3))));
+            }
+            frame.height*=stretch;
             signal.assign(extent+2,0u);
             std::vector<Layer> density(total);
             std::vector<uint32_t> encoded(total);
@@ -588,7 +607,67 @@ struct CrownForms {
                 compact(index,density,encoded.data());
             }
             signal.shrink_to_fit();
-            support=std::sqrt(support)+.002f;
+            support=(std::sqrt(support)+.002f)*stretch;
+        }
+        // Build only the two scales enclosing this physical spread.
+        // Entries describe a growth habit, independent of observer,
+        // resolution and lighting. All occurrences reuse them.
+        const Boughs* pair(float target)const{
+            if(!(target>0.f&&std::isfinite(target)))target=aspect;
+            auto* lower=this;
+            float dilation=1.f;
+            while(target<lower->aspect){
+                dilation*=.5f;
+                std::call_once(lower->shorter,[&]{
+                    auto child=std::make_unique<Boughs>();
+                    child->grow(form,habit,tissue,dilation);
+                    child->above=lower;
+                    lower->narrow=std::move(child);
+                });
+                lower=lower->narrow.get();
+            }
+            while(!lower->above){
+                dilation*=2.f;
+                std::call_once(lower->taller,[&]{
+                    auto child=std::make_unique<Boughs>();
+                    child->grow(form,habit,tissue,dilation);
+                    lower->wide=std::move(child);
+                });
+                if(target<lower->wide->aspect)break;
+                lower=lower->wide.get();
+            }
+            return lower;
+        }
+        const Boughs* upper()const{return above?above:wide.get();}
+        void prepare()const{
+            // The common octave on both sides of the measured habit.
+            pair(aspect*.75f);
+            pair(aspect);
+        }
+        Beam measure(V p,V q)const{
+            if(stretch==1.f)return chord(p,q);
+            float inv=1.f/stretch;
+            p.y=p.y*inv;
+            q.y=q.y*inv;
+            F s=1.f/sqrtF(hi(1.e-12f,dot(q,q)));
+            Beam v=chord(p,q*s);
+            v.travel=v.travel*s;
+            return v;
+        }
+        Beam exposed(V p,V q,float target)const{
+            const Boughs* other=upper();
+            const auto a=measure(p,q),b=other->measure(p,q);
+            // Area first. A clear aperture contributes no bark, sky,
+            // foreground displacement, or local pole to its neighbour.
+            const float t=std::clamp((target-aspect)/(other->aspect-aspect),0.f,1.f);
+            Beam out;
+            out.mass=a.mass*(1.f-t)+b.mass*t;
+            F w=(b.mass*t)/hi(1.e-7f,out.mass);
+            out.pole=mix(a.pole,b.pole,w);
+            out.sky=mix(a.sky,b.sky,w);
+            out.age=mix(a.age,b.age,w);
+            out.travel=mix(a.travel,b.travel,w);
+            return out;
         }
     };
     static const Boughs* boughs(int species,uint32_t code,uint8_t family=0){
@@ -624,7 +703,7 @@ struct CrownForms {
         Result branches{};
         if constexpr(!stellar){
             if(form.branches){
-                auto shot=form.branches->chord(anchor,q);
+                auto shot=form.branches->exposed(anchor,q,l/r);
                 V n=xdir*shot.pole.x+up*shot.pole.y+zdir*shot.pole.z;
                 F first=lo(path,hi(-path,(shot.travel-along)*inv));
                 branches={shot.mass,first,n,shot.sky,shot.age};

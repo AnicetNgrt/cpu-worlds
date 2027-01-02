@@ -32,7 +32,7 @@ inline void civ_forms(){
             // The last row is the birch, a family of the seventh habit.
             const bool birch=i/each==Forms::kinds;const int species=birch?7:i/each;
             const uint8_t family=birch?uint8_t(peri::geo::crownPopulation::ecotype|peri::geo::birch::line):uint8_t(0);
-            try{Forms::moments(species,uint32_t(i%each),family);Forms::boughs(species,uint32_t(i%each),family);if(!birch)Forms::pick(species,uint32_t(i%each));}catch(...){}      // left for first sight, as before
+            try{Forms::moments(species,uint32_t(i%each),family);Forms::boughs(species,uint32_t(i%each),family)->prepare();if(!birch)Forms::pick(species,uint32_t(i%each));}catch(...){}      // left for first sight, as before
         }
     };
     std::vector<std::thread> crew;
