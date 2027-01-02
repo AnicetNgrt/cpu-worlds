@@ -336,7 +336,7 @@ struct Program {
         // A plain C function of the system can be called without the bridge.
         if (call && kind == "external" && !call->getFunctionType()->isVarArg() && call->getCallingConv() == CallingConv::C && !call->hasOperandBundles()) {
             bool plain = d.args.size() == call->arg_size() && dynamic.size() == call->arg_size() && shape(I.getType()).size() <= 1;
-            for (unsigned j = 0; j < call->arg_size(); ++j) if (call->isByValArgument(j) || name(call->getArgOperand(j)->getType()).empty() || call->getArgOperand(j)->getType()->isIntegerTy(1)) plain = false;
+            for (unsigned j = 0; j < call->arg_size(); ++j) if (auto* t = call->getArgOperand(j)->getType(); call->isByValArgument(j) || name(t).empty() || t->isVectorTy() || t->isIntegerTy(1)) plain = false;
             if (plain && d.ret != "i1") d.symbol = label;
         }
         if (kind == "intrinsic") if (auto* n = libm(call->getIntrinsicID()); n && !I.getType()->isVectorTy()) d.symbol = n + S(call->getArgOperand(0)->getType()->isFloatTy() ? "f" : "");
@@ -627,6 +627,21 @@ bool Procedure::intrinsic(IntrinsicInst& I) {
     if (auto it = same.find(id); it != same.end() && fine(it->second.second)) { each(I, it->second.first, ArrayRef(args).take_front(it->second.second)); return true; }
     if (auto it = folds.find(id); it != folds.end() && fine(1) && !name(args.back()->getType()).empty()) {
         Group g; for (auto* a : args) g.push_back(one(a));
+        if (args.size() == 2 && I.hasAllowReassoc()) { // _mm512_reduce_add_ps and its like: g++ and clang both add one half to the other until one lane is left
+            auto x = g[1];
+            const S t = element(x.type);
+            for (unsigned n = lanes(x.type) / 2; n > 1; n /= 2) {
+                Atom half[2];
+                for (unsigned h = 0; h < 2; ++h) {
+                    S k; for (unsigned i = 0; i < n; ++i) k += (i ? "," : "") + str(h * n + i);
+                    half[h] = temp("shuffle", wide(n, t), {x, x}, ",\"mask\":[" + k + "]");
+                }
+                x = temp(it->second, wide(n, t), {half[0], half[1]});
+            }
+            x = temp(it->second, t, {temp("extract", t, {x, K("i64", 0)}), temp("extract", t, {x, K("i64", 1)})});
+            emit(it->second, one(&I).r, {g[0], x});
+            return true;
+        }
         emit(S("reduce.") + it->second, one(&I).r, g); // fadd and fmul: the start first, then lane after lane in order
         return true;
     }

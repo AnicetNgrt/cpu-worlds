@@ -67,7 +67,7 @@ Lane by lane if the types have lanes. No contraction, no fast math, denormals st
 | `compress expand` x, mask, other | The lanes of the mask move together to lane 0, 1, ..., or from there to their places. `other` fills the rest |
 | `mload.expand` p, mask, other; `mstore.compress` p, mask, x | The same from and to memory. Only as many lanes as the mask has touch it |
 | `scalef` x, y | x times 2 to the power of floor(y) |
-| `reduce.add mul and or xor smin smax umin umax minnum maxnum`, `reduce.fadd fmul` start, v | All lanes to one value. The last two in order, from lane 0 |
+| `reduce.add mul and or xor smin smax umin umax minnum maxnum`, `reduce.fadd fmul` start, v | All lanes to one value. The last two in order, from lane 0. A sum that C++ leaves open, as `_mm512_reduce_add_ps`, does not come as one op: it is spelled out in halves, 8 lanes and 8, then 4 and 4, as g++ and clang do it |
 | `ptradd` p, i64 | Bytes further. Also lanes of both |
 | `frame` | `bytes` of room on the stack until the function returns, `align`. All stand at the start |
 | `load` p, `store` p, x | `align` in bytes, often less than the type's. `i1` is a byte, and lanes of `i1` are a byte each |
