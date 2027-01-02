@@ -75,22 +75,16 @@ inline Interval8 elliptic8(const Rays8& p,const Rays8& d,const civ::Quad& shape)
 }
 __attribute__((noinline)) inline unsigned hollow8(const Solid& q,const Rays8& p,const Rays8& d,
                                                  Span8 s,const V8& far,unsigned want){
-    const double* k=q.s;
-    const bool shell=q.kind==civ::Shell;
+    const civ::boundary::Wall profile{q};
     // The box is already clipped. Intersect the outside of a rounded
     // wall with it before asking where the opening stops.
-    if((shell&&k[5]>0)||(q.kind==civ::Arch&&k[6]>0)){
-        const auto shape=shell?civ::Quad({0,k[4],0},{k[5],k[6],k[7]})
-                              :civ::Quad({k[4],k[5],0},{k[6],k[7],0});
-        const auto outer=elliptic8(p,d,shape);
+    if(profile.rounded()){
+        const auto outer=elliptic8(p,d,profile.outside());
         s.a=(outer.a>s.a)?outer.a:s.a;s.b=(outer.b<s.b)?outer.b:s.b;
         want&=bits8(outer.has&(s.b>s.a)&(s.b>FROM)&(s.a<far));
         if(!want)return 0;
     }
-    const bool point=q.kind==civ::Arch&&k[6]<=0&&k[4]>0;
-    const auto hole=shell?civ::Quad({0,k[0],0},{k[1],k[2],k[3]})
-                         :civ::Quad({k[0]-(point?k[4]:0.),k[1],0},{k[2],k[3],0});
-    auto left=elliptic8(p,d,hole);
+    auto left=elliptic8(p,d,profile.opening());
     M8 enter=s.a>FROM;
     V8 at=enter?s.a:all8(FROM);
     const auto skip=[&](const Interval8& gap){
@@ -101,12 +95,12 @@ __attribute__((noinline)) inline unsigned hollow8(const Solid& q,const Rays8& p,
     if(q.kind==civ::Groin){
         // A cross vault removes either of two barrels. Each move goes
         // to an exit, so only the first barrel can still need a retry.
-        const auto across=elliptic8(p,d,civ::Quad({0,k[5],k[4]},{0,k[7],k[6]}));
+        const auto across=elliptic8(p,d,profile.other());
         skip(left);skip(across);skip(left);
     }else{
-        if(point){
+        if(profile.pointed()){
             // A pointed opening is the intersection of the two arches.
-            const auto right=elliptic8(p,d,civ::Quad({k[0]+k[4],k[1],0},{k[2],k[3],0}));
+            const auto right=elliptic8(p,d,profile.other());
             left.a=(right.a>left.a)?right.a:left.a;
             left.b=(right.b<left.b)?right.b:left.b;
             left.has&=right.has&(left.b>left.a);
@@ -142,12 +136,7 @@ template<class T>inline unsigned hits8(const Solid& q,const T& o,const Rays8& di
     }
     case civ::Loft:
         s.axis(p.y,d.y);
-        for(int i:{-1,1}){
-            s.plane({double(i),-k[2]-k[4]*i,0},k[0],p,d);
-            s.plane({0,-k[3]-k[5]*i,double(i)},k[1],p,d);
-            if(k[6]>0||k[7]!=0)for(int j:{-1,1})
-                s.plane({double(i),-k[2]-k[3]+k[7]-k[4]*i-k[5]*j,double(j)},k[0]+k[1]-k[6],p,d);
-        }
+        civ::boundary::loftSides(k,s,p,d);
         break;
     case civ::Oval:{
         const V8 A=d.x*d.x+d.y*d.y+d.z*d.z,B=d.x*p.x+d.y*p.y+d.z*p.z;
@@ -171,7 +160,7 @@ template<class T>inline unsigned hits8(const Solid& q,const T& o,const Rays8& di
     if(settled)return want&bits8(near&(s.a>FROM));
     unsigned maybe=want&bits8(near),r=0;
     if(!maybe)return 0;
-    if(q.kind==civ::Shell||q.kind==civ::Groin||(q.kind==civ::Arch&&!(k[6]<=0&&k[5]>0)))
+    if(q.kind==civ::Shell||q.kind==civ::Groin||(q.kind==civ::Arch&&!civ::boundary::Wall{q}.parabolic()))
         return hollow8(q,points8(p),d,s,far,maybe);
 
     // Parabolic openings, flared walls and curved bars keep their

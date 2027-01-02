@@ -116,6 +116,7 @@
 "kit/civ/structure/skin.hpp": "places/hanging-city/kit/civ/structure/skin.hpp",
 "kit/civ/structure/sky-city.hpp": "places/hanging-city/kit/civ/structure/sky-city.hpp",
 "kit/civ/structure/civ-slabs.hpp": "traffic/structure/civ-slabs.hpp",
+"kit/civ/structure/civ-boundary.hpp": "traffic/structure/civ-boundary.hpp",
 "kit/civ/structure/solid.hpp": "traffic/structure/solid.hpp",
 "kit/civ/structure/civ-levels.hpp": "scene/render/civ-levels.hpp",
 "kit/civ/structure/spatial.hpp": "traffic/structure/spatial.hpp",

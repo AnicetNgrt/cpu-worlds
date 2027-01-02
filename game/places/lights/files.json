@@ -128,6 +128,7 @@
 "kit-jd/civ/structure/shore_use.hpp": "places/lights/kit-jd/civ/structure/shore_use.hpp",
 "kit-jd/civ/structure/skin.hpp": "places/lights/kit-jd/civ/structure/skin.hpp",
 "kit-jd/civ/structure/civ-slabs.hpp": "traffic/structure/civ-slabs.hpp",
+"kit-jd/civ/structure/civ-boundary.hpp": "traffic/structure/civ-boundary.hpp",
 "kit-jd/civ/structure/solid.hpp": "traffic/structure/solid.hpp",
 "kit-jd/civ/structure/civ-levels.hpp": "scene/render/civ-levels.hpp",
 "kit-jd/civ/structure/spatial.hpp": "traffic/structure/spatial.hpp",

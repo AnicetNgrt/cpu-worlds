@@ -109,6 +109,7 @@
 "city/kit/civ/structure/shore_use.hpp": "places/gorge/city/kit/civ/structure/shore_use.hpp",
 "city/kit/civ/structure/skin.hpp": "places/gorge/city/kit/civ/structure/skin.hpp",
 "city/kit/civ/structure/slim.hpp": "places/gorge/city/kit/civ/structure/slim.hpp",
+"city/kit/civ/structure/civ-boundary.hpp": "traffic/structure/civ-boundary.hpp",
 "city/kit/civ/structure/solid.hpp": "places/gorge/city/kit/civ/structure/solid.hpp",
 "city/kit/civ/structure/steps.hpp": "places/gorge/city/kit/civ/structure/steps.hpp",
 "city/kit/civ/structure/sure.hpp": "traffic/structure/sure.hpp",

@@ -74,6 +74,7 @@ struct Quad {
         const double half=std::sqrt(left/A);a=mid-half;b=mid+half;return true;
     }
 };
+#include "civ-boundary.hpp"
 #ifdef CIV_FOUR
 // Four numbers at once. Same operations in the same order as the plain lines, so the same bits; the fourth lane is never read.
 namespace four {
@@ -110,10 +111,7 @@ inline bool meet(const Solid& q,P o,P dir,double from,double to,double& t,P& nor
     case Oval:outer(Quad({0,0,0},{1,1,1}));break;
     case Loft:
         s.plane({0,1,0},1,p,d);s.plane({0,-1,0},1,p,d);
-        for(int i:{-1,1}){
-            s.plane({double(i),-k[2]-k[4]*i,0},k[0],p,d);s.plane({0,-k[3]-k[5]*i,double(i)},k[1],p,d);
-            if(k[6]>0||k[7]!=0)for(int j:{-1,1})s.plane({double(i),-k[2]-k[3]+k[7]-k[4]*i-k[5]*j,double(j)},k[0]+k[1]-k[6],p,d);
-        }
+        boundary::loftSides(k,s,p,d);
         break;
     case Curve:{
         s.plane({0,1,0},1,p,d);s.plane({0,-1,0},1,p,d);if(!s.ok())return false;
@@ -126,17 +124,17 @@ inline bool meet(const Solid& q,P o,P dir,double from,double to,double& t,P& nor
         s.b=std::min(s.b,B+half);break;}
     default:
         slabs(s,p,d);
-        if(q.kind==Arch&&k[6]>0)outer(Quad({k[4],k[5],0},{k[6],k[7],0}));
-        if(q.kind==Shell&&k[5]>0)outer(Quad({0,k[4],0},{k[5],k[6],k[7]}));
+        const boundary::Wall profile{q};
+        if(profile.rounded())outer(profile.outside());
     }
     if(!s.ok()||s.b<=from||s.a>=to)return false;
     double at=s.a;P n=s.n;bool open=s.a>from;
     if(!open)at=from;
     if(q.kind>=Arch&&q.kind<=Flare){
         double a[2],b[2];bool has[2]={false,false};
-        const bool plain=q.kind==Arch&&k[6]<=0,rise=plain&&k[5]>0,point=plain&&!rise&&k[4]>0;
-        const Quad left=q.kind==Shell?Quad({0,k[0],0},{k[1],k[2],k[3]}):Quad({k[0]-(point?k[4]:0),k[1],0},{k[2],k[3],0});
-        const Quad right=q.kind==Groin?Quad({0,k[5],k[4]},{0,k[7],k[6]}):Quad({k[0]+k[4],k[1],0},{k[2],k[3],0});
+        const boundary::Wall profile{q};
+        const bool rise=profile.parabolic(),point=profile.pointed();
+        const Quad left=profile.opening(),right=profile.other();
         const auto chart=[&](P v){return P{(v.x-v.y*k[4])*k[0],v.y,(v.z-v.y*k[5])*k[1]};};
         if(q.kind==Flare||rise){
             // Matter where C + 2 B t - A t^2 >= 0. Its gaps are the voids.

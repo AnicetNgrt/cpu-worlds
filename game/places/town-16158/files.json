@@ -107,6 +107,7 @@
 "kit-jr/civ/structure/shore_use.hpp": "places/lights/kit-jd/civ/structure/shore_use.hpp",
 "kit-jr/civ/structure/skin.hpp": "places/lights/kit-jd/civ/structure/skin.hpp",
 "kit-jr/civ/structure/civ-slabs.hpp": "traffic/structure/civ-slabs.hpp",
+"kit-jr/civ/structure/civ-boundary.hpp": "traffic/structure/civ-boundary.hpp",
 "kit-jr/civ/structure/solid.hpp": "places/town-16158/kit-jr/civ/structure/solid.hpp",
 "kit-jr/civ/structure/civ-levels.hpp": "scene/render/civ-levels.hpp",
 "kit-jr/civ/structure/steps.hpp": "places/town-16158/kit-jr/civ/structure/steps.hpp",

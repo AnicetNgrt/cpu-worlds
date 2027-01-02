@@ -34,6 +34,57 @@ void check(const Solid& s,const O& a,const Rays8& d,const V8& far,unsigned activ
         assert(expected==y);
     }
 }
+// Independent dimensions for the contracts shared by both ray paths.
+// An error in a common boundary would pass the packet comparison below.
+void profiles(){
+    const P x{1,0,0},y{0,1,0},z{0,0,1};
+    Solid s{P{},x,y,z,P{1,1,1}};
+    const auto probe=[&](P eye,P ray,double distance){
+        double t;
+        P normal;
+        const bool hit=civ::meet(s,eye,ray,FROM,4.,t,normal);
+        assert(hit==(distance>0));
+        if(hit)assert(std::abs(t-distance)<1e-10);
+        Rays8 rays{};
+        V8 far{};
+        for(int i=0;i<8;++i){
+            rays.x[i]=ray.x;rays.y[i]=ray.y;rays.z[i]=ray.z;
+            far[i]=i%2?.5:4.;
+        }
+        check(s,eye,rays,far,255);
+    };
+
+    // The top of this loft is wider than its foot. Each corner has
+    // a quarter-unit bevel across both side axes.
+    s.kind=civ::Loft;
+    s.s[0]=s.s[1]=.75;s.s[2]=.25;s.s[6]=.25;
+    probe({.875,.75,-2},z,1.4375);
+    probe({.875,-.75,-2},z,0);
+    probe({0,0,-2},z,1.25);
+
+    // A pointed opening is the overlap of two cylinders.
+    s=Solid{P{},x,y,z,P{1,1,1}};
+    s.kind=civ::Arch;
+    s.s[2]=.75;s.s[3]=.75;s.s[4]=.25;
+    probe({0,0,-2},z,0);
+    probe({.625,0,-2},z,1.);
+    probe({-.625,0,-2},z,1.);
+    // The two crossing barrels of a groin vault each open a passage.
+    s.kind=civ::Groin;s.s[4]=0;s.s[6]=s.s[7]=.5;
+    probe({.5,0,-2},z,0);
+    probe({-2,0,.25},x,0);
+    probe({-2,0,.75},x,1.);
+
+    s=Solid{P{},x,y,z,P{1,1,1}};
+    s.kind=civ::Shell;
+    s.s[1]=s.s[2]=s.s[3]=.5;
+    s.s[5]=s.s[6]=s.s[7]=.75;
+    probe({0,0,-2},z,1.25);
+    probe({0,0,0},z,.5);
+    probe({.875,0,-2},z,0);
+}
+
+
 template<class Doors,class F>
 void areaTests(const F& f,int root,P shift){
     Body note,found[MOST];
@@ -145,6 +196,7 @@ template<class F> void packets(){
 
 }
 int main(){
+    profiles();
     packets<Forest>();
     std::mt19937 gen(7117);
     auto pick=[&](){return double(gen())/gen.max()*2.-1.;};
