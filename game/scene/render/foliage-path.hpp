@@ -1355,45 +1355,13 @@ inline thread_local BranchLight branchLight,leafLight;
 // Opaque leaves, adjacent ground and clipped solids keep a single path.
 #define PERI_RECEIVER_SPLIT 1
 struct Layers {
-    // At a fractional terrain edge two independent rays reach the eye.
-    // Keep the near terrain and the entire through-ray until *after*
-    // transport. A one-percent gap can see thousands of km of air.
-    bool hasRim=false;
+    // Angular clipping for sources such as a photosphere. The parent
+    // detector retains the depth, radiance and area of every branch.
     bool clipped=false;
     V plane;
     F relief;
     inline void shape(V q,F weight){plane=q;relief=weight;clipped=true;}
-    inline const V* clip()const{return clipped&&hasRim?&plane:nullptr;}
-    V frontBed,outer;
-    F area,terrain,rear;
-    static inline bool skyline(){
-        static const bool enabled=[]{
-            const char* text="1";
-            return text&&std::atoi(text)>0;
-        }();
-        return enabled;
-    }
-    inline void cut(V ground,F distance,F trans,F& alpha){
-        auto split=(alpha>.000001f)&(alpha<.999999f)&(distance>0.f)&(trans>.999999f);
-        if(!any(split))return;
-        hasRim=true;
-        area=mask(alpha,split);
-        terrain=distance;
-        frontBed=ground;
-        // Continue the uncovered ray through the ordinary sky and
-        // remote surface renderer. It carries unit conditional weight.
-        alpha=sel(split,0.f,alpha);
-    }
-    inline void compose(V& color,F& depth){
-        if(!hasRim)return;
-        auto active=(area>0.f)&(depth>terrain);
-        area=mask(area,active);
-        hasRim=any(active);
-        outer=color;
-        rear=depth;
-        color=sel(active,frontBed,color);
-        depth=sel(active,terrain,depth);
-    }
+    inline const V* clip()const{return clipped?&plane:nullptr;}
     // Preserve the actual tissue return on a transparent street crown.
     // Recovering it by subtracting a bright HDR sky loses precision.
     bool hasStreet=false;
@@ -1440,20 +1408,15 @@ struct Layers {
         F opacity=flux.coverage;
         F dist=flux.moment*1.e-6f/hi(.000001f,opacity);
         auto divided=(opacity>.000016f)&(opacity<.999984f)&(dist>0.f)&(base>dist+.00023f);
-        if(hasRim){
-            auto aperture=(area>0.f)&(absF(base-terrain)<1.e-12f);
-            divided=divided|(aperture&(opacity>.000016f)&(opacity<.999984f)&(dist>0.f));
-            area=sel(aperture&(opacity>.999983f),0.f,area);
-        }
         maskAlpha=mask(opacity,divided);
         limit=depth;front=sel(divided,dist,F(0));
     }
     template<class Air,class Beam> inline bool transport(const Air& air,Beam* beam,
                        const Camera& camera,V ray,F width,V& color,F depth,F dust,
-                       F covered,int x,int y,float space)const {
+                       F covered,int x,int y,float space,F obscured)const {
         auto divided=(maskAlpha>0.f)&(absF(limit-depth)<1.e-12f);
         bool leaves=any(divided);
-        if(!leaves&&!hasRim)return false;
+        if(!leaves)return false;
         // The compound color is stored as the square root of the
         // area integral. Recover the front term in linear power.
         V power=color*color-back*back*(1.f-maskAlpha);
@@ -1462,19 +1425,7 @@ struct Layers {
         V remote=sel(divided,back,color);
         F far=sel(divided,base,depth);
         F near=sel(divided,front,F(0));
-        air.apply(ray,far,width,remote,sel(far<space,F(1),dust),beam,&camera,x,y,sel(divided,bed,covered));
-        if(hasRim){
-            auto active=(area>0.f)&(absF(far-terrain)<1.e-12f);
-            if(any(active)){
-                F distance=sel(active,rear,F(0));
-                V background=outer;
-                air.apply(ray,distance,width,background,sel(distance<space,F(1),dust),
-                          beam,&camera,x,y,F(0),sel(active,area,F(0)));
-                V exposed=display(mix(background*background,remote*remote,area));
-                remote=sel(active,exposed,remote);
-            }
-        }
-        if(!leaves){color=remote;return true;}
+        air.apply(ray,far,width,remote,sel(far<space,F(1),dust),beam,&camera,x,y,sel(divided,bed,covered),obscured);
         air.apply(ray,near,width,local,F(1),beam,&camera,x,y,F(1));
         V merged=display(mix(remote*remote,local*local,maskAlpha));
         color=sel(divided,merged,remote);

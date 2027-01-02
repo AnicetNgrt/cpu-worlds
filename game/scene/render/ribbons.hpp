@@ -132,7 +132,7 @@ struct Ribbons {
             else if(n==2)ordered<2>(key,src,path,beams,camera,x,band);
             for(int j=0;j<rows;++j)if(flags&(1u<<j)){
                 if(n==1)apply(src[j],path,beams,camera,x,band+j);
-                iris.capture(rgb+(j*stride+i*lanes)*3,src[j].color,x,band+j,std::min(lanes,camera.w-x));
+                iris.full(rgb+(j*stride+i*lanes)*3,src[j].color,x,band+j,std::min(lanes,camera.w-x));
             }
         }
     }

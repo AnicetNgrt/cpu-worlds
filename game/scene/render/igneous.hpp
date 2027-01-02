@@ -27,9 +27,9 @@ struct Ember {
     bool open=false;
     F area,source,receiver;
     V rise;
-    template<class Optic> __attribute__((noinline)) V develop(const Optic& lens,V color,F depth,int x,int y,int count)const{
+    template<class Optic> __attribute__((noinline)) V develop(const Optic& lens,V color,F depth,int x,int y,int count,const F* parent)const{
         auto valid=(absF(receiver-depth)<1.e-19f)&(area>.000001f)&(area<.999999f);
-        if(!any(valid))return lens.develop(color,x,y,count);
+        if(!any(valid))return lens.develop(color,x,y,count,parent);
         // Power in the residual and the exposed regions must be positive
         // after transport. Bound their remaining span using the measured
         // red return, including attenuating air in front of the surface.
@@ -48,9 +48,10 @@ struct Ember {
         V high=low+contrast;
         // The two subpixel apertures see different nonlinear responses.
         // Integrate their over-white energy at those same coverage weights.
-        const F rest=1.f-a;
+        const F weight=parent?*parent:F(1.f);
+        const F rest=(1.f-a)*weight,hot=a*weight;
         V a0=lens.develop(sel(valid,V(sqrtF(low.x),sqrtF(low.y),sqrtF(low.z)),color),x,y,count,&rest);
-        V a1=lens.develop(V(sqrtF(high.x),sqrtF(high.y),sqrtF(high.z)),x,y,count,&a);
+        V a1=lens.develop(V(sqrtF(high.x),sqrtF(high.y),sqrtF(high.z)),x,y,count,&hot);
         V out=mix(a0*a0,a1*a1,a);
         return sel(valid,V(sqrtF(out.x),sqrtF(out.y),sqrtF(out.z)),a0);
     }

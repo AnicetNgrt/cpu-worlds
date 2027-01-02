@@ -1,4 +1,5 @@
 #pragma once
+#include "detector-sum.hpp"
 #include "parts.hpp"
 #include <array>
 #include <mutex>
@@ -1236,12 +1237,19 @@ struct Iris {
         F peak=hi(0,hi(color.x,hi(color.y,color.z)));
         return color*(gain/sqrtF(1.f+peak*peak*(gain*gain-1.f)));
     }
-    void capture(uint8_t* out,V value,int x,int y,int count,bool developed=false)const{
-        // Partial apertures mix squared developed values. Encode once
-        // after that integration, for both ordinary and predeveloped rays.
-        if(!developed)value=develop(value,x,y,count);
+    // Encoding has a single input type. An arbitrary scene colour cannot
+    // be used in place of a finished detector exposure.
+    void capture(uint8_t* out,const footprint::Detector::Reading& reading,int count)const{
+        V value=reading.colour();
         if(neutral)value=V(srgb(value.x),srgb(value.y),srgb(value.z));
         packRGB(out,value,count);
+    }
+    void full(uint8_t* out,V value,int x,int y,int count)const{
+        using Eye=footprint::Detector;
+        const auto frame=Eye::one(value,F(0),[&](const Eye::Path& path){
+            return Eye::Terminal{develop(path.colour,x,y,count,path.area()),path.depth};
+        });
+        capture(out,frame,count);
     }
     V record(V value,int,int)const{return value;}
 };

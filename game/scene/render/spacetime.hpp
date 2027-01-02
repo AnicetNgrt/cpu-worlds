@@ -629,7 +629,7 @@ inline void draw(const Maps& maps,const Camera& c,int left,int rightEdge,int y0,
             V color(sqrtF(energy.x),sqrtF(energy.y),sqrtF(energy.z));
             F opaque=1.e7f;
             if(vessels)vessels->draw(x,y,d,cone,color,opaque);
-            sensor.capture(rgb+((y-y0)*stride+x-left)*3,color,x,y,std::min(lanes,c.w-x));
+            sensor.full(rgb+((y-y0)*stride+x-left)*3,color,x,y,std::min(lanes,c.w-x));
         }
     }
 }

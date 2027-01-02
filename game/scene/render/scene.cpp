@@ -94,7 +94,7 @@ __attribute__((noinline)) inline void unobstructed(const Maps& maps,V row,V forw
             const auto& a=incident[i];
             const V color=eye?orbitmap::observer.sky(a.d,a.width,a.background,x+i*16,y):
                               LightTransport::star(a.d,a.width,a.background);
-            iris.capture(out+i*48,color,x+i*16,y,16);
+            iris.full(out+i*48,color,x+i*16,y,16);
         }
         return;
     }
@@ -103,7 +103,7 @@ __attribute__((noinline)) inline void unobstructed(const Maps& maps,V row,V forw
     for(int i=0;i<4;i++){
         V d=norm(row+right*((lanes+F(2*(x+i*16)-w))*pixel));
         F cone=2*pixel*dot(d,forward);
-        iris.capture(out+i*48,sky(maps,d,cone,sheet,x+i*16,y),x+i*16,y,16);
+        iris.full(out+i*48,sky(maps,d,cone,sheet,x+i*16,y),x+i*16,y,16);
     }
 }
 #endif
@@ -375,7 +375,7 @@ inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,
         // exactly the depth limit the ordinary material path would retain.
         metropolis::LampWanted::covered=0;
         if(solid(id,sel(alpha>.5f,surface,depth),color,depth,contact,d,pixel,alpha,trans,dry)){
-            apertureSum.background(color);
+            apertureSum.background(color,depth);
             return;
         }
         if(any(alpha>0)){
@@ -395,27 +395,13 @@ inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,
         // A replaced town contributes neither buildings nor light, at any
         // distance. Test ownership at the source, before reducing the footprint.
         c=metropolis::unresolved(id,contact.up,pixel*surface*1.e6f,c,d,surface*1.e6f);
-        if(aperture){
-            if(id!=0||foliage::Layers::skyline())aperture->cut(c,surface,trans,alpha);
-            else{
-                // At a photosphere a subpixel clearing can outshine the
-                // entire foreground. Preserve both optical paths, including
-                // the far chord, until they can be added in linear power.
-                const auto edge=(alpha>.000001f)&(alpha<.999999f)&
-                                (surface>0.f)&(trans>.999999f);
-                if(any(edge)){
-                    const auto lamp=ephemeris::travelling()?orbitmap::observer.sources:
-                        LightTransport::Binary(ephemeris::sun());
-                    const auto exposed=edge&(maxComp(lamp.linear(d,pixel,V(0),ephemeris::travelling()?&orbitmap::observer.plate:nullptr,x,y))>4.f);
-                    F area=mask(alpha,exposed);
-                    aperture->cut(c,surface,trans,area);
-                    alpha=sel(exposed,area,alpha);
-                }
-            }
-        }
-        apertureSum.cover(c,mask(alpha,hit),-sel(wide,q,contact.up),plateX,plateY);
+        // The entire physical path, including any geometry and media
+        // evaluated after this body, owns its portion of the aperture.
+        // On the outer rim the central ray can miss an occupied corner.
+        const F stop=sel((surface>0.f)&(surface<t+1.16f*r),surface,hi(t,.000001f));
+        apertureSum.cover(c,mask(alpha,hit),-sel(wide,q,contact.up),plateX,plateY,stop);
         trans=apertureSum.clear();
-        depth=sel(alpha>.5f,surface,depth);
+        depth=sel(hit&~(alpha<1.f),stop,depth);
     }
     if(id==2||(id==3&&volcanism::valid()))return;
     if(physicalLimb()&&(id==0||(id==4&&atmosphere::fields[0].valid())))return;
@@ -613,16 +599,6 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     pelagic::Beam marine(charts.camera(0));
     marine.strataBody=observer;
     const float pixel=c.tanHalf/c.h;
-    static const bool iceSky=[]{
-        const char* p="1";
-        return p&&p[0]=='1'&&!p[1];
-    }();
-    const bool glacierRim=iceSky&&c.nearBody==4;
-    static const bool moltenSky=[]{
-        const char* p="1";
-        return p&&p[0]=='1'&&!p[1];
-    }();
-    const bool volcanicRim=moltenSky&&c.nearBody==3&&volcanism::valid();
     const float rtBasis[9]={c.forward.x,c.forward.y,c.forward.z,c.right.x,c.right.y,c.right.z,c.up.x,c.up.y,c.up.z};
     const V right=c.right, up=c.up, forward=c.forward, o=c.pos;
     const F lanes=_mm512_setr_ps(1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31);
@@ -1114,7 +1090,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
             const bool inside=cabin&&tether->enclosed(d,width,color,*cabin,x,y);
             if(inside&&vacuum){
                 between::store(x,y,depth,c.w-x);
-                iris.capture(rgb+((y-y0)*stride+x-left)*3,color,x,y,std::min(c.w-x,int(sizeof(F)/sizeof(float))));
+                iris.full(rgb+((y-y0)*stride+x-left)*3,color,x,y,std::min(c.w-x,int(sizeof(F)/sizeof(float))));
                 continue;
             }
             // Test the city before the expensive bed and canopy. A packet
@@ -1281,7 +1257,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                 // Keep all partial apertures, active material caches, lava,
                 // home-ground refinement and independently averaged towns.
                 if(!city||body!=city.body||body!=c.nearBody||body!=observer||city.gas||
-                   city.homeGround||city.given(city)||body==3||leaf.hasRim||
+                   city.homeGround||city.given(city)||body==3||
                    !all((coverage_>.99999994f)&(incoming>.99999994f)&(limit>0.f)))return false;
                 // Keep the first fill of the dry material cache. Only published
                 // samples are read-only for the rest of this page generation.
@@ -1306,8 +1282,8 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
 // civ}
             const bool boxed=!enclosed&&!sealed&&!hull&&trunk&&!(orbit&&!orbit->list(x,y).empty())&&trunk.boxed(d,width);
             if(boxed){trunk.draw(d,width,color,depth);enclosed=true;}
+            footprint::Detector apertureSum;
             if(!enclosed){
-                footprint::Detector apertureSum;
                 if(lofted&&detailBody<=3)frames[detailBody].emitters=lofted->grid.lookup(x,y);
                 for(int i=0;i<n;i++)if(touches(i)){
                     if(active[i].id==1)continue;
@@ -1317,8 +1293,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                     const auto& lens=charts.lens[body];
                     planet(frames[body],horizons[body].get(),body,V(lens.cam->pos),lens.turn(d),lens.cam->right,lens.cam->up,color,depth,apertureSum,c.time,width,active[i].local,ready,&weather[0].weather,repeated.get(),x,y,solid,shelter,
                            body==3&&geo::igneous::apertureEnabled()?&ember:nullptr,
-                           (body==0&&c.nearBody==0&&foliage::Layers::skyline())||
-                           (body==4&&glacierRim)||(body==3&&volcanicRim)?&leaf:nullptr,body==0?&bank:nullptr);
+                           body==c.nearBody?&leaf:nullptr,body==0?&bank:nullptr);
                     if(body!=observer)ephemeris::bind(observer,c.preciseTime());
                     if(!any(apertureSum.clear()>0))break;
                 }
@@ -1330,7 +1305,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                 if(survey.pending||survey.data){
                     if(any(apertureSum.clear()>0)){
                         const auto* sheet=survey.get(orbitmap::observer.detector);
-                        apertureSum.background(sky(maps,d,width,sheet,x,y,leaf.clip(),&leaf.relief));
+                        apertureSum.background(sky(maps,d,width,sheet,x,y,leaf.clip(),&leaf.relief),F(farT));
                     }
                 }else
 #endif
@@ -1353,213 +1328,206 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                     radiance=sky(maps,d,width);
                     if(cached.valid){cached.colors[idx]=radiance;cached.valid[idx]=1;}
                 }
-                apertureSum.background(radiance);
+                apertureSum.background(radiance,F(farT));
             }
                 }
                 color=apertureSum.read();
-                // A Glacia edge carries the whole farther ray through
-                // the other planets, star field, debris and atmosphere.
-                if(leaf.hasRim&&!glacierRim&&!volcanicRim)leaf.compose(color,depth);
-                if(animals&&animals->school)animals->freshwater(x,y,d,width,color,depth);
-                if(lofted&&detailBody==3)lofted->current.draw(frames[3],x,y,d,width,color,depth,c.time);
-                if(seaIce.active)iceTiles.draw(d,width,color,depth,&weather[0].eclipse,c.time,icy);
+                }
+            }
+            // Finish the complete scene for the terminal paths. Only
+            // after the last nonlinear light, scattering or lens operation
+            // can their energy be integrated over the parent aperture.
+            using Eye=footprint::Detector;
+            const int countLanes=std::min(16,c.w-x);
+            auto transport=[&](const Eye::Path& path)->Eye::Terminal{
+                V color=path.colour;
+                F depth=path.depth;
+                const F obscured=path.obscured;
+                if(!enclosed&&!sealed){
+                    if(animals&&animals->school)animals->freshwater(x,y,d,width,color,depth);
+                    if(lofted&&detailBody==3)lofted->current.draw(frames[3],x,y,d,width,color,depth,c.time);
+                    if(seaIce.active)iceTiles.draw(d,width,color,depth,&weather[0].eclipse,c.time,icy);
 // civ{
-                const bool chips_=geo::strata::crystal::Built::on()&&city&&!city.gas&&c.nearBody==4;const F ground_=depth;
-                if(city&&city.hall.day!=1.f)color=sel(depth<F(farT),color*F(std::sqrt(city.hall.day*city.hall.eye)),color);      // land and worlds behind: the same eye; stars stay
-                if(city&&!city.gas)city.draw(frames[city.body],horizons[city.body].get(),d,width,pixel,color,depth,held);
-                if(!ownFar.towns.empty())ownFar.draw(frames[ownFar.body],horizons[ownFar.body].get(),d,width,pixel,color,depth);
-                geo::strata::crystal::Built::known=chips_;if(chips_)geo::strata::crystal::Built::bare=sel(depth<ground_,F(0),F(1));
+                    const bool chips_=geo::strata::crystal::Built::on()&&city&&!city.gas&&c.nearBody==4;const F ground_=depth;
+                    if(city&&city.hall.day!=1.f)color=sel(depth<F(farT),color*F(std::sqrt(city.hall.day*city.hall.eye)),color);      // land and worlds behind: the same eye; stars stay
+                    if(city&&!city.gas)city.draw(frames[city.body],horizons[city.body].get(),d,width,pixel,color,depth,held);
+                    if(!ownFar.towns.empty())ownFar.draw(frames[ownFar.body],horizons[ownFar.body].get(),d,width,pixel,color,depth);
+                    geo::strata::crystal::Built::known=chips_;if(chips_)geo::strata::crystal::Built::bare=sel(depth<ground_,F(0),F(1));
 // civ}
 // worlds{
-                for(auto& far:worldsAway)for(int i=0;i<n;++i)if(active[i].id==far.body&&touches(i)){
-                    ephemeris::bind(far.body,c.preciseTime());far.draw(frames[far.body],horizons[far.body].get(),d,width,pixel,color,depth);ephemeris::bind(observer,c.preciseTime());}
+                    for(auto& far:worldsAway)for(int i=0;i<n;++i)if(active[i].id==far.body&&touches(i)){
+                        ephemeris::bind(far.body,c.preciseTime());far.draw(frames[far.body],horizons[far.body].get(),d,width,pixel,color,depth);ephemeris::bind(observer,c.preciseTime());}
 // worlds}
 // cable{
-                if(trunk)trunk.draw(d,width,color,depth);
+                    if(trunk)trunk.draw(d,width,color,depth);
 // cable}
-                if(garden){
-                    // Evaluate this after every other source of opaque
-                    // depth. The strict comparison rejects unordered lanes.
-                    auto* stand=garden;
-                    if(garden->foreground&&(geo::submerged::view.active||
-                       !all((depth>0.f)&(depth<geo::Garden::nearLimit*1.e-6f)))){
-                        if(!extended)extended=geo::Garden::forCamera(c,frames,true);
-                        stand=extended;
+                    if(garden){
+                        // Evaluate this after every other source of opaque
+                        // depth. The strict comparison rejects unordered lanes.
+                        auto* stand=garden;
+                        if(garden->foreground&&(geo::submerged::view.active||
+                           !all((depth>0.f)&(depth<geo::Garden::nearLimit*1.e-6f)))){
+                            if(!extended)extended=geo::Garden::forCamera(c,frames,true);
+                            stand=extended;
+                        }
+                        if(c.nearBody==0)leaf.remember(color,depth);
+                        bool splitMist=false;
+                        illuminated=illuminated+(1.f-illuminated)*leaf.bed;
+                        auto& resolve=foliage::flux;
+                        if(c.nearBody==0&&foliage::landEnabled()){
+                            resolve.screenMap=stand;
+                            resolve.resolve=[](const void* active,V p,F pixel,V& white,V& amber,const void* source){
+                                F radius=dot(p,p);
+                                const auto* crown=static_cast<const geo::Garden::CrownBeam*>(source);
+                                const float stop=crown?2.e7f:66.f;
+                                auto valid=(radius>.00000001f)&(radius<stop*stop);
+                                if(!any(valid))return;
+                                const auto& g=*static_cast<const geo::Garden*>(active);
+                                F r=sqrtF(sel(valid,radius,F(9216.f)));
+                                V dir=sel(valid,p*(1.f/r),V(0));
+                                if(g.brush.active&&g.brush.filled&&any(r<6.88f)){
+                                    F herb=g.brush.blocked(dir,r,pixel);
+                                    white=white*(1.f-sat(herb));
+                                }
+                                if(crown||g.dapple.active()){
+                                    std::pair<F,F> q{F(0),F(0)};
+                                    if(g.dapple.active())q=g.dapple.attenuationAt(dir,r,pixel);
+                                    if(crown)crown->receive(sel(valid,p,V(0)),r,pixel,q.first,q.second);
+                                    // Direct light follows the open share. Diffuse and
+                                    // transmitted light have their own transport.
+                                    white=white*(1.f-sat(q.first));
+                                    amber=amber*(1.f-sat(q.second));
+                                }
+                            };
+                        }
+                        stand->draw(x,y,lanes,d,width,color,depth,&frames[0],horizons[0].get(),&illuminated,&splitMist);
+                        if(!animals||c.nearBody!=0)resolve.resolve=nullptr;
+                        if(c.nearBody==0)leaf.resolve(depth);
+                        if(splitMist)stand->dapple.passage(d,depth,color,leaf);
                     }
-                    if(c.nearBody==0)leaf.remember(color,depth);
-                    bool splitMist=false;
-                    illuminated=illuminated+(1.f-illuminated)*leaf.bed;
-                    auto& resolve=foliage::flux;
-                    if(c.nearBody==0&&foliage::landEnabled()){
-                        resolve.screenMap=stand;
-                        resolve.resolve=[](const void* active,V p,F pixel,V& white,V& amber,const void* source){
-                            F radius=dot(p,p);
-                            const auto* crown=static_cast<const geo::Garden::CrownBeam*>(source);
-                            const float stop=crown?2.e7f:66.f;
-                            auto valid=(radius>.00000001f)&(radius<stop*stop);
-                            if(!any(valid))return;
-                            const auto& g=*static_cast<const geo::Garden*>(active);
-                            F r=sqrtF(sel(valid,radius,F(9216.f)));
-                            V dir=sel(valid,p*(1.f/r),V(0));
-                            if(g.brush.active&&g.brush.filled&&any(r<6.88f)){
-                                F herb=g.brush.blocked(dir,r,pixel);
-                                white=white*(1.f-sat(herb));
-                            }
-                            if(crown||g.dapple.active()){
-                                std::pair<F,F> q{F(0),F(0)};
-                                if(g.dapple.active())q=g.dapple.attenuationAt(dir,r,pixel);
-                                if(crown)crown->receive(sel(valid,p,V(0)),r,pixel,q.first,q.second);
-                                // Direct light follows the open share. Diffuse and
-                                // transmitted light have their own transport.
-                                white=white*(1.f-sat(q.first));
-                                amber=amber*(1.f-sat(q.second));
-                            }
-                        };
-                    }
-                    stand->draw(x,y,lanes,d,width,color,depth,&frames[0],horizons[0].get(),&illuminated,&splitMist);
-                    if(!animals||c.nearBody!=0)resolve.resolve=nullptr;
-                    if(c.nearBody==0)leaf.resolve(depth);
-                    if(splitMist)stand->dapple.passage(d,depth,color,leaf);
+                    if(outcrops)outcrops->draw(frames[detailBody],horizons[detailBody].get(),x,y,d,width,color,depth,c.time);
+                    if(animals)animals->draw(frames,horizons[c.nearBody].get(),giant,weather[0].eclipse,
+                        bool(garden),x,y,d,width,color,depth,illuminated,leaf);
+                    if(animals&&garden&&c.nearBody==0)foliage::flux.resolve=nullptr;
+                    if(openings.grid)openings.draw(x,y,d,width,color,depth);
+                    if(hull){
+                        color=sel(hullDepth<depth,frontHull,color);
+                        depth=lo(hullDepth,depth);
+                    }else if(orbit)orbit->draw(x,y,d,width,color,depth);
+                    if(district)district->draw(x,y,d,width,color,depth,false,coverage);
                 }
-                if(outcrops)outcrops->draw(frames[detailBody],horizons[detailBody].get(),x,y,d,width,color,depth,c.time);
-                if(animals)animals->draw(frames,horizons[c.nearBody].get(),giant,weather[0].eclipse,
-                    bool(garden),x,y,d,width,color,depth,illuminated,leaf);
-                if(animals&&garden&&c.nearBody==0)foliage::flux.resolve=nullptr;
-                if(openings.grid)openings.draw(x,y,d,width,color,depth);
-                if(hull){
-                    color=sel(hullDepth<depth,frontHull,color);
-                    depth=lo(hullDepth,depth);
-                }else if(orbit)orbit->draw(x,y,d,width,color,depth);
-                if(district)district->draw(x,y,d,width,color,depth,false,coverage);
-                }
-            }
 // civ{
-            // An older building or ship that fills the whole packet ends it early (enclosed, sealed). What we have built may stand in front of it, so it is still asked, up to that depth.
-            if(civold_ground::behind()&&!boxed&&!inside&&city&&!city.gas&&(sealed||enclosed)){const F was=depth;city.draw(frames[city.body],horizons[city.body].get(),d,width,pixel,color,depth,held);illuminated=sel(depth<was,F(0),illuminated);}
+                // An older building or ship that fills the whole packet ends it early (enclosed, sealed). What we have built may stand in front of it, so it is still asked, up to that depth.
+                if(civold_ground::behind()&&!boxed&&!inside&&city&&!city.gas&&(sealed||enclosed)){const F was=depth;city.draw(frames[city.body],horizons[city.body].get(),d,width,pixel,color,depth,held);illuminated=sel(depth<was,F(0),illuminated);}
 // civ}
-            if(!inside){
-                if(system&&(members==~0u?(system->extent.row(y)&&system->extent.packet(x)):!!(members&32u)))system->draw(x,y,d,width,color,depth);
-                if((members&64u)&&points.count)points.draw(x,y,d,color,depth);
-                if((members&128u)&&convoy){                                             // PERI_TRAFFIC: ships on their way between the places (traffic.hpp)
-                    constexpr int many=int(sizeof(F)/sizeof(float));const bool some=members!=~0u||convoys->touches(x,x+many,y,y+1);
-                    if(some){alignas(64) float o[4][many];const V was=color*color;std::memcpy(o[0],&was.x,sizeof o[0]);std::memcpy(o[1],&was.y,sizeof o[1]);std::memcpy(o[2],&was.z,sizeof o[2]);std::memcpy(o[3],&depth,sizeof o[3]);
-                        if(peri::traffic::draw(*convoy,x,y,many,o[0],o[1],o[2],o[3])){V now(0);F far;std::memcpy(&now.x,o[0],sizeof o[0]);std::memcpy(&now.y,o[1],sizeof o[1]);std::memcpy(&now.z,o[2],sizeof o[2]);std::memcpy(&far,o[3],sizeof o[3]);
-                            const auto changed=(now.x<was.x)|(was.x<now.x)|(now.y<was.y)|(was.y<now.y)|(now.z<was.z)|(was.z<now.z);color=sel(changed,V(sqrtF(now.x),sqrtF(now.y),sqrtF(now.z)),color);illuminated=sel(far<depth,F(0),illuminated);depth=far;}}
-                }
-                if(skyline&&!sealed)skyline->draw(x,y,d,width,color,depth,&illuminated,c.nearBody==0?&leaf:nullptr);
-                if(tether){
-                    // Coverage belongs to its receiver. A nearer opaque
-                    // car, cable or landing still needs its own weather.
-                    const F prior=depth;
-                    tether->draw(x,y,d,width,color,depth,cabin?&*cabin:nullptr);
-                    illuminated=sel(depth<prior,F(0),illuminated);
-                }
+                if(!inside){
+                    if(system&&(members==~0u?(system->extent.row(y)&&system->extent.packet(x)):!!(members&32u)))system->draw(x,y,d,width,color,depth);
+                    if((members&64u)&&points.count)points.draw(x,y,d,color,depth);
+                    if((members&128u)&&convoy){                                             // PERI_TRAFFIC: ships on their way between the places (traffic.hpp)
+                        constexpr int many=int(sizeof(F)/sizeof(float));const bool some=members!=~0u||convoys->touches(x,x+many,y,y+1);
+                        if(some){alignas(64) float o[4][many];const V was=color*color;std::memcpy(o[0],&was.x,sizeof o[0]);std::memcpy(o[1],&was.y,sizeof o[1]);std::memcpy(o[2],&was.z,sizeof o[2]);std::memcpy(o[3],&depth,sizeof o[3]);
+                            if(peri::traffic::draw(*convoy,x,y,many,o[0],o[1],o[2],o[3])){V now(0);F far;std::memcpy(&now.x,o[0],sizeof o[0]);std::memcpy(&now.y,o[1],sizeof o[1]);std::memcpy(&now.z,o[2],sizeof o[2]);std::memcpy(&far,o[3],sizeof o[3]);
+                                const auto changed=(now.x<was.x)|(was.x<now.x)|(now.y<was.y)|(was.y<now.y)|(now.z<was.z)|(was.z<now.z);color=sel(changed,V(sqrtF(now.x),sqrtF(now.y),sqrtF(now.z)),color);illuminated=sel(far<depth,F(0),illuminated);depth=far;}}
+                    }
+                    if(skyline&&!sealed)skyline->draw(x,y,d,width,color,depth,&illuminated,c.nearBody==0?&leaf:nullptr);
+                    if(tether){
+                        // Coverage belongs to its receiver. A nearer opaque
+                        // car, cable or landing still needs its own weather.
+                        const F prior=depth;
+                        tether->draw(x,y,d,width,color,depth,cabin?&*cabin:nullptr);
+                        illuminated=sel(depth<prior,F(0),illuminated);
+                    }
 // line{
-                if(thread&&!cabin&&!trunk&&!lineInFront)thread->draw(x,y,d,color,depth,charts.lens[0]);
+                    if(thread&&!cabin&&!trunk&&!lineInFront)thread->draw(x,y,d,color,depth,charts.lens[0]);
 // line}
 // cable{
-                if(trunk&&!boxed&&(sealed||enclosed)){const F was=depth;trunk.draw(d,width,color,depth);illuminated=sel(depth<was,F(0),illuminated);}
+                    if(trunk&&!boxed&&(sealed||enclosed)){const F was=depth;trunk.draw(d,width,color,depth);illuminated=sel(depth<was,F(0),illuminated);}
 // cable}
-            }
-            unsigned given=0;                                       // worlds whose town light is in the pixel
-            auto atmosphere=[&](int i,F dust){
-                const int id=active[i].id;
-                if(id==1||!touches(i))return;
-                if(city.farther())city.under(id,c.nearBody,given,d,width,color,depth);
-                ephemeris::Scope scope(id,c.preciseTime());
-                const V ray=charts.lens[id].turn(d);
-                if(id==2){if(cloud)cloud->draw(x,y,ray,width,color,depth);return;}
-                const F lit=sel(depth<farT,F(1),dust);
-                V ion(0);
-                if(id==4&&curtains)ion=curtains->draw(x,y,ray,depth,color);
-                F accounted=id==c.nearBody?illuminated:F(0);
-                if(id==0&&!garden){
-                    F bed=foliage::flux.surface(depth);
-                    accounted=accounted+(1.f-accounted)*bed;
                 }
-                nightglow::Transfer path{weather[id],id==0?oxygen:0.f,id==0&&any(bank.area>0.f)?&bank:nullptr};
-                if(id==0&&id==c.nearBody&&(garden||leaf.hasRim||leaf.hasStreet)&&
-                    leaf.transport(path,&marine,*charts.lens[id].cam,ray,width,color,depth,dust,accounted,x,y,farT))return;
-                path.apply(ray,depth,width,color,lit,&marine,charts.lens[id].cam,x,y,accounted);
-                if(id==4&&curtains)color=aurora::Curtains::illuminate(color,ion);
-                if(id==4&&suspended.on)suspended.apply(d,depth,width,color);
-                if(((id==4&&glacierRim)||(id==3&&volcanicRim))&&leaf.hasRim){
-                    // The terrain sees only the short column to the crest.
-                    // Preserve the full slant path through volcanic dust
-                    // or ice haze for the exposed photosphere until here.
-                    // Keep the original result under a nearer occluder.
-                    auto open=(leaf.area>0.f)&(depth>leaf.terrain);
-                    if(any(open)){
-                        F stop=sel(open,leaf.terrain,F(0));
-                        V ice=sel(open,leaf.frontBed,V(0));
-                        V local=ray;
-                        if(horizons[id]&&frames[id].altitude<=105000.f)
-                            local=coveredIce(ray,V(frames[id].up),width,leaf.area);
-                        V glow(0);
-                        if(id==4&&curtains)glow=curtains->draw(x,y,local,stop,ice);
-                        path.apply(local,stop,width,ice,F(1),&marine,charts.lens[id].cam,x,y,F(0));
-                        if(id==4&&curtains)ice=aurora::Curtains::illuminate(ice,glow);
-                        if(id==4&&suspended.on)suspended.apply(local,stop,width,ice);
-                        color=sel(open,footprint::Detector::partition(ice,color,leaf.area),color);
-                        depth=sel(open&(leaf.area>.5f),stop,depth);
+                unsigned given=0;                                       // worlds whose town light is in the pixel
+                auto atmosphere=[&](int i,F dust){
+                    const int id=active[i].id;
+                    if(id==1||!touches(i))return;
+                    if(city.farther())city.under(id,c.nearBody,given,d,width,color,depth);
+                    ephemeris::Scope scope(id,c.preciseTime());
+                    const V ray=charts.lens[id].turn(d);
+                    if(id==2){if(cloud)cloud->draw(x,y,ray,width,color,depth);return;}
+                    const F lit=sel(depth<farT,F(1),dust);
+                    V ion(0);
+                    if(id==4&&curtains)ion=curtains->draw(x,y,ray,depth,color);
+                    F accounted=id==c.nearBody?illuminated:F(0);
+                    if(id==0&&!garden){
+                        F bed=foliage::flux.surface(depth);
+                        accounted=accounted+(1.f-accounted)*bed;
                     }
-                }
-            };
-            for(int i=n-1;i>=front;i--)atmosphere(i,0);
-            const bool ringFrame=ephemeris::enabled()&&observer!=1&&(gas||disc);
-            if(ringFrame)ephemeris::bind(1,c.preciseTime());
-            const V ringRay=(gas||disc)?charts.lens[1].turn(d):d;
-// civ{
-            if(city)city.drawGas(d,width,color,depth);                  // before cloud and rings: both are put in front of us by depth
-            if(green){
-                city.greenLight(d,depth);const auto lampsHere=metropolis::LampScope::current;metropolis::LampScope own(lampsHere.owner,lampsHere.sample,0);
-                geo::Garden::afloat=true;green->draw(x,y,lanes,d,width,color,depth);geo::Garden::afloat=false;
-            }
-// civ}
-            Limb limb(depth);
-            if(gas&&!withinClouds){
-                if(disc)limb.behind(ringView,ringRay,width,color,depth);
-                giant.integrate(beam,jove,x,y,ringRay,width,color,depth);
-            }
-            F dust=0;
-            if(disc){
-                const F near=rings(ringView,ringRay,color,depth,width,lo(depth,limb.stop));
-                dust=near+(1-near)*limb.alpha;
-            }
-            const F beforeGas=depth;if(gas&&withinClouds)giant.integrate(beam,jove,x,y,ringRay,width,color,depth);const F behindGas=depth;
-            if(ringFrame)ephemeris::bind(observer,c.preciseTime());
-            if(lineInFront)thread->draw(x,y,d,color,depth,charts.lens[0]);
-            if(cableFront&&trunk.fill)trunk.finish(color,depth);
-            for(int i=front-1;i>=0;i--)atmosphere(i,dust);
-            if(eruptions){const int id=eruptions->body();eruptions->draw(x,y,d,width,depth,color,weather[id],marine,*charts.lens[id].cam);}
-            if(lofted&&detailBody==3)lofted->molten(x,y,d,width,color,depth);
-            if(lofted)lofted->draw(x,y,d,width,color,depth);
-            // Clip the local mist against opaque depth, then composite
-            // it in front of the distant air on both sides of the horizon.
-            coast.transport(x,y,d,depth,color);
-            quay.transport(x,y,d,depth,color);
-            if(haze){
-                const auto& hall=weather[0].indoors;const F still=hall.any()?hall.inside(charts.lens[0].turn(d),F(0))*hall.inside(charts.lens[0].turn(d),depth*.9999f):F(0);
-                if(!all(still>0.f)){const V clear=color;haze->draw(x,y,d,width,color,depth,garden?&leaf:nullptr);if(any(still>0.f))color=sel(still>0.f,clear,color);}
-            }
-            if(showers)showers->draw(x,y,lanes,d,width,color,depth,garden?&leaf:nullptr);
-            if(skyline&&!skyline->wings.field.light.empty())skyline->wings.apply(color,x,y);
-// civ{
-            if(city){
-                const auto through=[&](V& seen,F far){                  // the air between us and something of the city at this distance; no leaves: they are in the picture already
-                    if(gas&&withinClouds&&city.gasVeil()){F z=far;giant.integrate(beam,jove,x,y,ringRay,width,seen,z);}
-                    if(!city.veilAir())return;
-                    const int id=city.body;for(int i=0;i<n;++i)if(active[i].id==id&&id!=1&&id!=2&&touches(i)){
-                        ephemeris::Scope scope(id,c.preciseTime());nightglow::Transfer{weather[id],id==0?oxygen:0.f}.apply(charts.lens[id].turn(d),far,width,seen,F(1),&marine,charts.lens[id].cam,x,y,F(0),F(0));
-                        if(id==4&&suspended.on)suspended.apply(d,far,width,seen);}
-                    coast.transport(x,y,d,far,seen);quay.transport(x,y,d,far,seen);
-                    if(haze)haze->draw(x,y,d,width,seen,far,nullptr);
-                    if(showers)showers->draw(x,y,lanes,d,width,seen,far,nullptr);
+                    nightglow::Transfer path{weather[id],id==0?oxygen:0.f,id==0&&any(bank.area>0.f)?&bank:nullptr};
+                    if(id==0&&id==c.nearBody&&(garden||leaf.hasStreet)&&
+                       leaf.transport(path,&marine,*charts.lens[id].cam,ray,width,color,depth,dust,accounted,x,y,farT,obscured))return;
+                    path.apply(ray,depth,width,color,lit,&marine,charts.lens[id].cam,x,y,accounted,obscured);
+                    if(id==4&&curtains)color=aurora::Curtains::illuminate(color,ion);
+                    if(id==4&&suspended.on)suspended.apply(d,depth,width,color);
                 };
-                civcitydraw::landFrame=&frames[city.body];city.veil(d,width,color,gas&&withinClouds&&city.gasVeil()?sel(depth<behindGas,depth,beforeGas):depth,through);city.air(d,width,color,depth);}if(city.farther())city.distant(d,width,color,depth,given);      // PERI_CIV_POINTS
+                for(int i=n-1;i>=front;i--)atmosphere(i,0);
+                const bool ringFrame=ephemeris::enabled()&&observer!=1&&(gas||disc);
+                if(ringFrame)ephemeris::bind(1,c.preciseTime());
+                const V ringRay=(gas||disc)?charts.lens[1].turn(d):d;
+// civ{
+                if(city)city.drawGas(d,width,color,depth);                  // before cloud and rings: both are put in front of us by depth
+                if(green){
+                    city.greenLight(d,depth);const auto lampsHere=metropolis::LampScope::current;metropolis::LampScope own(lampsHere.owner,lampsHere.sample,0);
+                    geo::Garden::afloat=true;green->draw(x,y,lanes,d,width,color,depth);geo::Garden::afloat=false;
+                }
 // civ}
-            between::store(x,y,depth,c.w-x);
-            iris.capture(rgb+((y-y0)*stride+x-left)*3,ember.open?ember.develop(iris,color,depth,x,y,std::min(16,c.w-x)):color,x,y,std::min(16,c.w-x),ember.open);
+                Limb limb(depth);
+                if(gas&&!withinClouds){
+                    if(disc)limb.behind(ringView,ringRay,width,color,depth);
+                    giant.integrate(beam,jove,x,y,ringRay,width,color,depth);
+                }
+                F dust=0;
+                if(disc){
+                    const F near=rings(ringView,ringRay,color,depth,width,lo(depth,limb.stop));
+                    dust=near+(1-near)*limb.alpha;
+                }
+                const F beforeGas=depth;if(gas&&withinClouds)giant.integrate(beam,jove,x,y,ringRay,width,color,depth);const F behindGas=depth;
+                if(ringFrame)ephemeris::bind(observer,c.preciseTime());
+                if(lineInFront)thread->draw(x,y,d,color,depth,charts.lens[0]);
+                if(cableFront&&trunk.fill)trunk.finish(color,depth);
+                for(int i=front-1;i>=0;i--)atmosphere(i,dust);
+                if(eruptions){const int id=eruptions->body();eruptions->draw(x,y,d,width,depth,color,weather[id],marine,*charts.lens[id].cam);}
+                if(lofted&&detailBody==3)lofted->molten(x,y,d,width,color,depth);
+                if(lofted)lofted->draw(x,y,d,width,color,depth);
+                // Clip the local mist against opaque depth, then composite
+                // it in front of the distant air on both sides of the horizon.
+                coast.transport(x,y,d,depth,color);
+                quay.transport(x,y,d,depth,color);
+                if(haze){
+                    const auto& hall=weather[0].indoors;const F still=hall.any()?hall.inside(charts.lens[0].turn(d),F(0))*hall.inside(charts.lens[0].turn(d),depth*.9999f):F(0);
+                    if(!all(still>0.f)){const V clear=color;haze->draw(x,y,d,width,color,depth,garden?&leaf:nullptr);if(any(still>0.f))color=sel(still>0.f,clear,color);}
+                }
+                if(showers)showers->draw(x,y,lanes,d,width,color,depth,garden?&leaf:nullptr);
+                if(skyline&&!skyline->wings.field.light.empty())skyline->wings.apply(color,x,y);
+// civ{
+                if(city){
+                    const auto through=[&](V& seen,F far){                  // the air between us and something of the city at this distance; no leaves: they are in the picture already
+                        if(gas&&withinClouds&&city.gasVeil()){F z=far;giant.integrate(beam,jove,x,y,ringRay,width,seen,z);}
+                        if(!city.veilAir())return;
+                        const int id=city.body;for(int i=0;i<n;++i)if(active[i].id==id&&id!=1&&id!=2&&touches(i)){
+                            ephemeris::Scope scope(id,c.preciseTime());nightglow::Transfer{weather[id],id==0?oxygen:0.f}.apply(charts.lens[id].turn(d),far,width,seen,F(1),&marine,charts.lens[id].cam,x,y,F(0),F(0));
+                            if(id==4&&suspended.on)suspended.apply(d,far,width,seen);}
+                        coast.transport(x,y,d,far,seen);quay.transport(x,y,d,far,seen);
+                        if(haze)haze->draw(x,y,d,width,seen,far,nullptr);
+                        if(showers)showers->draw(x,y,lanes,d,width,seen,far,nullptr);
+                    };
+                    civcitydraw::landFrame=&frames[city.body];city.veil(d,width,color,gas&&withinClouds&&city.gasVeil()?sel(depth<behindGas,depth,beforeGas):depth,through);city.air(d,width,color,depth);}if(city.farther())city.distant(d,width,color,depth,given);      // PERI_CIV_POINTS
+// civ}
+                V display=ember.open?ember.develop(iris,color,depth,x,y,countLanes,path.area()):
+                                     iris.develop(color,x,y,countLanes,path.area());
+                return {display,depth};
+            };
+            const auto view=apertureSum.observe(color,depth,transport,
+                leaf,illuminated,foliage::flux,geo::submerged::view,held,icy);
+            between::store(x,y,view.depth(),c.w-x);
+            iris.capture(rgb+((y-y0)*stride+x-left)*3,view,countLanes);
         }
     }
     }

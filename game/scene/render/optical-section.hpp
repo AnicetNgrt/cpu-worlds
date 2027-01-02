@@ -107,6 +107,15 @@ public:
             return q;
         });
     }
+    // Only the terminal operator receives the physical path. Its return
+    // can depend nonlinearly on depth, the medium or incident radiance.
+    // In particular a path may open a second angular tree.
+    template<class Visit> void each(Visit visit)const{
+        for(const auto& part:cells){
+            const double a=area(part.boundary);
+            if(a>0.)visit(part.value,a);
+        }
+    }
     std::size_t leaves()const{return cells.size();}
 };
 }

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <limits>
 #include <random>
+#include <type_traits>
 
 int main(){
     using namespace peri;
@@ -57,6 +58,51 @@ int main(){
         const auto result=aperture.read();
         for(int i=0;i<16;i++){
             assert(std::abs(result.z.v[i]-std::sqrt(power))<1e-6);
+            ++samples;
+        }
+    }
+    // The effect is deliberately unknown to the detector. It must see
+    // individual stops and may be nonlinear in intensity and distance.
+    static_assert(!std::is_constructible_v<Detector::Reading,Detector::Terminal>);
+    const auto effect=[](float c,float z){
+        const float water=std::exp(-.03f*z);
+        return (c*c+.2f)*water+.09f;
+    };
+    for(int trial=0;trial<1024;trial++){
+        Detector aperture;
+        F near,far;
+        for(int i=0;i<16;++i){
+            near.v[i]=i?float(rng()%17)/16.f:0.f;
+            far.v[i]=i?float(rng()%17)/16.f:0.f;
+        }
+        aperture.project({V(.25f),F(0)},near,F(1),F(0),F(2));
+        aperture.project({V(4.f),F(0)},far,F(0),F(1),F(15));
+        aperture.background(V(3.f),F(40));
+        F total=0.f;
+        int localState=42;
+        const F first=sel(near>.99999f,F(2),sel(far>.99999f,F(15),F(40)));
+        auto image=aperture.observe(aperture.read(),first,[&](const Detector::Path& leg){
+            assert(localState==42);
+            ++localState;
+            total=total+leg.weight;
+            V value=leg.colour;
+            for(int i=0;i<16;i++){
+                if(leg.weight.v[i]==0.f)continue;
+                const float d=leg.depth.v[i];
+                const float cover=d==2.f?0.f:d==15.f?near.v[i]:near.v[i]+(1.f-near.v[i])*far.v[i];
+                assert(std::abs(leg.obscured.v[i]-cover)<1.e-6f);
+                value.x.v[i]=effect(value.x.v[i],d);
+                value.z.v[i]=value.x.v[i];
+            }
+            return Detector::Terminal{value,leg.depth};
+        },localState);
+        assert(localState==43);
+        for(int i=0;i<16;i++){
+            const double a=near.v[i],b=(1.-a)*far.v[i];
+            const auto term=[&](float c,float z){const double v=effect(c,z);return v*v;};
+            const double expected=std::sqrt(a*term(.5f,2.f)+b*term(2.f,15.f)+(1.-a-b)*term(3.f,40.f));
+            assert(std::abs(image.colour().x.v[i]-expected)<.000003);
+            assert(std::abs(total.v[i]-1.f)<1.e-6f);
             ++samples;
         }
     }
