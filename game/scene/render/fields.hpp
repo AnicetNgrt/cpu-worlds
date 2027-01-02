@@ -1207,7 +1207,9 @@ struct Frame {
     float trunkImmersion=0.f;
     int id;
     float r,eye,altitude,raw,level,clearance,low,high;
-    float deep=0.f;bool isled=false;      // deep: raw without an island; the strata start from it
+    float deep=0.f;      // Raw height of the old sea floor, before any island.
+    float islandShare=0.f;
+    float inheritedBlock()const{return layers[10].origin*(1.f-islandShare);}
     Vec up;
     float projection=0.f;
     // Source wavelengths are calibrated in metres per conical sample.
@@ -1440,7 +1442,7 @@ struct Frame {
 #if defined(PART_FRAME)||defined(PART_LOFT)
     {
         id=rooting?0:which;
-        offshore2=0.f;offshoreFocus2=0.f;isled=false;localSea={};
+        offshore2=0.f;offshoreFocus2=0.f;islandShare=0.f;localSea={};
         quadratics=false;
         const double radius=planets[id][0]*1.e6;
         double len=std::sqrt(x*x+y*y+z*z);
@@ -1726,9 +1728,9 @@ struct Frame {
         // A thin layer above that rock must not move any wet contact.
         if(id==0&&isles::on()){const double foot[3]={x*scale,y*scale,z*scale};F head=F(float(built-7790.)),sand=0;
             const F got=isles::raise<false>(foot,V(0.f),F(0.f),head,nullptr,sand);
-            if(any(got>0.f)){isled=true;float one[sizeof(F)/4];std::memcpy(one,&head.v,sizeof one);built=7790.+double(one[0]);surface=std::clamp(built,sea,surfaceCeiling);bedOffset=float(built-surface);}
+            if(any(got>0.f)){islandShare=got.v[0];float one[sizeof(F)/4];std::memcpy(one,&head.v,sizeof one);built=7790.+double(one[0]);surface=std::clamp(built,sea,surfaceCeiling);bedOffset=float(built-surface);}
         }
-        if(id==0&&relief::on()&&plates::pelagos().bed&&!isled){
+        if(id==0&&relief::on()&&plates::pelagos().bed&&!islandShare){
             const double free=basin::ramp(1.-2.*valleyShare);
             if(free>0.){
                 V guide(valley.tilt),none(0.f),whole(valley.tilt),beds(0.f);for(int k=2;k<=7;k++)guide=guide+V(layers[k].gradient)*(k>2?float(crust.amplitude):1.f);
@@ -1745,7 +1747,7 @@ struct Frame {
         // original phases. There is no mantle on a submerged contact.
         if(id==0){
             double rests=1.;      // loose stones lie where the ground is not a wall, as in planetSurface
-            const bool walls_=!isled&&plates::pelagos().bed;F wallFree(0.f);
+            const bool walls_=!islandShare&&plates::pelagos().bed;F wallFree(0.f);
             if(walls_){
                 if(ranges::enabled())lean.range(ranges::lie(0,x*scale,y*scale,z*scale));
                 lean.river(F(valleyKeep),V(valleySlope),F(valleyDelta),F(valleyOver));
@@ -1849,7 +1851,7 @@ struct Frame {
         if(id==4){const double q=(radius+surface)/len;iceSpot[0]=x*q;iceSpot[1]=y*q;iceSpot[2]=z*q;iceSpot[3]=surface;}
         level=float(surface);
         headroom=float(surface-8047.);
-        deep=float(ground-former);raw=float((isled?built:ground)*(1.-landSheet.inside)+(7790.+landSheet.ground())*landSheet.inside-surface);      // everything that asks for the depth under the camera means the island
+        deep=float(ground-former);raw=float((islandShare?built:ground)*(1.-landSheet.inside)+(7790.+landSheet.ground())*landSheet.inside-surface);      // everything that asks for the depth under the camera means the island
         low=float(sea-surface);high=float(surfaceCeiling-surface);
         lowResidual=id?0.f:float((sea-surface)-double(low));
         if(id==0&&jointbed::enabled){
@@ -3314,7 +3316,13 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
         if(any(got>0.f)){       // no river, lake bed or drowned channel of the old sea floor runs on through the island
             const F keep=1.f-got;dry=1.f-(1.f-dry)*keep;submerged=submerged*keep;
             if constexpr(!shading)riverCover=riverCover*keep;
-            if constexpr(shading){rock=rock*keep;oldClast=oldClast*keep;riverDepth=riverDepth*keep;riverWet=riverWet*keep;riverCover=riverCover*keep;riverRise=riverRise*keep;trunk=trunk*keep;immersed=immersed*keep;stream=stream*keep;}
+            if constexpr(shading){
+                // All observations of the old block share the support
+                // of its bed. A buried face cannot clear roots, catch
+                // snow or restore its normal above the new surface.
+                standing=standing*keep;foldWide=foldWide*keep;foldWorn=foldWorn*keep;
+                rock=rock*keep;oldClast=oldClast*keep;riverDepth=riverDepth*keep;riverWet=riverWet*keep;riverCover=riverCover*keep;riverRise=riverRise*keep;trunk=trunk*keep;immersed=immersed*keep;stream=stream*keep;
+            }
         }
     }
     if constexpr(shading)if(id==0){       // the sand of open shores; none where a river lays down its mud. Shell and coral by a warm sea, quartz and bits of shell by a cool one

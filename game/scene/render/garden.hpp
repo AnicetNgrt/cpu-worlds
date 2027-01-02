@@ -3680,7 +3680,8 @@ struct Garden {
         const float mown=smooth1(lawn*(layer==4?2.f:1.25f));
         if(withered&&lot>community::standing(barren,std::max({green*smooth1(lush*1.25f),mown,bank,green*smooth1(under*1.25f)})))return;
         // 1 on soil, 0 where a third of the ground is bare rock: moss there is no turf, and what lies on the rock never roots.
-        float soiled=1.f-smooth1(3.f*smooth1((site.layers[10].origin-.03f)*(1.f/.174f))*(1.f-site.riverCover));
+        const float block=site.inheritedBlock();
+        float soiled=1.f-smooth1(3.f*smooth1((block-.03f)*(1.f/.174f))*(1.f-site.riverCover));
         if(lawn>0.f){
             zone=std::max(zone,.34f*soiled*lawn);
             r.aridity=std::min(r.aridity,dry*(1.f-.45f*lawn));r.aridity+=(std::min(r.aridity,.10f)-r.aridity)*mown;
@@ -3689,7 +3690,7 @@ struct Garden {
             float h=above;
             // Salty dunes support grasses. Bare platform rock and its
             // immediate splash zone have nowhere to bury these roots.
-            const bool stony=site.layers[10].origin>.021f||site.layers[13].origin>.119f;
+            const bool stony=block>.021f||site.layers[13].origin*(1.f-site.islandShare)>.119f;
             if(stony&&!(fed>0.f||lawn>0.f))return;
             float drift=site.layers[11].origin+.481f*site.layers[9].origin;
             float seed=drift+.333f*site.layers[12].origin;
@@ -3729,8 +3730,8 @@ struct Garden {
         // A windfall can settle on a shallow rock shelf. When it
         // does, there is no living ground cover for the secondary
         // shoots, fungi or seed clusters at that site.
-        if(site.layers[10].origin>.03f){
-            float clast=smooth1((site.layers[10].origin-.03f)*(1.f/.174f));
+        if(block>.03f){
+            float clast=smooth1((block-.03f)*(1.f/.174f));
             float exposed=clast*(1.f-site.riverCover);
             float bed=population*(1.f-exposed);
             if(layer==3&&fallen(clump)){
@@ -3778,10 +3779,10 @@ struct Garden {
             float family=float(scalar(0,strain,m.phaseX-i,m.phaseY-j,m.phaseZ-k).h);
             float reservoir=.551f+.761f*marsh-.164f*dry-.237f*cliff-.564f*site.layers[9].origin+
                             .17f*site.layers[11].origin;
-            const float edge=site.layers[11].origin+.43f*site.layers[10].origin;
+            const float edge=site.layers[11].origin+.43f*block;
             if(!cohort(r,layer,survival,population,zone,edge,reservoir,family))return;
             zone=std::max(zone,soiled*std::max(.34f*std::max({lush,lawn,under}),layer==5?.18f*fed:0.f));      // a root of the turf lives: without vigour it had neither body nor heads
-        }else r.patchiness=site.layers[11].origin+.43f*site.layers[10].origin;
+        }else r.patchiness=site.layers[11].origin+.43f*block;
         r.zone=zone;r.marsh=marsh;r.height=elevation;r.aridity=landplants::asleep(site.up,r.aridity,drySeason);
         if(stoneOver(dir)){r.zone=-1.f;return;}
         r.up=site.up;
