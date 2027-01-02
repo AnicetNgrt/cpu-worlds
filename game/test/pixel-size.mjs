@@ -21,7 +21,7 @@ assert.equal(at(550).w,320)
 requestPixels(pilot,0)
 assert.equal(at(800),cfg)
 
-for(const w of [960,640,480,384,320,192]){
+for(const w of [1920,1280,960,768,640,480,384,320,192]){
   const c={}
   requestPixels(c,w)
   const frame=raster(c,cfg,1)
