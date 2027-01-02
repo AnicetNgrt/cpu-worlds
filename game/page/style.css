@@ -210,10 +210,10 @@ dd{text-align:right}
 #kinds{grid-template-columns:repeat(5,minmax(0,1fr))}
 #worlds button,#kinds button{padding-inline:0;min-width:0}
 @container (width < 228px){
-  #dayCycle svg,#go svg,nav [data-panel=help] svg,#compactRate{display:none}
+  #go svg,nav [data-panel=help] svg,#compactRate{display:none}
 }
 @container (width < 184px){
-  #go,.narrow nav button{padding-inline:1px}
+  .narrow #go,.narrow nav button{padding-inline:1px}
   #pixelSizes{grid-template-columns:1fr}
 }
 .short .brand,.short #paintMode,.short .wide{display:none}
@@ -275,7 +275,7 @@ dd{text-align:right}
 #runJumps{margin:2px 0 6px}
 #runRetry{outline:1px solid var(--dark);outline-offset:-3px}
 #runs details{margin-bottom:5px}
-#runs summary{text-decoration:underline;min-height:17px}
+#runs summary{text-decoration:underline;min-height:var(--tap);line-height:var(--tap)}
 #focusDetails{padding:3px 4px 4px;box-shadow:var(--sunken);background:var(--light);color:var(--dark)}
 #focusDetails details{margin-block:4px}
 #focusSteps,#focusMap{display:flex;align-items:center;justify-content:space-between;gap:4px}

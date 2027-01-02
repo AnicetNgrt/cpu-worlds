@@ -105,6 +105,9 @@ let cameraHistory=null;
 let megabits=0;
 let fps=0, decodeTime=0, lastUpdate=0;
 const keys=new Set(), joystick=new Set(), pushes=new Map();
+const touchControls=matchMedia('(pointer:coarse)');
+const cabinKeys={move:'WASD',exit:'Space',stay:'C',hurry:'Shift+W'};
+const cabinTouch={move:'Stick',exit:'Up',stay:'Down',hurry:'Boost + stick'};
 let collectReceipts=null;
 // Per-flight handles stay in this document's memory. Never put them into
 // a URL, browser storage, debug traces or peer metadata.
@@ -3325,17 +3328,17 @@ function update(f,now){
       state=dot(radial,planet.stormEye)>r*.99991?'Storm eye':'Cloud flight';
     }
   }
-  const cabin=f.deck;
+  const cabin=f.deck,{move,exit,stay,hurry}=touchControls.matches?cabinTouch:cabinKeys;
   const cue=cabin==='out'?'Exiting · Free flight':
     cabin==='boarding'?'Boarding · Look around':
-    cabin==='platform'?'Waiting for doors · WASD to fly':
-    typeof cabin==='string'&&cabin.startsWith('pickup')?'Boarding in '+cabin.slice(6)+' s · WASD to fly':
-    cabin==='open'?'Doors open · Space to exit':
-    cabin==='rail'?'WASD walk · Space to exit':
-    cabin==='lift'?'Space to exit · Shift+W to hurry to the gate':
-    cabin==='queue'?'Waiting for the gate · C to stay':
-    cabin==='next'?'Exit at next stop · C to stay':
-    Number.isFinite(cabin)?'Exit in '+cabin+' s · C to stay':'';
+    cabin==='platform'?'Waiting for doors · '+move+' to fly':
+    typeof cabin==='string'&&cabin.startsWith('pickup')?'Boarding in '+cabin.slice(6)+' s · '+move+' to fly':
+    cabin==='open'?'Doors open · '+exit+' to exit':
+    cabin==='rail'?move+' to walk · '+exit+' to exit':
+    cabin==='lift'?exit+' to exit · '+hurry+' to hurry':
+    cabin==='queue'?'Waiting for the gate · '+stay+' to stay':
+    cabin==='next'?'Exit at next stop · '+stay+' to stay':
+    Number.isFinite(cabin)?'Exit in '+cabin+' s · '+stay+' to stay':'';
   text($('mode'),cue||(focus?focus.name+' · ':'')+state);
   $('clearance').hidden=!planet;
   if(planet){
