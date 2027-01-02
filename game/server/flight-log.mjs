@@ -10,7 +10,7 @@ import {attach,detach,environment,updateSampling} from './flight-profile.mjs'
 
 const now=()=>performance.now()
 const controlKeys=new Set(('seq keys dx dy lookEdge lookMs zoom dayRate pause reset aurora carrier cave dest fleet follow forest habitat horizon jump kestrel lake land level ring river settlement shore site skyway spot surface terminal town '+
-  'guard surround pixelWidth pixelSamples edgePercent vms codecs codec keyframe loadMap bands paths elastic reuse delta merge movingColumns resizeRegions resizeTwelve halfMotion resizeTwentyFour').split(' '))
+  'guard surround workerReady metadata lateStrips pixelWidth pixelSamples edgePercent vms codecs codec keyframe loadMap bands paths elastic reuse delta merge movingColumns resizeRegions resizeTwelve halfMotion resizeTwentyFour').split(' '))
 const cameraKeys=('pos forward right up tanHalf speed heading near alt agl shutter mode sector outer place deck dayStamp target following world zoom zoomGoal zoomRange tanHalf0 zoomMax zoomLimit zoomWhy w h pixelSamples edgePercent').split(' ')
 const subset=(o,keys)=>Object.fromEntries(keys.filter(k=>o[k]!==undefined).map(k=>[k,o[k]]))
 const safeId=x=>typeof x==='string'&&/^[a-z0-9-]{1,48}$/.test(x)?x:undefined
@@ -53,9 +53,9 @@ export class Flight {
     this.journal.add({ms:now()-this.start,kind,...data})
   }
   input(msg,step){
-    if(msg.client){this.add('client',{ping:msg.ping,report:msg.client});return}
+    if(msg.client)this.add('client',{ping:msg.ping,report:msg.client})
     if(msg.ack!==undefined){
-      this.add('ack',{frame:msg.ack,pageOwn:msg.pageOwn,media:msg.media,age:this.client.ackDelay,
+      this.add('ack',{frame:msg.ack,shown:msg.shown,pageOwn:msg.pageOwn,media:msg.media,age:this.client.ackDelay,
         inflight:this.client.outstanding.length,limit:this.client.window})
     }
     const input={}
@@ -86,7 +86,7 @@ export class Flight {
     }
     this.add('camera',{frame:v.frame,view:n,batch:v.batch,seq:v.seq,cameraTime:v.t,waiting:x.at-x.asked,
       raw:camera.toString('base64'),state:this.state,settings:x.settings,options,
-      pose:subset(v,cameraKeys),source:v.retry?.frame})
+      pose:subset(v,cameraKeys),source:v.retry?.frame,sourceId:v.retry?.id})
     const s=this.journal.summary
     s.frames=++this.frames
     if(v.place)s.place=v.place
@@ -99,7 +99,9 @@ export class Flight {
       m[1]++;m[2]+=r.w*r.h;m[3]+=r.ms;m[4]=Math.max(m[4],r.ms)
       by.set(r.vm,m)
     }
+    const slowest=d.areas.reduce((a,b)=>a&&a.ms>b.ms?a:b,null)
     this.add('draw',{frame:x.v.frame,renderMs:d.ms,cpuMs:d.cpu,elapsed:now()-x.at,machines:[...by.values()],
+      slowest:slowest&&[slowest.vm,slowest.x,slowest.y,slowest.w,slowest.h,slowest.ms],
       areas:this.deep?d.areas.map(({vm,x,y,w,h,ms})=>[vm,x,y,w,h,ms]):undefined})
   }
   sent(v,bytes){
@@ -165,7 +167,8 @@ export class Flight {
         const span=Math.max(1,Math.ceil(data.length/240))
         for(let i=0;i<data.length;i+=span){
           const group=data.slice(i,i+span)
-          points.push([group.at(-1).time,Math.min(...group.map(x=>x.fps)),Math.max(...group.map(x=>x.max)),group.some(x=>x.deep)?1:0])
+          const worst=group.reduce((a,b)=>a.max>b.max?a:b)
+          points.push([group.at(-1).time,Math.min(...group.map(x=>x.fps)),worst.max,group.some(x=>x.deep)?1:0,worst.time])
         }
         send(this,{chart:msg.chart,points})
       }finally{this.loading=false}

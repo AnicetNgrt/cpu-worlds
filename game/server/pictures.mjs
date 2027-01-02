@@ -48,7 +48,7 @@ export class Pictures{
       if(still===replay.options.still)options.quality=replay.options.quality
     }
     const asked=now()
-    c.views.set(n,{v,still,cost,world,camera,options,asked,settings:c.log?.settings})
+    c.views.set(n,{v,still,cost,world,camera,options,asked,settings:v.retry?.settings??c.log?.settings})
     this.dealer.see(stream(c,0),n,options,world,camera)
     submitted(c,c.refly)
     if(c.turned){c.turned=false;this.dealer.hurry(stream(c,0))}
@@ -111,12 +111,21 @@ export class Pictures{
     if(!c)return
     if(id&3){pictures.wide++;return wide.came(c,id&3,frame,p.units)}
     const x=c.views.get(frame)
-    for(const n of c.works){if(n>frame)break;c.works.delete(n);c.views.delete(n);if(n<frame)pictures.lost++}
+    for(const n of c.works){
+      if(n>frame)break
+      if(n<frame){
+        pictures.lost++
+        c.log?.add('drop',{frame:c.views.get(n)?.v.frame,view:n,reason:'superseded'})
+      }
+      c.works.delete(n);c.views.delete(n)
+    }
     if(x?.at){const took=now()-x.at;c.made=c.made?.9*c.made+.1*took:took} // ms from its start until it is coded
     if(p.key)c.cut=false
     if(!x||!x.drawn||c.pause||c.socket.readyState!==1||c.cut&&!x.still||x.still&&c.socket.bufferedAmount>1e6){
       // The page does not get this one: the next it gets stands alone.
       pictures.passed++
+      c.log?.add('drop',{frame:x?.v.frame,view:frame,buffered:c.socket.bufferedAmount,
+        reason:!x?.drawn?'no picture':c.pause?'paused':c.socket.readyState!==1?'disconnected':c.cut?'waiting for keyframe':'backpressure'})
       if(!c.cut){c.cut=true;this.key(c)}
       return
     }
@@ -147,7 +156,10 @@ export class Pictures{
   }
   // The dealer stopped and starts again: it knows nobody, and what it held is gone.
   #lost(){
-    for(const c of this.players.values()){pictures.lost+=c.works.size;c.views.clear();c.works.clear();c.stops?.ids.clear()}
+    for(const c of this.players.values()){
+      c.log?.add('drop',{reason:'dealer restarted',count:c.works.size})
+      pictures.lost+=c.works.size;c.views.clear();c.works.clear();c.stops?.ids.clear()
+    }
     this.report={rows:[]}
     this.teams=new CameraTeams()
   }

@@ -9,6 +9,7 @@ import {gzip,gunzip} from 'node:zlib'
 import {promisify} from 'node:util'
 import {Readable} from 'node:stream'
 import {pipeline} from 'node:stream/promises'
+import {clip} from './flight-pack.mjs'
 
 const compress=promisify(gzip),decompress=promisify(gunzip)
 const day=86400000, GiB=2**30
@@ -104,14 +105,27 @@ export async function timeline(path){
 // The key travels only inside a same-origin POST body, never in the link,
 // metadata or an access log. An ID is not a capability. No upload or arbitrary
 // view can be played. A download can only contain that browser's own runs.
+let packing=0
 export async function download(req,res,root=folder){
   try{
     if(req.method!=='POST'||req.headers['content-type']!=='application/json'||
        req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')throw Error()
     let body=''
     for await(const b of req){body+=b;if(body.length>256)throw Error()}
-    const {book,id}=JSON.parse(body),path=shelf(book,root).path(id)
+    const {book,id,from}=JSON.parse(body),path=shelf(book,root).path(id)
     const s=await parsed(path+'/summary.json')
+    if(s.id!==id)throw Error()
+    if(from!==undefined){
+      if(packing>=2){res.writeHead(429).end();return}
+      packing++
+      try{
+        const {length,stream}=await clip(root,s,from,rows(path,0,s.chunks))
+        res.writeHead(200,{'Content-Type':'application/x-tar','Cache-Control':'private, no-store','Content-Length':length,
+          'Content-Disposition':'attachment; filename="replay-'+id+'-'+from+'.tar"'})
+        await pipeline(Readable.from(stream()),res)
+        return
+      }finally{packing--}
+    }
     res.writeHead(200,{'Content-Type':'application/octet-stream','Cache-Control':'private, no-store',
       'Content-Disposition':'attachment; filename="flight-'+id+'.jsonl.gz"'})
     async function* members(){

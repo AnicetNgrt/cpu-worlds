@@ -14,7 +14,7 @@ export async function* track(path,start,end,limit){
     if(row.ms>end)return
     if(row.kind==='palette'){
       let colors=palettes.get(row.id)
-      if(!colors)palettes.set(row.id,colors=[])
+      if(!colors||row.offset===0)palettes.set(row.id,colors=[])
       if(colors.length===row.offset)colors.push(...row.colors)
     }else if(row.kind==='settings'){
       latest=row.value
@@ -78,12 +78,22 @@ export function readyRetry(c,at){
 export function currentRetry(c,view){
   const r=c.refly,{row,camera,settings,colors}=r.next
   if(settings&&settings!==r.lastSettings){
-    sendNote(c,{look:{...settings,colors}})
+    // A rerun is itself recorded. Give these settings their own ID, distinct
+    // from every positive revision of the pilot's live controls.
+    c.retryRevision=(c.retryRevision??0)-1
+    const value={...settings,id:c.retryRevision}
+    if(colors&&r.palette!==colors){
+      for(let offset=0;offset<colors.length;offset+=360)
+        c.log.add('palette',{id:settings.palette,offset,colors:colors.slice(offset,offset+360)})
+      r.palette=colors
+    }
+    c.log.add('settings',{value,source:r.id})
+    sendNote(c,{look:{...value,colors}})
     r.lastSettings=settings
   }
   const v={...row.pose,name:view.name,me:view.me,t:view.t,batch:view.batch,world:view.world,
     version:view.version,bodies:view.bodies,peers:[],frame:0,seq:view.seq,
-    retry:{id:r.id,frame:row.frame,ms:row.ms,settings:settings?.id}}
+    retry:{id:r.id,frame:row.frame,ms:row.ms,settings:settings&&c.retryRevision}}
   return {v,camera,options:row.options}
 }
 export function submitted(c,r){
