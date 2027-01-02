@@ -83,6 +83,7 @@
 "kit/civ/structure/rooms.hpp": "places/cave-foundry/kit/civ/structure/rooms.hpp",
 "kit/civ/structure/skin.hpp": "places/rock-island/kit/civ/structure/skin.hpp",
 "kit/civ/structure/solid.hpp": "places/cave-foundry/kit/civ/structure/solid.hpp",
+"kit/civ/structure/spatial.hpp": "traffic/structure/spatial.hpp",
 "kit/civ/structure/steps.hpp": "places/cave-foundry/kit/civ/structure/steps.hpp",
 "kit/civ/structure/swift.hpp": "places/cave-foundry/kit/civ/structure/swift.hpp",
 "kit/civ/structure/town.hpp": "places/ice-city/kit/civ/structure/town.hpp",

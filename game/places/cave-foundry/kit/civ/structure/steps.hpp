@@ -1,4 +1,6 @@
 #pragma once
+#include <memory>
+#include <type_traits>
 #include <atomic>
 #include <algorithm>
 #include <atomic>
@@ -92,7 +94,14 @@ template<class E=Eight> struct Down {
 };
 #endif
 struct Forest;namespace swift {bool trace(const Forest&,int,const P&,const P&,double,Found&,bool,unsigned,bool);}
+struct Spatial;
 struct Forest {
+    std::shared_ptr<const Spatial> spatial;
+    int compiled=-1;
+    void compile(int which);
+    size_t indexBytes()const;
+    bool accelerate(int which,P o,P d,double from,Found& h,bool any,unsigned key)const;
+
     std::vector<Part> part;static inline bool bare=false;               // bare: leave out the stand-in leaves; the beds stay for real plants
     int add(Part p){if(bare)p.solid.erase(std::remove_if(p.solid.begin(),p.solid.end(),[](const Solid& s){return s.mat==Leaf;}),p.solid.end());finish(p);part.push_back(std::move(p));return int(part.size())-1;}
     Box3 bounds(const Copy& c)const{
@@ -201,7 +210,20 @@ struct Forest {
     bool wins(const Solid& s,const Found& h,const Way* w)const{if(!h.what)return s.kind==Tube;return sooner(w)?h.what->kind!=Tube:s.kind==Tube;}
 #endif
     // t stays the same number at every level, because the direction is scaled along with the ray.
-    bool trace(int which,P o,P d,double from,Found& h,bool any=false,unsigned key=1,const Way* up=nullptr,[[maybe_unused]] bool root=false)const{      // root: rays that scatter, see swift.hpp
+    bool trace(int which,P o,P d,double from,Found& h,bool any=false,unsigned key=1,const Way* up=nullptr,[[maybe_unused]] bool root=false)const{
+#ifdef __AVX2__
+        if(which==compiled&&!any&&!up&&!h.hit&&!h.what&&from>=0&&h.t>from)return accelerate(which,o,d,from,h,false,key);
+#endif
+        return traceBase(which,o,d,from,h,any,key,up,root);
+    }
+    bool blocks(int which,P o,P d,double from,double far)const{
+        Found h;h.t=far;
+#ifdef __AVX2__
+        if(which==compiled&&from>=0&&far>from)return accelerate(which,o,d,from,h,true,1);
+#endif
+        return traceBase(which,o,d,from,h,true);
+    }
+    bool traceBase(int which,P o,P d,double from,Found& h,bool any=false,unsigned key=1,const Way* up=nullptr,[[maybe_unused]] bool root=false)const{      // root: rays that scatter, see swift.hpp
 #ifdef __AVX2__
         if(!part[size_t(which)].wide.empty())return swift::trace(*this,which,o,d,from,h,any,key,root);      // from inside such a tree swift::walk() goes on by itself, so up is never set here
 #endif
@@ -234,6 +256,8 @@ struct Forest {
     double stored(int which)const{return double(part[which].solid.size()+part[which].copy.size());}
     double shown(int which)const{double n=double(part[which].solid.size());for(const auto& c:part[which].copy)n+=shown(c.part);return n;}
 };
+#include "spatial.hpp"
+
 }
 #include "swift.hpp"
 namespace civ {
