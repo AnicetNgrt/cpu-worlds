@@ -78,6 +78,8 @@ node benchmark/flights/score-motion.mjs run1.json run2.json
 
 The report pools the actual gaps for all routes and for each movement type. A fully frozen route contributes one 10,000 ms gap. `excessFraction` counts only the part of each gap beyond 250 ms, divided by total motion time. `missedLegs` counts runs missing either direction. `lateDrivers` counts runs where input fell behind by over 50 ms. Keep these visible when deciding whether to repeat a measurement.
 
+`ageMs` measures input age when a new picture arrives. `onScreenAgeMs` measures the age of the picture visible at a random instant. Its clock starts at zero when motion begins and resets to the incoming picture's input age each time the display advances. During a freeze it keeps counting. `overOneSecondFraction` gives the fraction of time the visible input was over a second old.
+
 ## What a language must bring
 
 `ports/<language>/build.sh OUT` puts a program `player` and the settings `worker.json` into OUT. The program behaves like `player.cpp`:

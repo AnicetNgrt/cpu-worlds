@@ -69,6 +69,40 @@ export function score({id,start,inputs,shown,driverLag=0}){
     stalls:gaps.filter(d=>d>budget).length,excess:sum(gaps.map(d=>Math.max(0,d-budget)))}
 }
 
+// Sample at a random instant of motion, including the time a picture is
+// frozen. Across one gap the age rises at unit speed, so the gap contributes
+// one millisecond at every age between its two endpoints. Sweep those
+// endpoints to get exact wall-clock percentiles without a polling interval.
+function onScreen(rows){
+  const starts=[],ends=[]
+  let stale=0
+  for(const {gaps,ages} of rows)for(let i=0;i<gaps.length;i++){
+    const age=i?ages[i-1]:0,end=age+gaps[i]
+    starts.push(age)
+    ends.push(end)
+    stale+=Math.max(0,end-Math.max(age,1000))
+  }
+  starts.sort((a,b)=>a-b)
+  ends.sort((a,b)=>a-b)
+  const total=duration*rows.length
+  let i=0,j=0,at=0,time=0
+  const percentile=q=>{
+    const target=q*total
+    while(j<ends.length){
+      const open=starts[i]<=ends[j]
+      const next=open?starts[i]:ends[j],rate=i-j
+      const past=time+(next-at)*rate
+      if(rate&&past>=target)return at+(target-time)/rate
+      time=past;at=next
+      if(open)i++
+      else j++
+    }
+    return at
+  }
+  return {onScreenAgeMs:{p50:percentile(.5),p95:percentile(.95),p99:percentile(.99),worst:ends.at(-1)},
+    overOneSecondFraction:stale/total}
+}
+
 // Pool actual frame gaps. A percentile of per-route percentiles weights
 // a scene with two long frames the same as a scene with hundreds of frames.
 export function summarize(rows){
@@ -77,7 +111,7 @@ export function summarize(rows){
   const time=duration*rows.length
   return {runs:rows.length,routes:new Set(rows.map(r=>r.id)).size,frames:total('frames'),
     fps:1000*total('frames')/time,gapMs:stats(rows.flatMap(r=>r.gaps)),
-    ageMs:stats(rows.flatMap(r=>r.ages)),nearReversalMs:stats(rows.map(r=>r.nearReversal)),
+    ageMs:stats(rows.flatMap(r=>r.ages)),...onScreen(rows),nearReversalMs:stats(rows.map(r=>r.nearReversal)),
     returnMs:stats(rows.map(r=>r.firstReturn).filter(Number.isFinite)),
     missedLegs:rows.filter(r=>r.missed).length,noFinal:rows.filter(r=>r.settled===null).length,
     gapsOver250:total('stalls'),excessFraction:total('excess')/time,
