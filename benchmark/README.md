@@ -62,6 +62,22 @@ Each `turn-*` or `zoom-*` file contains eight lead cameras followed by 240 timed
 
 Use the ordinary 30-picture sample for comparisons with the other flights. Pass `TRACK 240` to the player to exercise a whole sequence. The player's per-picture costs help locate expensive views. For stutters measure the full ten-second window in the browser, including delays to the first movement and after the last new picture. Count each newly shown input once. Keep the time until a picture from the return leg arrives, including cases where it never arrives in the window.
 
+### Measuring stutters
+
+Save one JSON object per route and player, or an array of them. Use the same monotonic browser clock in milliseconds for `start`, send times and display times. The fields are
+
+- `id` from the motion recipe and `start` when movement begins
+- `inputs` in order, each `[sequence, routeTime, sentAt]`. Include 0, 5000 and 10000. Use increasing sequence numbers, including for any earlier warm-up inputs at route time zero.
+- `shown` in presentation order, each `[sequence, shownAt, repeat]`. Set `repeat` for a reused picture. Keep recording through the final hold.
+- Optional `driverLag`, the maximum input delay including skipped ticks.
+
+```sh
+node benchmark/flights/score-motion-test.mjs
+node benchmark/flights/score-motion.mjs run1.json run2.json
+```
+
+The report pools the actual gaps for all routes and for each movement type. A fully frozen route contributes one 10,000 ms gap. `excessFraction` counts only the part of each gap beyond 250 ms, divided by total motion time. `missedLegs` counts runs missing either direction. `lateDrivers` counts runs where input fell behind by over 50 ms. Keep these visible when deciding whether to repeat a measurement.
+
 ## What a language must bring
 
 `ports/<language>/build.sh OUT` puts a program `player` and the settings `worker.json` into OUT. The program behaves like `player.cpp`:
