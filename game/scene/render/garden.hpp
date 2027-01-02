@@ -1962,7 +1962,7 @@ struct Garden {
             // The coverage kernel extends over a fractional edge.
             // Retain its perspective UVs, then constrain contact and
             // shading depth to the actual primitive.
-            if constexpr(!std::is_same_v<Row,F>)n=lo(n,F(b.screen.order));
+            n=lo(n,F(b.screen.order));
             F metres=1.f/hi(.0000001f,n*cosRay);
             V p=ray*metres;
             auto& field=foliage::flux;
