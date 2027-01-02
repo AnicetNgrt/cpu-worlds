@@ -22,10 +22,11 @@ line.py report SECONDS         how well the last SECONDS went
 A run is one flight in one language on one VM. Its key names the C++ program, the language's own program and the
 flight. A run with an up-to-date key is never queued again, whatever else changes. All state is in one SQLite file.
 """
-import base64, collections, contextlib, fcntl, hashlib, http.client, http.server, json, math, os, random, re, resource, shutil, sqlite3, statistics, struct, subprocess, sys, tempfile, threading, time, urllib.parse, zlib
+import base64, collections, contextlib, fcntl, hashlib, http.client, http.server, json, math, os, pathlib, random, re, resource, shutil, sqlite3, statistics, struct, subprocess, sys, tempfile, threading, time, urllib.parse, zlib
 
 HOME = os.environ.get('CPUW_BENCH', os.path.expanduser('~/bench'))
 PORT = int(os.environ.get('CPUW_PORT', 8970))
+DOOR = PORT + 4  # the same queue once more: Boat makes one key for each port, and the one of PORT goes when nobody comes there any more
 NEXT = 'CPUW_NEXT' in os.environ  # this is the next line.py, which a few VMs try, see TRY
 GAME = ['benchmark/build.py', 'benchmark/player.cpp', 'game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]
 LANGUAGES = {  # what each program is made of; every one starts again when C++ changes
@@ -898,6 +899,10 @@ class Queue(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def log_request(self, *a):  # of every answer
+        if self.server.server_port == PORT and not NEXT:
+            pathlib.Path(f'{HOME}/old-door').touch()  # its time says when somebody last came to PORT
+
     def answer(self, body, code=200, kind='application/json'):
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
@@ -1544,7 +1549,8 @@ if __name__ == '__main__':
                 f.write(GIVE.format(HOME) + public + '\n')
         http.server.ThreadingHTTPServer.request_queue_size = 1024
         http.server.ThreadingHTTPServer.daemon_threads = True
-        threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Queue).serve_forever, daemon=True).start()
+        for port in (PORT,) if NEXT else (PORT, DOOR):
+            threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1', port), Queue).serve_forever, daemon=True).start()
         if not NEXT:
             threading.Thread(target=save, daemon=True).start()
         of = ''
