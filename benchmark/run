@@ -364,7 +364,8 @@ class Releases:
         languages = languages_of(private)
         for c in checks:
             if f"{c['commit']}.ask" in files:
-                self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {**{k: c[k] for k in ('commit', 'passed', 'flown', 'of', 'died', 'once', 'notes', 'cost', 'against', 'asked', 'answered')}, 'languages': {l: self.built.get(f"{l} {c['commit']}", [None])[0] for l in languages}, **(c['pictures'] or {})}, files)
+                if c['pictures'] or not c['against'] or f"{c['commit']}.json" not in files:  # the queue forgets the lists of pictures of an old version, its answer keeps them
+                    self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {**{k: c[k] for k in ('commit', 'passed', 'flown', 'of', 'died', 'once', 'notes', 'cost', 'against', 'asked', 'answered')}, 'languages': {l: self.built.get(f"{l} {c['commit']}", [None])[0] for l in languages}, **(c['pictures'] or {})}, files)
                 if (c['passed'] is None or c['passed'] and c['answered'] > time.time() - REST) and c['against'] and not (c['pictures'] and c['pictures']['pictures'].get('over', True)) and c['commit'] not in self.compared:  # the pictures of older ones may be gone
                     self.begin(f"sheets {c['commit']}", self.sheets, private, c['commit'], c['against'])
                     self.compared.add(c['commit'])
@@ -537,7 +538,7 @@ class Keeper:
     """Keeps as many VMs at work as the work needs."""
 
     def __init__(self):
-        self.step, self.since, self.quiet, self.low, self.told = len(STEPS) - 1, 0, None, 0, ''  # quiet: stolen() without us; low: since when too few VMs work
+        self.step, self.since, self.quiet, self.low, self.told = len(STEPS) - 1, 0, None, 0, None  # told: the alarm that the page shows, None: not known, a keeper before this one may have set it; quiet: stolen() without us; low: since when too few VMs work
         self.made, self.away, self.hosts, self.mute, self.leaving = [], {}, set(), set(), set()  # mute: whose worker never asked for work
         self.first = None  # the version of the round while it has first runs to do
         self.most = 0  # how many VMs were wanted when it looked last
