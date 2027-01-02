@@ -361,7 +361,9 @@ def brings(vm, how='ok'):
 
 olds, news = [f'o{i}' for i in range(20)], [f'fresh{i}' for i in range(20)]
 begin()
-assert goes(*olds) == [] and goes(*news[:2]) == news[:2], 'new VMs try it first'
+assert goes(*olds) == [] and goes(*news) == news[:line.BEGIN], 'new VMs try it first, but only a few: they take long'
+line.tools(next={**line.tools()['next'], 'at': time.time() - line.NEWS - 1})
+assert goes(*olds) == olds[:line.TRY - line.BEGIN], 'the other places are for those at work'
 begin(ago=line.NEWS + 1)
 assert goes(*olds) == olds[:line.TRY - 1] == goes(*olds) and goes(*news) == news[:1], 'then others too, but only a few, these stay with it, and one place is kept for a new one'
 assert [brings(vm) for vm in [*olds[:4], *olds[:4]]] == [None] * 8, 'it is not known to work before a new VM flew with it'

@@ -82,6 +82,7 @@ CHECKS = 20  # checked versions that are remembered. Their runs have the languag
 TRY = 5  # VMs at once that work with a new line.py and worker.py first. The new line.py runs beside the old one, which hands on to it what these VMs say. All others go on with the old ones
 TRIED = 1200  # seconds that these have to bring them. One of two new VMs has its first result by then in 99 of 100 cases, in 15 minutes in 90 to 95
 GOOD_RUNS = 5, 4  # so many good runs, from so many VMs, one of which at least was new. Else the old ones stay
+BEGIN = 2  # of them at most are new: they need 10 minutes for their first result, the others 6. With four new ones the trial of 2 January, 10:35, ran out of time
 NEWS = 120  # Only VMs that have flown nothing yet are taken in the first seconds: a fault in how a VM begins shows only there
 SILENT = 60  # seconds without a word until a run counts as lost,
 GONE = 180  # and until its VM is deleted
@@ -990,7 +991,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if self.path != '/next' or say.get('leaving') or me and (me['checker'] or me['back']) or next_['passed'] or not new and now < next_['at'] + NEWS:
             return False
         have, live, old = db.execute('select count(*), coalesce(sum(left is null and heard > ?1), 0), coalesce(sum(left is null and heard > ?1 and not new), 0) from tried left join vm on name=vm where code=?2', (now - SILENT, next_['code'])).fetchone()
-        if live >= TRY or not new and old >= TRY - 1 or have >= 3 * TRY:  # a place stays free for a new one, and code that breaks its VMs gets no more of them
+        if live >= TRY or (live - old >= BEGIN if new else old >= TRY - 1) or have >= 3 * TRY:  # a place stays free for a new one, and code that breaks its VMs gets no more of them
             return False
         db.execute('insert into tried values(?,?,?,?)', (next_['code'], say['vm'], now, new))
         db.execute('insert into vm(name, first, heard) values(?,?,?) on conflict(name) do update set heard=excluded.heard', (say['vm'], now, now))
