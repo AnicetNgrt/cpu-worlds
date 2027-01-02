@@ -39,9 +39,9 @@ export async function inspect(summary,focus,events){
     const {frame,kind}=row
     if(kind==='settings')settings.set(row.value.id,row.value)
     else if(kind==='camera')views.set(frame,{camera:row})
-    else if(kind==='page'&&row.sample.type==='present'){
+    else if(kind==='page'&&['present','paint'].includes(row.sample.type)){
       const v=views.get(row.sample.frame)
-      if(v)v.page=row.sample
+      if(v)v[row.sample.type==='present'?'page':'paint']=row.sample
     }else if(['draw','send','ack','drop'].includes(kind)&&views.has(frame))views.get(frame)[kind]=row
     else if(kind==='machines')packets.push(row)
     else if(kind==='machineCode')code.push(row)
@@ -50,7 +50,7 @@ export async function inspect(summary,focus,events){
   const list=[...views.values()]
   const view=focus.frame?views.get(focus.frame):list.find(v=>v.camera.ms>=focus.at)??list.at(-1)
   if(!view)throw Error('No matching frame')
-  const {camera,draw,send,page,drop,ack}=view
+  const {camera,draw,send,page,drop,ack,paint}=view
   const {frame,ms,pose}=camera,vm=draw?.slowest?.[0]
   const second=gateway.find(v=>v.ms>=ms)
   const setting=settings.get(page?.settings)??settings.get(camera.settings)
@@ -61,6 +61,8 @@ export async function inspect(summary,focus,events){
     w:pose.w,h:pose.h,waiting:camera.waiting,
     setting:clean(setting,'id name width samples edges ditherWidth palette vmLimits'),
     render:clean(draw,'renderMs cpuMs slowest areas'),workers:draw?.machines?.length,
+    tileCpuMs:draw?.machines?.reduce((sum,m)=>sum+m[3],0),
+    paint:clean(paint,'readMs copyMs readbackMs averageMs shadeMs putMs'),
     network:clean(send,'gatherMs encodeMs bytes codec buffered'),ack:ack?.age,
     browser:clean(page,'fps displayInterval inputAge decodeTime paintMs drawTime uiMs packetMs holdTime'),
     shown:!!page,sent:!!send,drop:drop?.reason,

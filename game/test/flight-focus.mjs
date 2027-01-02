@@ -30,8 +30,9 @@ try{
     if(n===8)log.add({ms:ms-1,kind:'world',state:82})
     c.writeUInt32LE(n,24)
     log.add({ms,kind:'camera',frame:n,raw:c.toString('base64'),settings:n<4?1:2,state:n<8?81:82,pose:{w:320,h:180}})
-    log.add({ms:ms+5,kind:'draw',frame:n,slowest:[7,10,20,30,40,n],machines:[[7],[12]],cpuMs:2*n,renderMs:n})
+    log.add({ms:ms+5,kind:'draw',frame:n,slowest:[7,10,20,30,40,n],machines:[[7,1,160,n],[12,1,160,n/2]],cpuMs:2*n,renderMs:n})
     log.add({ms:ms+7,kind:'send',frame:n,bytes:n*2000,codec:'h264'})
+    if(n===37)log.add({kind:'page',ms:ms+19,sample:{type:'paint',frame:n,readMs:12,averageMs:2,shadeMs:4}})
     if(n!==36)log.add({ms:ms+20,kind:'page',sample:{type:'present',frame:n,displayInterval:n*12,paintMs:n/2}})
     if(n===38){
       log.add({ms:ms+22,kind:'machines',rows:[{vm:7,vcpus:16,unixMs:epoch+35000,ticks:[[30,0,10,40,0,0,0,2]],
@@ -61,6 +62,8 @@ try{
   assert.equal(details.frame,37);assert.equal(details.prev,36);assert.equal(details.next,38)
   assert.equal(details.setting.ditherWidth,23)
   assert.equal(details.render.cpuMs,74)
+  assert.equal(details.tileCpuMs,55.5)
+  assert.equal(details.paint.readMs,12)
   assert.equal(details.machine.usage.busy,60)
   assert.equal(details.machine.usage.steal,5)
   assert.equal(details.machine.profile.ipc,2)

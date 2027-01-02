@@ -139,6 +139,28 @@
             <button type="button" id="runSave" title="Download the full trace as compressed JSON lines">Download trace</button>
           </div>
           <p>Replay uses your camera and settings in the live world.</p>
+          <details id="runFocus">
+            <summary id="focusTitle">Inspect frame</summary>
+            <div id="focusStatus" role="status"></div>
+            <div id="focusDetails" hidden>
+              <div id="focusSteps">
+                <button type="button" id="focusPrev" aria-label="Previous frame">Prev</button>
+                <output id="focusWhen"></output>
+                <button type="button" id="focusNext" aria-label="Next frame">Next</button>
+              </div>
+              <div id="focusMap">
+                <canvas width="128" height="72" id="tileMap" aria-label="Tile with the most CPU time"></canvas>
+                <div><div>Top tile CPU</div><div id="focusTile"></div><div id="focusVm"></div></div>
+              </div>
+              <dl id="focusCosts"></dl>
+              <details id="focusMore">
+                <summary>Camera and VM details</summary>
+                <dl id="focusValues"></dl>
+                <div id="focusCode"></div>
+              </details>
+              <div class="runActions"><button type="button" id="focusSet">Start replay here</button></div>
+            </div>
+          </details>
           <details id="runArchive">
             <summary>Retry with the original world</summary>
             <p>Save the next five seconds of camera, weather and traffic for the native renderer. The download includes instructions and can exceed 100 MB.</p>

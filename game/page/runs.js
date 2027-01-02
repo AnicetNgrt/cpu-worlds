@@ -75,10 +75,138 @@ function codeSampler(queue){
     }catch{}
   }
 }
+// Fetch one frame only while this detail view is open. At most one request
+// can update it, even when the pilot scrubs across flights on a slow link.
+function inspector(book,replay){
+  const fold=$('runFocus'),details=$('focusDetails')
+  let selected,at,frame,active,request,timer,result,last=''
+  const ms=v=>v<10000?round(v)+' ms':round(v/1000)+' s'
+  const time=v=>elapsed(v)+'.'+String(Math.floor(v)%1000).padStart(3,'0')
+  function fields(id,values,bars=false){
+    const table=$(id)
+    const peak=bars?Math.max(1,...values.slice(2).map(([,value])=>value??0)):1
+    table.replaceChildren()
+    for(const [label,value] of values){
+      if(value==null)continue
+      const dt=document.createElement('dt'),dd=document.createElement('dd')
+      dt.textContent=label
+      if(bars&&value>0){
+        const i=document.createElement('i')
+        i.style.width=Math.max(1,Math.min(38,Math.round(38*value/peak)))+'%'
+        dd.append(i)
+      }
+      dd.append(document.createTextNode(bars?ms(value):value))
+      table.append(dt,dd)
+    }
+  }
+  function tiles(r){
+    const worst=r.render.slowest
+    $('focusMap').hidden=!worst
+    if(!worst)return
+    const [vm,x,y,w,h,t]=worst
+    const canvas=$('tileMap'),g=canvas.getContext('2d')
+    const {dark,shade,mid,face,light}=window.consoleInks
+    const dx=n=>Math.round(canvas.width*n/r.w),dy=n=>Math.round(canvas.height*n/r.h)
+    g.fillStyle=dark;g.fillRect(0,0,canvas.width,canvas.height)
+    for(const [,left,top,width,height,cost] of r.render.areas||[]){
+      const ratio=t>0?cost/t:0
+      g.fillStyle=ratio>.7?face:ratio>.36?mid:shade
+      g.fillRect(dx(left),dy(top),Math.max(1,dx(left+width)-dx(left)-1),Math.max(1,dy(top+height)-dy(top)-1))
+    }
+    const l=dx(x),b=dy(y),u=Math.max(1,dx(x+w)-l),v=Math.max(1,dy(y+h)-b)
+    g.fillStyle=dark;g.fillRect(l-1,b-1,u+2,v+2)
+    g.fillStyle=light;g.fillRect(l,b,u,v)
+    canvas.title='Tile at '+x+', '+y+' · '+w+' x '+h+' pixels'
+    put('focusTile',ms(t))
+    put('focusVm','VM '+vm)
+  }
+  function show(r){
+    const {setting:s,network:n,render:d,browser:b,machine:m}=r
+    result=r
+    details.hidden=false
+    put('focusTitle','Inspect frame '+r.frame)
+    put('focusWhen',time(r.at))
+    $('focusPrev').disabled=!r.prev
+    $('focusNext').disabled=!r.next
+    put('focusStatus',r.shown?'':r.drop?'Dropped · '+r.drop:r.sent?'No display confirmation':'No send recorded')
+    tiles(r)
+    fields('focusCosts',[
+      ['Display gap',b.displayInterval],['Input age',b.inputAge],['Camera wait',r.waiting],
+      ['Render',d.renderMs],['Encode',n.encodeMs],['Decode',b.decodeTime],
+      ['Pixel art',b.paintMs],['Draw',b.drawTime],['Interface',b.uiMs]
+    ],true)
+    const coordinates=a=>a?.map(v=>Number(v).toFixed(6)).join(' ')
+    const pct=v=>v==null?undefined:round(v)+'%'
+    const p=m?.profile
+    const msIf=n=>n==null?null:ms(n)
+    fields('focusValues',[
+      ['Release',r.release],['Place',r.place],['Mode',r.mode],['Position',coordinates(r.pos)],['Forward',coordinates(r.forward)],
+      ['Zoom',r.zoom==null?undefined:round(r.zoom)+'x'],['World state',r.state],['Render size',r.w+' x '+r.h],
+      ['Output',s.width?s.width+' x '+Math.round(s.width*9/16):'Full size'],['Palette',s.width?s.name||s.palette:null],
+      ['Samples',s.width?s.samples:null],['Near edges',s.width?pct(s.edges):null],['Dither',s.width?pct(s.ditherWidth):null],
+      ['Workers',r.workers],['Render CPU',d.cpuMs==null?null:ms(d.cpuMs)],['Gather',n.gatherMs==null?null:ms(n.gatherMs)],
+      ['Tile CPU',msIf(r.tileCpuMs)],['Copy scene',msIf(r.paint?.copyMs)],
+      ['Read pixels',msIf(r.paint?.readbackMs??r.paint?.readMs)],['Average',msIf(r.paint?.averageMs)],
+      ['Shade',msIf(r.paint?.shadeMs)],['Put pixels',msIf(r.paint?.putMs)],
+      ['Packet',n.bytes?round(n.bytes/1024)+' KiB · '+n.codec:null],
+      ['Loop p95',msIf(r.loop)],['VM link',r.link==null?null:ms(r.link)],
+      ['Tile owner',m?.id],['CPU',m?.cpu],['vCPUs',m?.vcpus],['CPU window',m?.usage?ms(m.usage.span):null],
+      ['CPU busy',pct(m?.usage?.busy)],['CPU steal',pct(m?.usage?.steal)],
+      ['Worker RAM',m?.memoryKiB==null?null:round(m.memoryKiB/1048576)+' GiB'],
+      ['Code window',p?ms(p.span):null],['Samples',p?.samples],
+      ['Inst / cycle',p?.ipc==null?null:round(p.ipc)],['Cache miss',pct(p?.miss)]
+    ])
+    put('focusCode',p?.first?'Most sampled on VM '+m.id+' · '+p.first.replace(/^[^!]+!/,'').split('(')[0]+' · '+p.hits+' hits':'')
+    $('focusCode').title=p?.first||''
+    put('focusSet','Replay from frame '+r.frame)
+    if(fold.dataset.locate){
+      delete fold.dataset.locate
+      fold.scrollIntoView({block:'start'})
+    }
+  }
+  async function load(signal){
+    try{
+      const response=await fetch('/flight-trace',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({book,id:selected,focus:{at,frame}}),redirect:'error',cache:'no-store',signal,referrerPolicy:'no-referrer'})
+      if(!response.ok||!response.headers.get('content-type')?.startsWith('application/json')){
+        await response.body?.cancel()
+        throw Error()
+      }
+      const data=await response.json()
+      if(!signal.aborted)show(data)
+    }catch{if(!signal.aborted)put('focusStatus','Frame unavailable. Pick another time or wait for the next save.')}
+  }
+  function update(delay=0){
+    const key=[selected,at,frame,fold.open,active].join('/')
+    if(last===key)return
+    last=key
+    clearTimeout(timer)
+    request?.abort()
+    result=null
+    details.hidden=true
+    put('focusTitle',frame?'Inspect frame '+frame:'Inspect frame')
+    put('focusStatus','')
+    if(!fold.open||!selected||!active)return
+    request=new AbortController()
+    put('focusStatus','Reading frame…')
+    timer=setTimeout(()=>load(request.signal),delay)
+  }
+  fold.ontoggle=()=>update()
+  $('focusPrev').onclick=()=>{if(result?.prev){frame=result.prev;update()}}
+  $('focusNext').onclick=()=>{if(result?.next){frame=result.next;update()}}
+  $('focusSet').onclick=()=>{if(result)replay(Math.floor(result.at))}
+  return (id,point,wanted,available,force=false)=>{
+    if(force||id!==selected||point!==at)frame=wanted||undefined
+    selected=id;at=point;active=available
+    update(140)
+  }
+}
 window.periRuns=function({args,send,ink,read,notify,open,close,allowed}){
   const pane=$('runs'),choice=$('runChoice'),slider=$('runFrom'),state=$('runState')
   const book=allowed?browserKey():null,trip=random(),palettes=new Set()
   const sendLog=flightLog=>send({flightLog})
+  const focus=inspector(book,replay)
+  let lastFrame,linked=Number(args.get('logStart'))||0
   const history=new Map(),looks=new Map()
   let present=[],size=0,connected=false,failed=false,deep=false,current='',selected='',lastSettings='',revision=0
   let points=[],progress,playing=false,opened=false,profiler,requested=false,readyAt=0,saving=false
@@ -128,7 +256,7 @@ window.periRuns=function({args,send,ink,read,notify,open,close,allowed}){
   }
   function connect(){
     if(!allowed)return
-    connected=true;failed=false;present=[];size=0;current=selected='';lastSettings='';revision=0;readyAt=now()
+    connected=true;failed=false;present=[];size=0;current=selected='';lastSettings='';revision=0;readyAt=now();lastFrame=null
     deep=false;profiler(false);playing=false;looks.clear();palettes.clear()
     points=[];progress=null;slider.value=0;put('runNotice','')
     ink.replay(null)
@@ -145,6 +273,7 @@ window.periRuns=function({args,send,ink,read,notify,open,close,allowed}){
   }
   function presentFrame(s,fps){
     if(!connected)return
+    lastFrame=s.frame
     const row={type:'present',settings:s.retrySettings??revision,frame:s.frame,at:s.at,seq:s.seq,fps:round(fps)}
     for(const k of ['displayInterval','inputAge','readyAt','rafAt','rafInterval','cameraInterval','captureMs','renderTime','rxGap',
       'queueTime','receivedAt','presentTime','holdTime','decodeTime','codecTime','composeTime','sourceMs','outputTime',
@@ -158,7 +287,7 @@ window.periRuns=function({args,send,ink,read,notify,open,close,allowed}){
     sendLog({deep:requested})
     flush()
   }
-  function flag(){if(connected){flush();sendLog({marker:true,at:now()})}}
+  function flag(){if(connected){flush();sendLog({marker:true,at:now(),frame:lastFrame})}}
   $('runDeep').onclick=changeDeep
   $('runMark').onclick=flag
   const selectedFlight=()=>history.get(selected)
@@ -181,19 +310,20 @@ window.periRuns=function({args,send,ink,read,notify,open,close,allowed}){
     }
   }
 
-  function seek(){
+  function seek(force=false,wanted){
     const at=+slider.value
     const here=points.find(p=>p[0]>=at)??points.at(-1)
+    focus(selected,at,wanted,!!selectedFlight()?.frames,force)
     put('runMoment',elapsed(at))
-    put('runAt',here?Math.round(here[1])+' FPS · '+here[2]+' ms gap':'')
+    put('runAt',here&&here[1]>0?Math.round(here[1])+' FPS · '+here[2]+' ms gap':'')
     slider.setAttribute('aria-valuetext',elapsed(at))
     $('runPlot').style.setProperty('--seek',Math.min(99.6,100*at/Math.max(1,+slider.max))+'%')
   }
-  slider.oninput=seek
+  slider.oninput=()=>seek(true)
   $('runPlot').onclick=e=>{
     const rect=chart.getBoundingClientRect()
     slider.value=+slider.max*(e.clientX-rect.left)/rect.width
-    seek()
+    seek(true)
   }
   function draw(){
     const r=selectedFlight()
@@ -203,7 +333,7 @@ window.periRuns=function({args,send,ink,read,notify,open,close,allowed}){
     put('runFrames',r.shown.toLocaleString()+' frames · '+elapsed(ms))
     const peak=Math.max(6,...points.map(p=>p[1]))
     const value=selected===current?progress?.fps:null
-    put('runRate',value!=null?Math.round(value)+' FPS':Math.round(r.shown/Math.max(.001,r.seconds))+' FPS avg')
+    put('runRate',ms<500?'':value!=null?Math.round(value)+' FPS':Math.round(r.shown/Math.max(.001,r.seconds))+' FPS avg')
     const h=chart.height,w=chart.width,d=Math.max(1,ms)
     ctx.clearRect(0,0,w,h)
     const {light,shade,face}=window.consoleInks
@@ -222,11 +352,11 @@ window.periRuns=function({args,send,ink,read,notify,open,close,allowed}){
       }
       x=end
     }
-    $('runSlow').disabled=!gap
-    $('runSlow').onclick=()=>{slider.value=Math.max(0,(gap[4]??gap[0])-gap[2]-1500);seek()}
-    put('runSlow',gap?'Before '+gap[2]+' ms gap':'Before largest gap')
+    $('runSlow').disabled=!gap?.[2]
+    $('runSlow').onclick=()=>{slider.value=Math.max(0,(gap[4]??gap[0])-gap[2]-1500);seek(true,gap[5])}
+    put('runSlow',gap?.[2]?'Before '+gap[2]+' ms gap':'Before largest gap')
     $('runBookmark').hidden=r.marker==null
-    $('runBookmark').onclick=()=>{slider.value=Math.max(0,r.marker-2500);seek()}
+    $('runBookmark').onclick=()=>{slider.value=Math.max(0,r.marker-2500);seek(true,r.markerFrame)}
     hot(r.hot)
     seek();controls()
   }
@@ -248,9 +378,25 @@ window.periRuns=function({args,send,ink,read,notify,open,close,allowed}){
       choice.add(option)
     }
     if(flights.length===40)choice.add(new Option('Load earlier flights…','earlier'))
+    const match=linked&&sorted.find(r=>r.started===linked)
+    if(match){
+      linked=0
+      select(match.id)
+      slider.value=Number(args.get('logAt'))||0
+      const frame=Number(args.get('logFrame'))
+      seek(true,Number.isSafeInteger(frame)&&frame>0?frame:undefined)
+      $('runFocus').dataset.locate='1'
+      $('runFocus').open=true
+      $('runFocus').scrollIntoView({block:'start'})
+      return
+    }
     if(!selected||!history.has(selected))select(history.has(current)?current:sorted[0]?.id||'')
     else if(previous==='earlier')select(flights[0]?.id||selected)
     else select(selected)
+    if(linked){
+      if(flights.length===40&&flights.at(-1).started>linked)sendLog({list:true,before:flights.at(-1).id})
+      else{linked=0;put('runNotice','Open this flight in the browser that recorded it. Older flights may have expired.')}
+    }
   }
   choice.onchange=()=>{
     if(choice.value==='earlier')sendLog({list:true,before:choice.options[choice.length-2].value})
@@ -283,10 +429,11 @@ window.periRuns=function({args,send,ink,read,notify,open,close,allowed}){
       put('runNotice',pack?'World data unavailable here. Try a different time or a more recent flight.':'Could not save this trace. Try again after the next frame.')
     }finally{saving=false;controls()}
   }
-  $('runRetry').onclick=()=>{
+  $('runRetry').onclick=()=>replay(+slider.value)
+  function replay(from){
     if(!selected||playing||!current)return
     flush()
-    sendLog({retry:selected,from:+slider.value})
+    sendLog({retry:selected,from})
     put('runNotice','Loading flight…')
   }
   function stop(){
@@ -297,7 +444,6 @@ window.periRuns=function({args,send,ink,read,notify,open,close,allowed}){
   function panel(){
     if(!allowed)return
     sendLog({list:true})
-    if(selected)sendLog({chart:selected})
     controls()
   }
   function receive(m){
@@ -328,16 +474,19 @@ window.periRuns=function({args,send,ink,read,notify,open,close,allowed}){
       if(!pane.hidden){
         if(!choice.options.length||!history.has(choice.options[0]?.value))sendLog({list:true})
         if(selected===current){
-          points.push([progress.time,progress.fps,progress.max,deep])
+          points.push([progress.time,progress.fps,progress.max,deep,progress.time,progress.slowFrame])
           if(points.length>300)sendLog({chart:current})
           draw()
         }
       }
     }
     if(m.flights)list(m.flights)
-    if(m.chart===selected&&m.points){points=m.points;draw()}
+    if(m.chart&&m.points){
+      if(m.chart===selected){points=m.points;draw()}
+      else if(selected&&!pane.hidden)sendLog({chart:selected})
+    }
     if(m.marked!==undefined){
-      if(history.has(current))history.get(current).marker=m.ms??progress?.time
+      if(history.has(current))Object.assign(history.get(current),{marker:m.ms??progress?.time,markerFrame:m.marked})
       notify('Marked frame '+m.marked)
       if(!pane.hidden)draw()
     }
@@ -362,6 +511,8 @@ window.periRuns=function({args,send,ink,read,notify,open,close,allowed}){
   }
   if(allowed){
     addEventListener('resize',settings)
+    document.addEventListener('fullscreenchange',settings)
+    document.addEventListener('click',e=>{if(e.target.closest?.('button'))settings()})
     addEventListener('pagehide',flush)
     document.addEventListener('visibilitychange',()=>{
       profiler(deep&&!document.hidden)

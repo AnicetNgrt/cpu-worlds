@@ -70,7 +70,9 @@ The 4 × 4 tiles represent all whole-cell proportions. The palette search minimi
 
 ## Flight log
 
-Open **Log** or press **Shift + F6**. Each time you play, the gateway saves your game controls, settings, palette colors, position and view on each physics step, the cameras sent to the renderer, frame timings and machine snapshots. **F9** marks a moment. The graph can jump to a little before the longest gap between frames.
+Open **Log** or press **Shift + F6**. Each time you play, the gateway saves your game controls, settings, palette colors, position and view on each physics step, the cameras sent to the renderer, frame timings and machine snapshots. **F9** marks a moment. The graph can jump to a little before the longest gap between frames. Open **Inspect frame** to step between cameras, see the tile that took the most CPU time, and compare rendering, video and browser timing. You can replay from that camera. Tile CPU time sums work across cores. It can exceed elapsed time. Machine and code measurements cover a sampling interval.
+
+On a touchscreen, tap anywhere to restore the controls after hiding them or opening the machine map. Swipes and pinches still change the view.
 
 **F6** starts and stops extra sampling. It can reduce frame rate. A profile adds browser animation, paint and script timings, gateway V8 stacks, per-tile costs, Linux process and thread counters, and native samples on the gateway, video dealer and rendering VMs. The browser's own JS profiler and hardware counters depend on support. Server samples can cover work for multiple players. Turning profiling off leaves the ordinary recording running.
 
@@ -94,4 +96,6 @@ python3 game/draw/build-retry.py
 node game/draw/retry.mjs draw replay ~/cpuw-build/retry --repeats 2 --ppm
 ```
 
-The gateway keeps up to 21 days of traces, with separate storage budgets of 18 GiB for logs and 84 GiB for shared world inputs. It reclaims older data under pressure. Save the original world promptly for an important case. Benchmark robots do not create personal flight logs.
+The gateway keeps up to 21 days of traces, with separate storage budgets of 18 GiB for logs and 84 GiB for shared world inputs. It reclaims older data under pressure. Save the original world promptly for an important case. Benchmark robots skip recording by default.
+
+For a separate diagnostic pass, set the browser user agent to `cpuw-flight-qa` and keep the same benchmark settings, including `#bench`. Press **F6** to sample while following the route. Stop with **F6** and wait for native samples before downloading. Check for both `machineCode` and `gatewayCode` in the trace. Match page samples by `sample.frame`. On an isolated slot, run `node source/platform/deploy/builder/profiles.mjs SLOT` from the builder's game directory during the pass. The live slot already has a collector. For final timing, repeat the same route with the normal benchmark user agent and sampling off.

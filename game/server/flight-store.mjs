@@ -126,7 +126,9 @@ export async function* seekRows(path,at,count,focus){
   const head=directory.slice(0,count)
   const target=head.find(c=>focus?.frame?c.last>=focus.frame:c.at>=at)??head.findLast(c=>c.last)
   if(!target)return
-  const first=focus?head.findIndex(c=>c.end>=target.at-1800):target.n
+  const previous=head.findLast(c=>c.n<target.n&&c.last)
+  const next=head.find(c=>c.n>target.n&&c.last)
+  const first=focus?Math.min(previous?.n??target.n,head.findIndex(c=>c.end>=target.at-1800)):target.n
   const world=head.findLast(c=>c.n<first&&c.world)?.n
   for(const c of head){
     if(c.n<first){
@@ -135,8 +137,8 @@ export async function* seekRows(path,at,count,focus){
         if(['palette','settings','config','start'].includes(row.kind)||c.n===world&&row.kind==='world'||
            focus&&row.kind==='machines')yield row
       }
-    }else if(!focus||c.n===target.n||c.end<=target.at+4000)yield* member(path,c.n)
-    else if(c.end>target.at+15000)break
+    }else if(!focus||c.n===target.n||c.end<=target.at+8000||c.n===next?.n)yield* member(path,c.n)
+    else if(c.end>target.at+20000&&(!next||c.n>next.n))break
     else if(c.probes)for await(const row of member(path,c.n)){
       if(row.kind==='machines'||row.kind==='machineCode')yield row
     }
@@ -175,6 +177,7 @@ export async function download(req,res,root=folder){
       if(packing>=2){res.writeHead(429).end();return}
       packing++
       try{
+        if(!Number.isSafeInteger(from)||from<0)throw Error()
         const at=Math.min(from,s.lastCameraMs??Infinity)
         const {length,stream}=await clip(root,s,at,seekRows(path,at,s.chunks))
         res.writeHead(200,{'Content-Type':'application/x-tar','Cache-Control':'private, no-store','Content-Length':length,

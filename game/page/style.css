@@ -274,8 +274,23 @@ dd{text-align:right}
 #runFrom{display:block;margin:7px 0;width:100%;touch-action:pan-y}
 #runJumps{margin:2px 0 6px}
 #runRetry{outline:1px solid var(--dark);outline-offset:-3px}
-#runArchive{margin-bottom:5px}
-#runArchive summary{cursor:pointer;text-decoration:underline}
+#runs details{margin-bottom:5px}
+#runs summary{text-decoration:underline;min-height:17px}
+#focusDetails{padding:3px 4px 4px;box-shadow:var(--sunken);background:var(--light);color:var(--dark)}
+#focusDetails details{margin-block:4px}
+#focusSteps,#focusMap{display:flex;align-items:center;justify-content:space-between;gap:4px}
+#focusSteps button{min-width:40px}
+#focusMap{margin:4px 0;background:var(--dark);color:var(--light);padding:3px;justify-content:flex-start}
+#tileMap{width:46%;height:auto;outline:1px solid var(--light);flex:none;margin:1px}
+#focusDetails dl{gap:1px 5px;line-height:13px;grid-template-columns:1fr minmax(0,1.3fr)}
+#focusDetails dd{overflow-wrap:anywhere;align-self:center}
+#focusCosts dd{position:relative;padding-inline:1px}
+#focusCosts dd i{display:block;position:absolute;left:0;top:3px;height:7px;max-width:38%;background:var(--dark)}
+#focusCode{overflow-wrap:anywhere;margin-top:3px}
+#focusCode:not(:empty){padding:3px 4px;color:var(--light);background:var(--dark)}
+.narrow #focusCosts dd i{display:none}
+.narrow #focusSteps button{min-width:30px}
+#focusStatus:not(:empty){padding:3px}
 #runHot{margin-top:6px}
 #runHot dl{display:block;min-width:0;padding:1px 5px 5px;color:var(--light);background:var(--dark);box-shadow:var(--sunken)}
 #runHot dt{margin:4px 0 1px;text-decoration:underline}

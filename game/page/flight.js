@@ -499,9 +499,14 @@ const stats=()=>{
 runs=window.periRuns({
   args,send,ink,read:()=>({flags,blit,composition,streamPreference,rawPointer,shortPulse,
     hw:hw||'default',capabilities,topology:topology(),autoRegions,aimLevel,allowVideo,regionPatience,
-    plane:panel,inspector:inspecting,loadMap:window.periLoadMap?.mode,overlay,keepMeter,vmLimits:machines?.value()}),
+    screenClock:['display','ready'].includes(screenClock)?screenClock:'other',screenDelay,
+    guardClock:guardClock==='1'?1:guardClock==='0'?0:null,transfer:!!transfer,allowRegionReturn,preferredBands,
+    plane:panel,inspector:inspecting,loadMap:window.periLoadMap?.mode,overlay,keepMeter,chart,names,
+    pinnedFrame:pinned?.frame?.frame,vmLimits:machines?.value()}),
   notify:toast,open:()=>setPanel('runs'),close:()=>setPanel(),
-  allowed:!bench&&(!/^cpuw-/.test(navigator.userAgent)||navigator.userAgent.startsWith('cpuw-flight-qa'))
+  // A diagnostic pass should keep the same decode path and band count
+  // as its benchmark. Only its explicit player name opts in.
+  allowed:navigator.userAgent.startsWith('cpuw-flight-qa')||(!bench&&!/^cpuw-/.test(navigator.userAgent))
 });
 const copyAfter=(list,since)=>structuredClone(since?list.filter(x=>x.at>=since):list);
 Object.defineProperty(window,'perihelion',{value:Object.freeze({
@@ -2229,7 +2234,7 @@ function connect(){
     if(!frame.shard&&!isWhole(frame))tiles?.showLight?.(packet,videoSurface?.el||view);
     copyBands=isWhole(frame)?player.copy:frame.shard?tiles.copyShown:tiles?.copyLight;
     const inkStart=performance.now();
-    if(runs.deep)ink.measure(t=>runs.queue({type:'paint',at:inkStart,frame:id,...t}));
+    if(runs.deep)ink.measure(t=>runs.queue({type:'paint',at:inkStart,frame:frame.frame,...t}));
     ink.paint(frame,copyLitScene,fps);
     ink.measure(null);
     const inkEnd=performance.now();
@@ -2602,6 +2607,7 @@ function setPanel(name=''){
     else $('exit').focus({preventScroll:true});
     if(data) detail(data);
   }
+  runs?.settings();
 }
 function dock(open){
   if(!open)cancelInspector();
@@ -2619,6 +2625,7 @@ function dock(open){
     selected=pinned=null;
   }
   if(keepMeter)updateMeter(performance.now());
+  runs?.settings();
 }
 function toggle(name){
   if(name==='cluster') dock(!inspecting);
@@ -2891,6 +2898,7 @@ function dive(){
 function toggleNames(){
   names=!names;
   $('names').setAttribute('aria-pressed',names);
+  runs.settings();
   if(data) project(data);
 }
 function follow(id){
@@ -2913,6 +2921,7 @@ const movement=new Set(['KeyW','KeyS','KeyA','KeyD','KeyQ','KeyE','KeyC','ShiftL
 function toggleLevel(){
   const level=$('level').getAttribute('aria-pressed')!=='true';
   $('level').setAttribute('aria-pressed',String(level));
+  runs.settings();
   control('level',performance.now(),{level});
   toast(level?'Flight assist · Approach braking and auto-level':'Manual flight · Free roll');
 }

@@ -318,6 +318,7 @@ window.periPaint=function(args,request){
     press.imageSmoothingEnabled=false
     const start=profile?performance.now():0
     const glow=copy(press,frame.w,frame.h)
+    const copied=profile?performance.now():0
     const sample=press.getImageData(0,0,frame.w,frame.h)
     const read=profile?performance.now():0
     const grid=average(sample,reduced,samples,frame.edgeSamples)
@@ -325,7 +326,8 @@ window.periPaint=function(args,request){
     const painted=shader(grid,glow,dither,scale)
     const end=profile?performance.now():0
     context.putImageData(painted,0,0)
-    if(profile)profile({readMs:read-start,averageMs:mean-read,shadeMs:end-mean,putMs:performance.now()-end})
+    if(profile)profile({readMs:read-start,copyMs:copied-start,readbackMs:read-copied,
+      averageMs:mean-read,shadeMs:end-mean,putMs:performance.now()-end})
     if(!screen.isConnected)$('status').before(screen)
   }
   return {
