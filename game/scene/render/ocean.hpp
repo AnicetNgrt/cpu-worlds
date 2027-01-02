@@ -1353,6 +1353,7 @@ inline Entrained offshoreAir(const Frame& frame,const SeaState& sea,F spread,F d
 // An unresolved facet reflects irradiance from a finite cone. Use the
 // same two transmitted spectral beams as the submerged rock and foam.
 // The direction of each crest is fixed in the world by the C0 sea state.
+using skylight::WaterLobe;
 struct SeaGlint {
     V normal,direction,path;
     F total;
@@ -2058,7 +2059,10 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
         plate.artificial=field.artificial;
         plate.received=true;
     }
-    V environment=skylight::surfaceSky(frame,hit.dp,n,reflected,7790.f+s.lake,roughness);
+    const WaterLobe::Slope slopeBand(sigma*amplitude*peak*agitation);
+    const WaterLobe faceted(angle,slopeBand,pixel/hi(.001f,hit.t*1.e6f));
+    const V centre=faceted.centre(reflected,wave,angle);
+    V environment=skylight::surfaceSky(frame,hit.dp,n,centre,7790.f+s.lake,faceted.width);
     if(horizon&&horizon->coast&&any((nv<.91f)&(shore<1))){
         // The reflected beam rolls sideways as each crest turns. Project
         // that lateral angle into the same diamond azimuth chart as the
@@ -2161,30 +2165,7 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
     if(district.sample){
         environment=district.sample(district.context,environment,d*hit.t*1.e6f,reflected,n,pixel,roughness,1.f-shore);
     }
-    F cone=.003f+coastal*(.00091f+1.26f*sea.variance);
-    if(frame.sea.weather.active){
-        // Integrate a projected disc of normals at grazing incidence,
-        // with a smooth handoff through the far roughness regime.
-        F water=smooth(2.06f,14.f,depth);
-        cone=mix(cone,.0028f+.146f*sea.variance,water);
-    }
-    F c=sqrtF(cone+(1.f-cone)*sq(angle));
-    F ct=sqrtF(.4375f+.5625f*sq(c));
-    F rs=(.75f*c-ct)/(.75f*c+ct);
-    F rp=(c-.75f*ct)/(c+.75f*ct);
-    F reflection=.5f*(sq(rs)+sq(rp));
-    // The projected area of a grazing unresolved facet grows with its
-    // cosine to the eye. Integrate both sides of the residual slope
-    // lobe before sharing the energy between the water and its mirror.
-    // The resolved normal still carries the long waves and refraction.
-    const F coneWidth=sqrtF(hi(0.f,sea.variance*(1.f-sq(c))))*amplitude*peak*agitation;
-    const auto atCosine=[](F mu){
-        const F t=sqrtF(.4375f+.5625f*sq(mu));
-        return .5f*(sq((.75f*mu-t)/(.75f*mu+t))+sq((mu-.75f*t)/(mu+.75f*t)));
-    };
-    const F loCos=sat(c-.91f*coneWidth),hiCos=sat(c+.91f*coneWidth);
-    const F split=(loCos*atCosine(loCos)+hiCos*atCosine(hiCos))/hi(.00001f,loCos+hiCos);
-    reflection=mix(reflection,split,.64f*smooth(.0f,.033f,coneWidth));
+    const F reflection=faceted.reflection;
     // A refracted path spans many subpixel facets. Keep their lighting,
     // but trace it through the long-wave bed tangent so millimetre grains
     // cannot deflect the entire view of a reef several metres away.
@@ -2216,6 +2197,20 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
             field.bottom=sel(masked,field.transfer(ng),field.bottom);
             bottom=sel(masked,field.bottom,bottom);
         }
+    }
+    // Only the volume and the bed are behind both crossings. Keep
+    // surface reflections, foam and airborne lamps on the outer side.
+    const V outerSun=field.primary,outerGold=field.secondary,outerSky=field.sky;
+    const V outerLamp=field.artificial,outerWhite=field.white,outerBottom=field.bottom;
+    if(litWater){
+        field.primary=outerSun*WaterLobe::through(dot(wave,k),slopeBand);
+        field.secondary=outerGold*WaterLobe::through(dot(wave,sunlight()),slopeBand);
+        const F isotropic=WaterLobe::diffuse(slopeBand);
+        const V pass=frame.dome&&frame.dome->arc?frame.dome->arc->incident(slopeBand):monoWater(isotropic);
+        field.sky=outerSky*pass;
+        field.artificial=outerLamp*isotropic;
+        field.white=field.transfer(n);
+        bottom=field.bottom=field.transfer(ng);
     }
     V body(0);
     F spread=pixel/hi(.087f+.049f*forced,nv);
@@ -2439,7 +2434,10 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
     }
     if(!litWater&&ephemeris::enabled())body=body*mix(1.f,shadeworld::displayGain(),terminator);
     body=body*response;
-    V radiance=body*body+(environment*environment-body*body)*reflection;
+    field.primary=outerSun;field.secondary=outerGold;field.sky=outerSky;
+    field.artificial=outerLamp;field.white=outerWhite;field.bottom=outerBottom;
+    const footprint::Layer<V,F> interface{environment*environment*reflection,1.f-reflection};
+    V radiance=interface.apply(body*body);
     if(litWater&&field.worlds.mask&&any(shore<1.f)){
         const F aperture=pixel/hi(.001f,hit.t*1.e6f);
         radiance=radiance+worldGlint(field,n,wave,d,angle,nv,sea,aperture,1.f-shore);

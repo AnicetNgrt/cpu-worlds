@@ -377,7 +377,7 @@ struct Dome: Expansion {
         }
     }
     // Rendering a narrow strip must not force a single core to trace
-    // all three hemispheres and the low-sun reflection patch while the
+    // the complete atmospheric hemisphere and its reflection while the
     // other available cores wait. Existing workers can claim packets of
     // one shared solve. Keep the final basis sum in its original order.
     struct Marine {
@@ -387,18 +387,22 @@ struct Dome: Expansion {
         std::unique_ptr<Weather> shore;
         Projection fields[3][2];
         SeaArc::Grid specular;
+        std::unique_ptr<SeaArc::Grid> polar;
         int layers,air,total;
         std::atomic<int> next{0};
         std::once_flag work[capacity];
         Marine(D n,double time):axis(n),
             sky{medium(0,n,8050.f,time),medium(0,n,5400.f,time),medium(0,n,11100.f,time)}{
-            double angle=axis.scalar(shadeworld::solar);
-            if(angle>-.207 && angle<.511)
-                shore=std::make_unique<Weather>(medium(0,n,7793.f,time));
+            shore=std::make_unique<Weather>(medium(0,n,7793.f,time));
             double cap=std::abs(axis.y);
             layers=cap>.981&&cap<=.999?6:3;
+            if(layers>3)polar=std::make_unique<SeaArc::Grid>();
             air=packets*layers;
             total=1+air+(shore?SeaArc::packets:0);
+        }
+        void traceShore(int j){
+            specular.sample(*shore,axis,j);
+            if(polar)polar->sample(*shore,axis,j,true);
         }
         void tracePacket(int i,Dome& target){
             std::call_once(work[i],[&](){
@@ -408,10 +412,10 @@ struct Dome: Expansion {
                 if(shore){
                     int j=k/2;
                     if(j<air&&j<SeaArc::packets){
-                        if(k&1){specular.sample(*shore,axis,j);return;}
+                        if(k&1){traceShore(j);return;}
                         k=j;
                     }else if(air>SeaArc::packets)k-=SeaArc::packets;
-                    else {specular.sample(*shore,axis,k-air);return;}
+                    else {traceShore(k-air);return;}
                 }
                 int which=k%layers,j=which%3,extra=which/3;
                 D pole=extra||std::abs(axis.y)>.999?D{1,0,0}:D{0,1,0};
@@ -482,7 +486,7 @@ struct Dome: Expansion {
             layerAt(*this,job.sky[0],job.axis,job.fields[0]);
             layerAt(low,job.sky[1],job.axis,job.fields[1]);
             layerAt(high,job.sky[2],job.axis,job.fields[2]);
-            if(job.shore)arc=std::make_unique<SeaArc>(job.axis,job.specular);
+            if(job.shore)arc=std::make_unique<SeaArc>(job.axis,job.specular,job.polar.get());
             complete.store(true,std::memory_order_release);
         });
     }
@@ -658,21 +662,12 @@ inline V mirror(const Frame& f,V dp,V up,V normal,V ray,F h,F width){
 // The distant integral submerges continuously into the local dome,
 // so the orbital fallback never depends on which tile evaluates it.
 inline V surfaceSky(const Frame& f,V dp,V up,V ray,F h,F width){
-    V far=LightTransport::reflection(0,up,ray,width);
-    if(!f.dome)return far;
+    if(!f.dome||!f.dome->arc)return LightTransport::reflection(0,up,ray,width);
     F local=smooth(47200.f*47200.f,4900.f*4900.f,dot(dp,dp))*smooth(84000.f,37000.f,f.altitude);
-    if(!any(local>0))return far;
-    auto& p=*f.dome;
-    V env=p.specular(ray,width);
-    F low=sat((8050.f-h)*(1.f/2650.f)),high=sat((h-8050.f)*(1.f/3050.f));
-    auto variation=[&](int i){
-        V centre(p.color[i]);
-        return (V(p.low.color[i])-centre)*low+(V(p.high.color[i])-centre)*high;
-    };
-    F z=sat(dot(ray,V(p.zenith)));
-    F t=sqrtF(z+(1-z)*.53f*width);
-    V sky=positive(env+variation(0)+variation(1)*(2*t-1));
-    if(p.arc)sky=p.arc->specular(sky,ray,width,h);
+    if(!any(local>0))return LightTransport::reflection(0,up,ray,width);
+    V sky=f.dome->arc->specular(ray,width);
+    if(!any(local<1))return display(sky);
+    V far=LightTransport::reflection(0,up,ray,width);
     return sel(local>0,display(energy(far)*(1-local)+sky*local),far);
 }
 // Atmospheric transmission along the *light* path. Height, gas and
