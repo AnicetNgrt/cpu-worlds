@@ -128,6 +128,32 @@ static void broad(){
     }
     assert(hits>1000);
 }
+// A rounded tilt can shorten the stored axes. The dot product used
+// by meet accepts a wider slab than the forward image of the box.
+// A neighbouring object makes it visible in the original leaf.
+static void rounded(){
+    Forest f;
+    Solid tile{{0,0,0},{.9973,0,0},{0,.82,.57},{0,-.57,.82},{.95,.025,.6}};
+    tile.kind=Box;tile.mat=Brick;
+    Part room;
+    room.solid.push_back(tile);
+    tile.c={2,0,2};
+    room.solid.push_back(tile);
+    const int leaf=f.add(std::move(room));
+    Part top;
+    for(int i=0;i<2;++i)top.copy.push_back({leaf,{8.*i,0,0},{1,0,0},{0,1,0},{0,0,1}});
+    const int root=f.add(std::move(top));
+    const P o{.952,-1,0},d{0,1,0};
+    for(int id:{root,leaf}){
+        f.compile(id);
+        assert(bool(f.indexBytes())==(id==root));
+        Found a,b;
+        assert(f.traceBase(id,o,d,.001,a));
+        assert(f.trace(id,o,d,.001,b)&&same(a,b));
+        assert(f.blocks(id,o,d,.001,1));
+        assert(!f.blocks(id,o,d,.001,a.t));
+    }
+}
 // Crossing a construction limit must abandon the whole index. Otherwise a
 // ray might miss a body visited after the builder stopped.
 static void fallback(){
@@ -168,6 +194,7 @@ int main(){
         compare(0,{1.e7,-3.e6,8.e6});
         compare(1,{0,0,0});
         compare(2,{0,0,0});
+        rounded();
         broad();
         return 0;
     }

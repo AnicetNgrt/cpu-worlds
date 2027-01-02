@@ -89,6 +89,19 @@ struct Spatial {
         Bounds box{{float(lo.x-eps),float(lo.y-eps),float(lo.z-eps)},{float(hi.x+eps),float(hi.y+eps),float(hi.z+eps)}};
         tmp.push_back({box,{path,index}});
     }
+    // meet() projects onto the axes with dot products. The forward
+    // transform used to split bounds is its inverse only for orthonormal
+    // frames. Rounded or skewed frames must keep the original leaf tests.
+    static bool rigid(P u,P v,P w){
+        constexpr double e=1e-10;
+        return std::abs(u.dot(u)-1)<e&&std::abs(v.dot(v)-1)<e&&std::abs(w.dot(w)-1)<e&&
+               std::abs(u.dot(v))<e&&std::abs(v.dot(w))<e&&std::abs(w.dot(u))<e;
+    }
+    static bool canOpen(const Part& q){
+        for(const auto& s:q.solid)if(!rigid(s.u,s.v,s.w))return false;
+        for(const auto& c:q.copy)if(!rigid(c.u,c.v,c.w))return false;
+        return true;
+    }
     void list(const Forest& f,int parent,int id,int child,int level,const Transform& m){
         if(!valid || level>31 || id<0 || size_t(id)>=f.part.size()){valid=false;return;}
         if(f.part[id].order.empty())return;
@@ -98,7 +111,10 @@ struct Spatial {
         const Part& part=f.part[id];
         // Open the top two levels to find nearby objects across copy
         // boundaries. Below that, stop at a reusable local tree.
-        if(level>1&&count(f,id,level)<=moduleLimit){
+        if((level>1&&count(f,id,level)<=moduleLimit)||!canOpen(part)){
+            // At the root there is no enclosing copy. Keep the whole tree
+            // rather than indexing a reference back to the compiled root.
+            if(!level){valid=false;return;}
             const auto& b=part.box;
             const P t=m.t+m.line((b.hi+b.lo)*.5),h=(b.hi-b.lo)*.5;
             insert(path,-1,t,m.u*h.x,m.v*h.y,m.w*h.z);
