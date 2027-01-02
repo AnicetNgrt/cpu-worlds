@@ -208,6 +208,16 @@ assert db.execute("select count(*) from run where language='check' and state='wa
 db.execute("update handed set at=at - 140 where vm like 'm%'")
 assert fly('m9', over=False) is None, 'who comes late would be ready when the others are done'
 db.execute("update run set state='done', towns='' where language='check'")
+# A flight with many towns does not wait for the VM that flies another one with the same towns: getting them ready takes longer than all else
+many = ','.join(f'town{i}' for i in range(29))
+with open(f'{HOME}/towns', 'w') as f:
+    f.writelines(f'town{i} 0 0 0 0 0 40\n' for i in range(29))
+check('w')
+w = "language='check' and n=(select max(id) from version)"
+db.execute(f"update run set towns=? where {w} and flight in (select flight from run where {w} order by flight limit 2)", (many,))
+took = [db.execute(f"select towns from run where {w} and flight=?", (fly(f'w{i}', over=False)[1],)).fetchone()['towns'] for i in range(3)]
+assert took.count(many) == 2, 'both go out at once'
+db.execute("update run set state='done', towns='' where language='check'")
 open(f'{HOME}/towns', 'w').close()
 check('c')
 assert len([fly(f'c{i}') for i in range(6)]) == 6 and (found('c')['flown'], found('c')['of'], found('c')['passed']) == (6, 6, True), 'the views count in a check'

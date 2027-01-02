@@ -1349,8 +1349,10 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 return r
         if mine not in groups:
             seconds = {t[0]: t[-1] for t in known_towns()}
-            share = {t: (sum(took.get(r['flight'].split('~')[0], 80) for r in v) + (t not in there) * start(t)) / (there.get(t, 0) + 1) for t, v in groups.items()}
             since = dict(db.execute("select towns, ? - min(at) from handed join run using(flight, language, n) where language='check' and n=? group by towns", (time.time(), checked['id'])).fetchall())
+            # The work that is left in each group, with the time that its towns still need to get ready, also where a VM has begun with them. Without that a flight with
+            # 29 towns waited 170 s for the one VM that flew the other flight with them, and was the last one in 5 of 26 checks of 2 January
+            share = {t: (sum(took.get(r['flight'].split('~')[0], 80) for r in v) + max(0, start(t) - (since[t] if t in there else 0))) / (there.get(t, 0) + 1) for t, v in groups.items()}
             # Else others are done with it before this VM is ready. But they have to get ready too: on 2 January 31 VMs had just begun, and 200 others were sent away
             share = {t: s for t, s in share.items() if t not in there or s > min(since[t], sum(seconds[town] for town in t.split(',') if town) / 6)}
             mine = max(share, key=share.get, default=None)
