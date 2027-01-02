@@ -334,6 +334,18 @@ struct Find : RecursiveASTVisitor<Find> {
     bool VisitCXXFunctionalCastExpr(CXXFunctionalCastExpr* e) {
         auto* l = dyn_cast<InitListExpr>(e->getSubExpr()->IgnoreImplicit());
         if (l && !l->getNumInits() && e->getType()->isVectorType()) none(e->getBeginLoc(), l->getLBraceLoc(), l->getRBraceLoc());
+        if (l && l->getNumInits() > 1 && (bits(e->getType()) == 512 || bits(e->getType()) == 256)) { // the same number in every place
+            const unsigned n = bits(e->getType()) / c.getTypeSize(e->getType()->castAs<VectorType>()->getElementType());
+            const auto text = [&](const Expr* x) { return Lexer::getSourceText(CharSourceRange::getTokenRange(x->IgnoreImpCasts()->getSourceRange()), sm, c.getLangOpts()).str(); };
+            const std::string first = text(l->getInit(0));
+            bool same = l->getNumInits() == n && !isa<InitListExpr>(l->getInit(0)->IgnoreImpCasts());
+            for (const Expr* x : l->inits()) same &= text(x) == first && isa<DeclRefExpr, FloatingLiteral, IntegerLiteral, UnaryOperator>(x->IgnoreParenImpCasts()) && !x->HasSideEffects(c);
+            const SourceLocation type = e->getBeginLoc(), open = l->getLBraceLoc(), close = l->getRBraceLoc();
+            if (same && !type.isMacroID() && !close.isMacroID()) if (auto* file = ours(type, "a full vector")) {
+                const unsigned b = sm.getFileOffset(type), o = sm.getFileOffset(open), end = sm.getFileOffset(close) + 1;
+                if (seen.insert({file->getUID() * 0x10000000u + o, end}).second) { edit(file, b, b, "ftl_same::full<"); edit(file, o, end, ">(" + first + ")"); }
+            }
+        }
         return true;
     }
     bool VisitCXXScalarValueInitExpr(CXXScalarValueInitExpr* e) {
@@ -344,6 +356,50 @@ struct Find : RecursiveASTVisitor<Find> {
         if (!anyType(e->getTypeAsWritten())) return true;
         if (!e->getNumArgs()) none(e->getBeginLoc(), e->getLParenLoc(), e->getRParenLoc());
         else if (auto* l = dyn_cast<InitListExpr>(e->getArg(0)); l && e->getNumArgs() == 1 && !l->getNumInits()) none(e->getBeginLoc(), l->getLBraceLoc(), l->getRBraceLoc());
+        return true;
+    }
+    // One of GNU's vectors, not of Intel's: those have names of their own.
+    unsigned bits(QualType t) {
+        for (QualType s = t.getNonReferenceType(); ; ) {
+            if (auto* named = s->getAs<TypedefType>(); named && named->getDecl()->getName().starts_with("__m")) return 0;
+            const QualType next = s.getSingleStepDesugaredType(c);
+            if (next == s) return !s->isDependentType() && s->isVectorType() ? c.getTypeSize(s) : 0;
+            s = next;
+        }
+    }
+    // `a<b`, see choose.hpp: only the sign is written anew, as one of the same rank.
+    void compared(const Expr* a, const Expr* b, BinaryOperatorKind op, SourceLocation at) {
+        const auto fits = [&](const Expr* e) { return bits(e->getType()) == 512 || e->isTypeDependent() || e->getType()->isArithmeticType(); };
+        if ((bits(a->getType()) != 512 && bits(b->getType()) != 512) || !fits(a) || !fits(b) || at.isMacroID()) return;
+        const char *sign, *name;
+        switch (op) {
+        case BO_LT: sign = "<"; name = "less"; break; case BO_GT: sign = ">"; name = "more"; break; case BO_LE: sign = "<="; name = "upto"; break;
+        case BO_GE: sign = ">="; name = "from"; break; case BO_EQ: sign = "=="; name = "even"; break; case BO_NE: sign = "!="; name = "odd"; break; default: return;
+        }
+        auto* file = ours(at, "a comparison of vectors"); if (!file) return;
+        const std::string s = sign, back = s == "<" ? ">" : s == "<=" ? ">=" : s == ">" ? "<" : s == ">=" ? "<=" : s;
+        const unsigned b0 = sm.getFileOffset(at);
+        if (seen.insert({file->getUID() * 0x10000000u + b0, 3}).second) edit(file, b0, b0 + s.size(), " " + s + "ftl_same::" + name + back + " ");
+    }
+    bool VisitBinaryOperator(BinaryOperator* b) { if (b->isComparisonOp()) compared(b->getLHS(), b->getRHS(), b->getOpcode(), b->getOperatorLoc()); return true; }
+    bool VisitCXXOperatorCallExpr(CXXOperatorCallExpr* e) { // in a template
+        if (e->isComparisonOp() && e->getNumArgs() == 2 && e->getOperator() != OO_Spaceship) compared(e->getArg(0), e->getArg(1), BinaryOperator::getOverloadedOpcode(e->getOperator()), e->getOperatorLoc());
+        return true;
+    }
+    // `a<b?a:b` of two vectors with names
+    bool VisitConditionalOperator(ConditionalOperator* e) {
+        auto* q = dyn_cast<BinaryOperator>(e->getCond()->IgnoreParenImpCasts());
+        if (!q || (q->getOpcode() != BO_LT && q->getOpcode() != BO_GT) || e->getBeginLoc().isMacroID() || e->getEndLoc().isMacroID()) return true;
+        const auto name = [&](const Expr* x) -> std::string {
+            x = x->IgnoreParenImpCasts(); const Expr* of = x;
+            while (auto* m = dyn_cast<MemberExpr>(of)) of = m->getBase()->IgnoreParenImpCasts();
+            if (!isa<DeclRefExpr, CXXThisExpr>(of) || (bits(x->getType()) != 512 && bits(x->getType()) != 256)) return "";
+            return Lexer::getSourceText(CharSourceRange::getTokenRange(x->getSourceRange()), sm, c.getLangOpts()).str(); };
+        const std::string x = name(q->getLHS()), y = name(q->getRHS()), yes = name(e->getTrueExpr()), no = name(e->getFalseExpr());
+        if (x.empty() || y.empty() || !((yes == x && no == y) || (yes == y && no == x)) || !c.hasSameUnqualifiedType(q->getLHS()->getType(), q->getRHS()->getType())) return true;
+        auto* file = ours(e->getBeginLoc(), "a choice of vectors"); if (!file) return true;
+        const unsigned b0 = sm.getFileOffset(e->getBeginLoc()), n = sm.getFileOffset(Lexer::getLocForEndOfToken(e->getEndLoc(), 0, sm, c.getLangOpts()));
+        if (seen.insert({file->getUID() * 0x10000000u + b0, n}).second) edit(file, b0, n, std::string((q->getOpcode() == BO_LT) == (yes == x) ? "ftl_same::least(" : "ftl_same::most(") + yes + "," + no + ")");
         return true;
     }
     static bool halves(QualType t, ASTContext& c) {

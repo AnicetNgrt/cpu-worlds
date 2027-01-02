@@ -85,7 +85,6 @@ struct F {
         text=replace_once(text,'return _mm512_permutex2var_ps(_mm512_loadu_ps(table), (__m512i)i, _mm512_loadu_ps(table + 16));',
             'return ftl_packet<F>(_mm512_permutex2var_ps(_mm512_loadu_ps(table), ftl_packet<__m512i>(i), _mm512_loadu_ps(table + 16)));')
         text=replace_once(text,'_mm512_test_epi32_mask((__m512i)mask, (__m512i)mask)','_mm512_test_epi32_mask(ftl_packet<__m512i>(mask), ftl_packet<__m512i>(mask))')
-        for a,b in (('a < b ? a : b','min'),('a > b ? a : b','max')):text=replace_once(text,'return '+a,'return ftl_packet<F>('+wide(f'_mm512_{b}_ps(a, b)')+')')
     if name=='world-state.hpp':text=world_state(text)
     if name=='cover-flux.hpp':
         text=replace_once(text,
