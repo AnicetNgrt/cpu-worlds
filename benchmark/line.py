@@ -807,7 +807,7 @@ def tried(db):
         failed = db.execute("select count(*) from tried join unused on unused.vm=tried.vm and unused.at > tried.at where code=? and how='failed'", (next_['code'],)).fetchone()[0]
         runs, new = sum(r['runs'] for r in good), sum(r['new'] for r in good)
         next_['why'] = f'{runs} good runs and {failed} failed ones of {len(good)} VMs, {new} of them new'
-        if checks_ or not db.execute("select 1 from run where state='waiting' limit 1").fetchone():
+        if not db.execute("select 1 from run where state='waiting' and language != 'check' limit 1").fetchone():
             next_['at'] = now
         elif runs >= GOOD_RUNS[0] and len(good) >= GOOD_RUNS[1] and new and runs >= 3 * failed:
             next_['passed'] = True
@@ -942,8 +942,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
             raise TimeoutError
 
     def tries(self, db, next_, say, now):
-        """Whether this VM works with the next line.py and worker.py. Never while a check flies: its answer may only come from code that is known to work."""
-        if next_['passed'] is False or checking(db):
+        """Whether this VM works with the next line.py and worker.py. It gets no flight of a check: the answer may only come from code that is known to work."""
+        if next_['passed'] is False:
             return False
         if db.execute('select 1 from tried where code=? and vm=?', (next_['code'], say['vm'])).fetchone():
             return True
@@ -1113,6 +1113,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
 
     def checker(self, db, vm, now):
         """Whether this VM does nothing but checks. They are on the quietest model, one on each host, and there are WARM of them while the last check was asked for less than STAY ago."""
+        if NEXT:
+            return False
         me = db.execute('select * from vm where name=?', (vm,)).fetchone()
         lately = (db.execute('select max(asked) from version').fetchone()[0] or 0) > now - STAY
         if me['checker']:
@@ -1321,7 +1323,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         A version that is checked goes ahead of all this. Its VMs share the towns by the work that they have, and keep the towns of the check before if they can."""
         ready = {p: ','.join(t) for p, t in players.items()}
         # Checks at the same time share the VMs evenly, and a VM stays with the one whose program it holds
-        for checked in db.execute(f'''select distinct v.id, v.program, v.name, v.trial from version as v join run on language='check' and n=v.id and state in ('waiting', 'running')
+        for checked in () if NEXT else db.execute(f'''select distinct v.id, v.program, v.name, v.trial from version as v join run on language='check' and n=v.id and state in ('waiting', 'running')
                 order by v.trial, v.answered is null desc, v.program in ({','.join('?' * len(ready))}) desc, (select count(distinct vm) from handed where language='check' and n=v.id and ended is null), v.asked''', [*ready]).fetchall():
             if checked['trial'] and db.execute("select count(distinct vm) from handed join version as v on v.id=n where language='check' and ended is null and trial and vm != ?", (vm,)).fetchone()[0] >= TRIAL:
                 continue

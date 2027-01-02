@@ -337,7 +337,13 @@ for i in range(9):
 assert db.execute('select count(*) from tried').fetchone()[0] <= 4 * line.TRY, 'one that ends its VMs gets no more of them'
 begin(ago=line.NEWS + 1)
 db.execute("insert or replace into run(flight, language, n, state) values('f', 'check', 9, 'running')")
-assert goes(*olds) == [] and line.tried(db)['next']['at'] > time.time() - 9, 'nothing is tried while a check flies, and that time does not count'
+assert goes(*olds) == olds[:line.TRY - 1] and line.tried(db)['next']['at'] < time.time() - 9, 'it is tried also while a check flies'
+assert line.tried(db)['checks'], 'but the keeper sees the check, and waits with the others'
+db.execute('update result set took=60')
+line.NEXT, seen = True, queue.of_check
+queue.of_check = lambda *a: 1 / 0
+assert all(r['language'] != 'check' for r in queue.pick(db, {}, 'o0', True, None) or []), 'and the next queue gives out no flight of it'
+line.NEXT, queue.of_check = False, seen
 db.execute("delete from run where language='check'")
 
 # A flight in which C++ does not repeat waits, and goes on when C++ is steady after all
