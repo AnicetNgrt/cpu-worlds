@@ -1503,7 +1503,10 @@ static inline F projectedSize(F size,F up,F wide,F step,Mask live){
     const F target=sq(r)*sqrtF(ratio);
     return sqrtF(footprint::bilinearSupport(hi(1.f,target)));
 }
-template<bool wideRay=false>
+// The two observers share the same dry bounds, material and path
+// quadrature. A direct stellar ray needs extinction only. Removing its
+// lighting coordinates here also removes the unused incident moments.
+template<bool wideRay=false,bool fluxOnly=false>
 static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,Mask who,Here& out,F aperture=0,F before=0,F after=0,V residual=V(0),F stop=F(1.e3f),Blend* incident=nullptr){
     F u,v;stand(s,r,pos,who,u,v);
     bool tilted=false;ChartSlope drift;
@@ -1722,7 +1725,7 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
                     const F left=-.5f*before,right=.5f*after;
                     const F inv=1.f/hi(segment,F(1.e-12f));
                     const Mask cut=read&(stop>left)&(stop<right);
-                    out.sampled|=read;
+                    if constexpr(!fluxOnly)out.sampled|=read;
                     const F span=(stop-left)*inv;
                     const F far(1.e3f);
                     auto reciprocal=[&](F v){
@@ -1923,25 +1926,33 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
                 const F part=area*sel(tapered,support,1.f);
                 const F shower=mask(area*sq(wet*gain*.1f),flat);
                 falling[deck]=falling[deck]+shower;
-                wetPrefix[deck]=wetPrefix[deck]+mask(area*dropsEarly,flat);
+                if constexpr(!fluxOnly)wetPrefix[deck]=wetPrefix[deck]+mask(area*dropsEarly,flat);
                 const F energy=mask(part*state*state,flat);
                 sheet[deck]=sheet[deck]+energy;shares[deck]=shares[deck]+mask(part,flat);
-                if(incident){
+                if(!fluxOnly&&incident){
                     const F total=energy+shower;
                     const Mask emitting=flat&(total>0.f);
                     if(emitting)incident->record(deck,emitting,hitX,hitY,hitZ,h.kind,h.phase,extra,total);
                 }
-                cumulative[deck]=cumulative[deck]+mask(part*early,flat);
+                if constexpr(!fluxOnly)cumulative[deck]=cumulative[deck]+mask(part*early,flat);
                 weighed=sel(flat&(state>0.f),state*part,state);
             }
             const Mask best=full&((weighed>most)|~out.found);most=sel(best,weighed,most);out.thick=sel(best&~flat,hi(state,out.thick),out.thick);
-            out.extra=sel(best,extra,out.extra);
-            out.shift=sel(best,offset*(1.f-fraction),out.shift);
-            out.correction=sel(best&~flat,early,out.correction);
+            if constexpr(!fluxOnly){
+                out.extra=sel(best,extra,out.extra);
+                out.shift=sel(best,offset*(1.f-fraction),out.shift);
+                out.correction=sel(best&~flat,early,out.correction);
+            }
             const Mask fallingHere=full&~flat&(wet*gain*.1f>out.rain);
-            raining=sel(fallingHere,dropsEarly,raining);
-            out.rain=sel(fallingHere,wet*gain*.1f,out.rain);out.x=sel(best,hitX,out.x);out.y=sel(best,hitY,out.y);out.z=sel(best,hitZ,out.z);out.kind=_mm512_mask_mov_epi32(out.kind,best,h.kind);out.turn=_mm512_mask_mov_epi32(out.turn,best,h.phase);
-            out.found|=best;out.high=deck?out.high|best:out.high&~best;
+            if constexpr(!fluxOnly)raining=sel(fallingHere,dropsEarly,raining);
+            out.rain=sel(fallingHere,wet*gain*.1f,out.rain);
+            if constexpr(!fluxOnly){
+                out.x=sel(best,hitX,out.x);out.y=sel(best,hitY,out.y);out.z=sel(best,hitZ,out.z);
+                out.kind=_mm512_mask_mov_epi32(out.kind,best,h.kind);
+                out.turn=_mm512_mask_mov_epi32(out.turn,best,h.phase);
+                out.high=deck?out.high|best:out.high&~best;
+            }
+            out.found|=best;
         }
     }
     // Missing neighbours are clear air. Dividing by just the cloudy
@@ -1950,7 +1961,7 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
     for(int d=0;d<2;d++)if(const Mask any=(shares[d]>0.f)|(falling[d]>0.f)){
         const F scale=hi(shares[d],1.f);
         const F value=sqrtF(sheet[d]/scale);
-        if(incident){
+        if(!fluxOnly&&incident){
             const Mask chosen=any&((value>out.thick)|((falling[d]>0.f)&~(out.thick>0.f)));
             const Mask combine=chosen&incident->mixed[d];
             if(combine){
@@ -1960,16 +1971,16 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
             }
             incident->use=(incident->use&~chosen)|combine;
         }
-        out.correction=sel(any&(value>out.thick),cumulative[d]/scale,out.correction);
+        if constexpr(!fluxOnly)out.correction=sel(any&(value>out.thick),cumulative[d]/scale,out.correction);
         out.thick=sel(any,hi(out.thick,value),out.thick);
     }
     for(int d=0;d<2;d++)if(const Mask wetter=falling[d]>sq(out.rain)){
         out.rain=sel(wetter,sqrtF(falling[d]),out.rain);
-        raining=sel(wetter,wetPrefix[d],raining);
+        if constexpr(!fluxOnly)raining=sel(wetter,wetPrefix[d],raining);
     }
-    out.correction=out.correction+raining;
+    if constexpr(!fluxOnly)out.correction=out.correction+raining;
     out.thick=sel(out.found&~(out.thick>0.f),lo(most,0.f),out.thick);
-    if(const Mask low=out.found&~out.high&((out.thick>0.f)|(out.rain>0.f)))out.dim=mix(r.dim(low,u,v),F(1),sat((high-lid)*1000.f+1.f));   // tops that reach the high deck stand in the open
+    if constexpr(!fluxOnly)if(const Mask low=out.found&~out.high&((out.thick>0.f)|(out.rain>0.f)))out.dim=mix(r.dim(low,u,v),F(1),sat((high-lid)*1000.f+1.f));   // tops that reach the high deck stand in the open
 }
 struct Glow {F straight,young,old,sky;};
 // The stored sun samples belong to the tile. Read its four enclosing directions at
@@ -2340,7 +2351,7 @@ static void walk(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F
         };
         const V residual=low*t+V(tail(pos.x,eye.x,way.x),tail(pos.y,eye.y,way.y),tail(pos.z,eye.z,way.z));
         Here h;Blend mixLight;
-        find<wideRay>(s,round,pos,height,up,way,size,live,h,fluxOnly?F(0):aperture,t-wasAt,following-t,residual,nextAt-t,fluxOnly?nullptr:&mixLight);
+        find<wideRay,fluxOnly>(s,round,pos,height,up,way,size,live,h,fluxOnly?F(0):aperture,t-wasAt,following-t,residual,nextAt-t,fluxOnly?nullptr:&mixLight);
         Mask cloud=h.found&((h.thick>0.f)|(h.rain>0.f));
         ice=(cloud&h.high)|(~cloud&ice);
         // A sample represents its two adjacent half intervals.
@@ -2780,8 +2791,8 @@ struct SolarMap {
         const float h=sea+float(z)*span;
         const F a=toF(_mm512_setr_epi32(0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3));
         const F b=toF(_mm512_setr_epi32(0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3));
-        F u=(a+float(j*3-half))/float(half);
-        F v=(b+float(k*3-half))/float(half);
+        F u=(a+float(j*4-half))/float(half);
+        F v=(b+float(k*4-half))/float(half);
         F s=face&1?F(-1):F(1);
         V n=face<2?V(s,u,v):face<4?V(u,s,v):V(u,v,s);
         const float area=level?span*(1.f/8.f):0.f;
@@ -2803,7 +2814,7 @@ struct SolarMap {
         F value;
     };
     F shared(uint32_t hash,int face,int i,int j,int z,int level,uint32_t tag)const{
-        constexpr int entries=65536;
+        constexpr int entries=262144;
         static auto store=std::make_unique<Slot[]>(entries);
         const float ax=ray.x.v[0],ay=ray.y.v[0],az=ray.z.v[0];
         uint32_t lamps;
@@ -2847,23 +2858,40 @@ struct SolarMap {
         F face=sel(x,F(0),sel(y,F(2),F(4)))+sel(w<0,F(1),F(0));
         const F X=lo(2.f*half,hi(F(0),half+u*half));
         const F Y=lo(2.f*half,hi(F(0),half+v*half));
-        const F side=half*(2.f/3)-1.f;
-        F I_=lo(side,floorF(X*(1.f/3)));
-        F J_=lo(side,floorF(Y*(1.f/3)));
-        F t=X-I_*3.f,s=Y-J_*3.f;
-        F i=lo(F(2),floorF(t)),j=lo(F(2),floorF(s));
-        F d=t-i,e=s-j;
+        // Non-overlapping 4 by 4 columns. Fetch a neighbouring packet
+        // only for samples whose two-by-two footprint crosses a face.
+        // Each stored site thus has exactly one owner on this chart.
+        const F fx=lo(2.f*half-1.f,floorF(X)),fy=lo(2.f*half-1.f,floorF(Y));
+        const F I_=floorF(fx*.25f),J_=floorF(fy*.25f);
+        const F i=fx-I_*4.f,j=fy-J_*4.f;
+        const F d=X-fx,e=Y-fy;
         const I row=toI(j*4.f+i);
         const F plane=face+8.f*(octave+32.f*z);
+        const Mask right=i>2.f,down=j>2.f;
         F result=1;
         while(active){
-            int q=__builtin_ctz(active);
-            float A=I_.v[q],B=J_.v[q],C=plane.v[q];
-            Mask hits=active&_mm512_cmpeq_ps_mask(I_.v,F(A).v)&_mm512_cmpeq_ps_mask(J_.v,F(B).v)&_mm512_cmpeq_ps_mask(plane.v,F(C).v);
+            const int q=__builtin_ctz(active);
+            const float A=I_.v[q],B=J_.v[q],C=plane.v[q];
+            const Mask hits=active&_mm512_cmpeq_ps_mask(I_.v,F(A).v)&
+                            _mm512_cmpeq_ps_mask(J_.v,F(B).v)&_mm512_cmpeq_ps_mask(plane.v,F(C).v);
             if(!hits){active&=active-1;continue;}
-            F samples=block(int(C)&7,int(A),int(B),int(C)>>8,(int(C)>>3)&31);
-            auto take=[&](int k){return F(_mm512_permutexvar_ps(addi(row,ivec(k)),samples.v));};
-            result=sel(hits,mix(mix(take(0),take(1),d),mix(take(4),take(5),d),e),result);
+            auto load=[&](int x,int y){return block(int(C)&7,int(A)+x,int(B)+y,int(C)>>8,(int(C)>>3)&31);};
+            auto at=[&](F table,int k){return F(_mm512_permutexvar_ps(addi(row,ivec(k)),table.v));};
+            const F base=load(0,0);
+            const F ul=at(base,0);
+            F ur=at(base,1),ll=at(base,4),lr=at(base,5);
+            if(hits&right){
+                const F neighbour=load(1,0);
+                ur=sel(right,at(neighbour,-3),ur);
+                lr=sel(right,at(neighbour,1),lr);
+            }
+            if(hits&down){
+                const F neighbour=load(0,1);
+                ll=sel(down,at(neighbour,-12),ll);
+                lr=sel(down,at(neighbour,-11),lr);
+                if(hits&right&down)lr=sel(right&down,at(load(1,1),-15),lr);
+            }
+            result=sel(hits,mix(mix(ul,ur,d),mix(ll,lr,d),e),result);
             active&=~hits;
         }
         return result;
