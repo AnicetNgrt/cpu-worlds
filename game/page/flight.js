@@ -268,7 +268,8 @@ const zoom=window.periZoom?.create({window,document,scene,
   // The regional player mounts its current picture beside #view. Reused
   // fronts can differ from the packet's newly decoded staging canvas.
   surface:()=>ink.surface||(player?.canvas.isConnected?player.canvas:videoSurface?.el||(retireRegion&&scene.querySelector('[data-peri-tiles]'))||view),
-  menu:()=>!!panel,
+  menu:()=>!!panel||inspecting,
+  steering:()=>stick!==null||pushes.size>0,
   calm:matchMedia('(prefers-reduced-motion:reduce)').matches,
   send:()=>control(),
   look:(x,y)=>{
@@ -3128,7 +3129,8 @@ $('stick').onpointermove=e=>{
   if(joystick.size) zoom?.lower();
   if(old!==Array.from(joystick).join()) control('stick',e.timeStamp);
 };
-$('stick').onlostpointercapture=()=>{
+$('stick').onlostpointercapture=e=>{
+  if(e.pointerId!==stick)return;
   joystick.clear();stick=null;
   $('stick').children[1].style.transform='';
   control('release',performance.now());

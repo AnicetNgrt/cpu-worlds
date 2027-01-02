@@ -41,7 +41,7 @@ function range(d){                     // server unit: 1000 km
   return (m/1e9).toFixed(2)+' million km'
 }
 
-// host: {window, document, scene, surface(), menu(), send(), look(dx,dy), endDrag(), calm}
+// host: {window, document, scene, surface(), menu(), steering(), send(), look(dx,dy), endDrag(), calm}
 function create(host){
   const win=host.window,doc=host.document
   let on=false,frame=null,shown=1,max=MAX,top=TOP
@@ -100,7 +100,9 @@ function create(host){
     }
   }
 
-  const blocked=t=>!!t?.closest?.('#panel,#inspector,button,a,input,select,textarea,[data-scroll]')
+  // Classify each finger by where it lands, before pointer capture.
+  // The thumbstick, its knob and its arrows are not native buttons.
+  const blocked=t=>!!t?.closest?.('#hud,#unhide,button,a,input,select,textarea,[data-scroll]')
   // Place markers are buttons lying on the picture. A tap is theirs, a wheel or a second finger is not.
   const onMark=t=>t?.closest?.('#markers')?.id==='markers'
   const onView=t=>t===host.surface()||t===host.scene||(!!t&&host.scene.contains?.(t)&&(onMark(t)||!blocked(t)))
@@ -114,7 +116,7 @@ function create(host){
   function wheel(e){
     if(!on)return
     if(e.ctrlKey&&!pageOwns(e.target))e.preventDefault()
-    if(menu()||!onView(e.target))return
+    if(menu()||host.steering()||!onView(e.target))return
     const now=e.timeStamp,n=notches(e)
     if(e.ctrlKey){                     // trackpad pinch, or Ctrl with a wheel
       return pinchBy(n?-n*NOTCH:clamp(-e.deltaY/100/Math.LN2*PINCH,-.6,.6),now)
@@ -151,7 +153,7 @@ function create(host){
 
   // Touch. The stick and the thrust buttons keep their own fingers.
   function down(e){
-    if(!on||e.pointerType!=='touch'||menu()||!onView(e.target))return
+    if(!on||e.pointerType!=='touch'||menu()||host.steering()||!onView(e.target))return
     if(pinch){e.stopPropagation();return}
     fingers.set(e.pointerId,[e.clientX,e.clientY])
     if(fingers.size!==2)return
@@ -185,7 +187,7 @@ function create(host){
   function gestureEvent(e){
     if(!on||pageOwns(e.target))return
     e.preventDefault()
-    if(fingers.size||pinch||menu()||!onView(e.target))return
+    if(fingers.size||pinch||menu()||host.steering()||!onView(e.target))return
     if(e.type==='gesturestart'){gesture=Math.log2(e.scale||1);pinchAt=e.timeStamp;pinchSum=0;return}
     const s=Math.log2(e.scale||1)
     if(e.type==='gesturechange')pinchBy((s-gesture)*PINCH,e.timeStamp)
