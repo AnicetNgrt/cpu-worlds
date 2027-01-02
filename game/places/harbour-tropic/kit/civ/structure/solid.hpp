@@ -85,8 +85,10 @@ struct Axes {__m256d x,y,z;explicit Axes(const P& u){const double* k=&u.x;const 
 #endif
 // First entry into the solid after `from`. A ray that starts inside solid matter finds nothing.
 inline bool meet(const Solid& q,P o,P dir,double from,double to,double& t,P& normal){
-    if(q.kind==Box)return boxEntry<Span>(q,o,dir,from,to,t,normal);
-    const P e=o-q.c,p{e.dot(q.u)/q.h.x,e.dot(q.v)/q.h.y,e.dot(q.w)/q.h.z},d{dir.dot(q.u)/q.h.x,dir.dot(q.v)/q.h.y,dir.dot(q.w)/q.h.z};
+    const P e=o-q.c;
+    const LocalRay<P> ray(q,e,dir);
+    if(q.kind==Box)return boxEntry<Span>(q,ray,from,to,t,normal);
+    const P p=ray.origin(),d=ray.direction();
     const double* k=q.s;Span s;
     if(q.kind==Limb){                                             // steps by the distance to the bar, shortened for its taper
         slabs(s,p,d);if(!s.ok()||s.b<=from||s.a>=to)return false;const P g{dir.dot(q.u),dir.dot(q.v),dir.dot(q.w)},f{e.dot(q.u),e.dot(q.v),e.dot(q.w)};const double len=g.size(),end=std::min(s.b,to),R=std::max(k[6],k[7]),L=std::hypot(k[4]-k[0],k[5]-k[1]),slope=std::abs(k[7]-k[6])/std::max(1e-9,L),safe=1/std::sqrt(1+4*slope*slope);double at=std::max(s.a,from);

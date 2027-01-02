@@ -26,6 +26,12 @@ static void check(P p,P d,double a=-1e30,double b=1e30){
 static void box(const civ::Solid& q,P o,P d,double from=0.,double to=1e30){
     auto local=[&](P v){return P{v.dot(q.u)/q.h.x,v.dot(q.v)/q.h.y,v.dot(q.w)/q.h.z};};
     const P p=local(o-q.c),ray=local(d);
+    const civ::LocalRay<P> frame(q,o-q.c,d);
+    const auto same=[](P a,P b){
+        const auto equal=[](double x,double y){return x==y||(std::isnan(x)&&std::isnan(y));};
+        return equal(a.x,b.x)&&equal(a.y,b.y)&&equal(a.z,b.z);
+    };
+    assert(same(p,frame.origin())&&same(ray,frame.direction()));
     Span s;
     for(P n:{P{1,0,0},P{0,1,0},P{0,0,1}}){
         s.plane(n,1,p,ray);
