@@ -20,6 +20,7 @@ inline void condensed(I uv,double seconds,F& low,F& high){
 }
 }
 #include "near-sky-read.hpp"
+#include "near-sky-transfer.hpp"
 namespace airbank {
 struct Bank {
     Camera camera{},clouds{};bool used=false;
@@ -157,7 +158,7 @@ static inline V nightLight(const pelagic::Medium& air,V n,V d,F height,F rise){
 }
 // The same from the simulated skies of near-sky.hpp, with the light where the ray's cloud lies: both stars through the
 // air above it, and the sky.
-void Weather::nearRows(const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const{
+void Weather::nearRows(airbank::Bank& bank,const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const{
     // Clip each shared ray at its own exit. The requested range can
     // grow as further rows are published, so the exit must be found
     // independently of the current stopping distance.
@@ -178,14 +179,8 @@ void Weather::nearRows(const pelagic::Medium& air,const Camera& lens,V d,F width
     // A row depends only on the material up to that row. A longer request may arrive
     // after the first one or before it, including when two cameras share this process.
     const auto incident=air.incident(d);auto* path=radiometry::AtmosphereTransit::get(air.seconds);
-    for(int i=0;i<=to;i++){
-        const F* all=seen+i*nearsky::fields;const Mask any_=all[4]<1.f;
-        if(!any_){for(int k=0;k<5;k++)rows[i*5+k]=F(k==3?1.f:0.f);continue;}
-        if(i&&!any(all[4]<all[4-nearsky::fields])){
-            for(int k=0;k<5;k++)rows[i*5+k]=rows[(i-1)*5+k];
-            continue;
-        }
-        const V place=air.p+d*mask(all[5]/hi(1.e-5f,1.f-all[4]),any_),n=norm(place);const F height=len(place)-air.R;auto lamp=incident;
+    const auto illuminate=[&](F distance,const F* v){
+        const V place=air.p+d*distance,n=norm(place);const F height=len(place)-air.R;auto lamp=incident;
         if(path){
             const auto pass=path->at(place);
             lamp.whitePower=lamp.whitePower*radiometry::AtmosphereTransit::white(pass.key);lamp.orangePower=lamp.orangePower*radiometry::AtmosphereTransit::red(pass.rim);
@@ -196,14 +191,26 @@ void Weather::nearRows(const pelagic::Medium& air,const Camera& lens,V d,F width
         const V white=disks.key*V(1,.944f,.843f)*lamp.whitePower,red=disks.rim*V(1.33f,.863f,.527f)*(.112f*lamp.orangePower);
         const F first=.25f*(.96f*turn(mu,.86f)+.04f),second=.25f*turn(mu,.55f),third=.42f*turn(mu,.12f),other=.36f*turn(nu,.25f);
         const V heaven=V(.20f,.36f,.62f)*(.44f*daylight::transmission(height*(1/.012f))*(skyLight(solar)*lamp.whitePower+.112f*skyLight(amber)*lamp.orangePower))+nightLight(air,n,d,height,solar);
-        const F* v=all;const V sum=white*(v[0]*first+v[1]*second+v[2]*third)+red*((v[1]+v[2])*other)+heaven*v[3];
-        rows[i*5]=sum.x;rows[i*5+1]=sum.y;rows[i*5+2]=sum.z;rows[i*5+3]=v[4];rows[i*5+4]=v[5];
-    }
+        return white*(v[0]*first+v[1]*second+v[2]*third)+red*((v[1]+v[2])*other)+heaven*v[3];
+    };
+    // Each interval sees the stars through the air above its own
+    // optical centre, and the eye through the atmosphere in front of it.
+    // In particular a distant veil behind a nearby cloud cannot make
+    // the foreground travel through a longer column of haze.
+    const F t=-dot(p,d);const V foot=p+d*t;
+    const F r2=dot(foot,foot);
+    const F reach=sqrtF(hi(F(0),sq(R+this->air)-r2));
+    const F enter=hi(0.f,t-reach),exit=hi(enter,t+reach);
+    const F own=above()?1.f-steep(r2,t,.06f,.12f):F(0);
+    const airbank::Spot spot(bank.camera,d);
+    gasProfile(bank,bank.camera,spot,d,t,r2,enter,exit,own,[&](const auto& read){
+        nearsky::intervals(at,seen,rows,to,illuminate,read);
+    });
 }
 // Clouds and rain along the rays of one block, front to back.
-void Weather::cloudRows(const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const{
+void Weather::cloudRows(airbank::Bank& bank,const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const{
     using Medium=pelagic::Medium;
-    if(nearsky::there()){nearRows(air,lens,d,width,at,rows,to);return;}
+    if(nearsky::there()){nearRows(bank,air,lens,d,width,at,rows,to);return;}
     const pelagic::Radial shell(air.R,air.eyeHeight,-dot(air.p,d));
     const auto lamp=air.incident(d);const auto flow=air.motion(norm(air.p));
     const V foot=p+d*shell.pivot;const F impact=dot(foot,foot);
@@ -443,19 +450,20 @@ pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,co
         F at[airbank::cloudRows+1];
         if(bend){
             const airbank::CloudArc arc(shell,impact,outer,inner,swing);
-            for(int i=0;i<=b;i++){
-                at[i]=arc.point(F(float(first+i)),F(reach.at[first+i]));
+            for(int i=0;i<=b+first;i++){
+                at[i]=arc.point(F(float(i)),F(reach.at[i]));
                 if(i)at[i]=hi(at[i],at[i-1]);
             }
-        }else for(int i=0;i<=b;i++){at[i]=stand(reach,levels,shell,impact,first+i);if(i)at[i]=hi(at[i],at[i-1]);}
+        }else for(int i=0;i<=b+first;i++){at[i]=stand(reach,levels,shell,impact,i);if(i)at[i]=hi(at[i],at[i-1]);}
         // For simulated clouds use the common beam width at every depth.
         const F width=nearsky::there()?r.pixel:r.pixel*spacing;
-        if(!a){cloudRows(air,bank.clouds,r.d,width,at,rows,b);return;}
-        // Rows through a have been published and may already be in use by other tiles.
-        // Integrate from the origin in private storage and append only the new rows.
+        if(!a&&!first){cloudRows(bank,air,bank.clouds,r.d,width,at,rows,b);return;}
+        // Preserve the optical path to the eye even if only the last
+        // eight stops are being stored. A second request may extend a
+        // shared block while other readers use its published prefix.
         F more[5*(airbank::cloudRows+1)];
-        cloudRows(air,bank.clouds,r.d,width,at,more,b);
-        for(int i=5*(a+1);i<5*(b+1);i++)rows[i]=more[i];
+        cloudRows(bank,air,bank.clouds,r.d,width,at,more,b+first);
+        for(int i=a?5*(a+1):0;i<5*(b+1);i++)rows[i]=more[5*first+i];
     };
     if(!any(alone<1.f))rest=0;
     else if(nearsky::there()){
@@ -495,13 +503,25 @@ pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,co
     const F own=nearsky::there()?alone:hi(alone,smooth(.10f,.30f,rest));const Mask who=own>0.f;
     if(any(who)){
         // It counts two parts of three beside the light of the four shared rays round it, so that an edge has the share that it covers.
-        F mine[10];const F at[2]={F(0),sel(who,s,F(0))};
-        cloudRows(air,c,d,(2.f*c.tanHalf/c.h)*dot(d,V(c.forward)),at,mine,1);
-        const F part=sel(alone>0.f,own,own*.667f);for(int f=0;f<5;f++)q[f]=sel(who,mix(q[f],mine[5+f],part),q[f]);
+        F mine[(airbank::cloudRows+1)*5],at[airbank::cloudRows+1];
+        const F end=sel(who,s,F(0));
+        const int steps=nearsky::there()?airbank::cloudRows:1;
+        at[0]=F(0);at[steps]=end;
+        if(steps>1){
+            // A grazing ray may cross both sides of the cloud shell.
+            // Integrate in distance from the entrance of the weather.
+            const pelagic::Radial shell(R,altitude,-dot(p,d));
+            const V foot=p+d*shell.pivot;
+            const F entry=hi(0.f,shell.enter(outer,shell.root(outer,dot(foot,foot))));
+            const auto& reach=airbank::cloudReach();
+            for(int i=1;i<steps;i++)at[i]=lo(end,entry+reach.at[i]);
+        }
+        cloudRows(bank,air,c,d,(2.f*c.tanHalf/c.h)*dot(d,V(c.forward)),at,mine,steps);
+        const F part=sel(alone>0.f,own,own*.667f);for(int f=0;f<5;f++)q[f]=sel(who,mix(q[f],mine[steps*5+f],part),q[f]);
     }
     return {V(q[0],q[1],q[2]),q[3],q[4]};
 }
-void Weather::fromBank(airbank::Bank& bank,const Camera& c,V d,F depth,F t,F in,F out,F start,F finish,F cut,V& color,const daylight::LandSample* land,F r2)const{
+void Weather::fromBank(airbank::Bank& bank,const Camera& c,V d,F depth,F t,F in,F out,F start,F finish,F cut,V& color,const daylight::LandSample* land,F r2,V* surfacePass)const{
     const airbank::Spot spot(c,d);
     // Seen from above the air the shared rays hold their light by height. A ray along the edge of the planet passes each height twice: it goes alone.
     const bool edge=eclipse.nearest&&above();const F alone=edge?1.f-mask(steep(r2,t,.02f,.045f),depth<t):F(0);
@@ -521,9 +541,9 @@ void Weather::fromBank(airbank::Bank& bank,const Camera& c,V d,F depth,F t,F in,
                    sel(cut>0.f,sat(cloud.clear*rest),cloud.clear),off(cloud.moment,before.moment)};
         }
     }
-    behind(bank,c,spot,d,depth,t,edge?in:F(0),out,cloud,edge?1.f-steep(r2,t,.06f,.12f):F(0),color,land,r2);
+    behind(bank,c,spot,d,depth,t,in,out,cloud,edge?1.f-steep(r2,t,.06f,.12f):F(0),color,land,r2,surfacePass);
 }
-void Weather::behind(airbank::Bank& bank,const Camera& c,const airbank::Spot& spot,V d,F depth,F t,F in,F out,const pelagic::Flux& cloud,F own,V& color,const daylight::LandSample* land,F r2)const{
+template<class Use> void Weather::gasProfile(airbank::Bank& bank,const Camera& c,const airbank::Spot& spot,V d,F t,F r2,F in,F out,F own,const Use& use)const{
     // Toward the edge of the planet the air thickens within a few pixels. Closer rays of gas,
     // wherever wide ones pass it more than some kilometres apart.
     const F edge=sqrtF(r2)-R,apart=(airbank::Gas::step*2.f*c.tanHalf/c.h)*t;
@@ -551,11 +571,8 @@ void Weather::behind(airbank::Bank& bank,const Camera& c,const airbank::Spot& sp
         };
         part=V(one(mix_.ray[0],mix_.aerosol[0]),one(mix_.ray[1],mix_.aerosol[1]),one(mix_.ray[2],mix_.aerosol[2]));
     };
-    find(out);
     const auto wide=bank.gas.around(spot);const auto fine=bank.closeGas.around(spot);
     auto march=[&](const airbank::Rays& r,float,F* rows,int a,int b){gasRows(r,rows,a,b);};
-    if(any(far))ready(bank.gas,c,wide,int(_mm512_reduce_max_ps(row.v))+1,far,march);
-    if(any(near))ready(bank.closeGas,c,fine,int(_mm512_reduce_max_ps(row.v))+1,near,march);
     auto at=[&](F row,V part,V& through,V& glow){
         const I one=toI(row),two=addi(one,ivec(1));F q[2][6];
         auto read=[&](const auto& sheet,const auto& at,F weight,bool first,Mask valid){
@@ -585,28 +602,55 @@ void Weather::behind(airbank::Bank& bank,const Camera& c,const airbank::Spot& sp
         const V t1=daylight::transmission(V(q[0],q[1],q[2]));
         through=any(shared)?mix(through,t1,own):t1;const V g(q[3],q[4],q[5]);glow=any(shared)?mix(glow,g,own):g;
     };
-    V through(1),glow(0);
-    if(any(shared))at(row,part,through,glow);
-    if(any(alone))mine(out,through,glow);
-    V vapour(0),veil=glow;
-    if(any(cloud.clear<1.f)){
-        const F cover=1.f-cloud.clear;
-        const F range=lo(out,cloud.moment/hi(.00001f,cover));
-        V front,before;
-        front=V(1);before=V(0);
-        if(any(shared)){find(range);at(row,part,front,before);}
-        if(any(alone))mine(range,front,before);
-        vapour=cloud.source*front;
-        veil=glow*cloud.clear+before*cover;
-    }
-    const V surface=color*color*through*cloud.clear;
-    V radiance=surface+vapour+veil;
-    if(land){
-        const F height=(R+altitude)-sqrtF(r2+sq(t-out));
-        const F zenith=dot(p+d*hi(0.f,lo(out,t)),light)*(1/R);
-        radiance=land->develop(radiance,surface,veil,through,cloud.clear,height,zenith,out,mask(F(1),depth>out));
-    }
-    color=daylight::root(radiance);
+    int have=0;
+    auto read=[&](F s,V& through,V& glow){
+        if(!any(shared)){mine(s,through,glow);return;}
+        find(s);
+        const int need=int(_mm512_reduce_max_ps(row.v))+1;
+        if(need>have){
+            if(any(far))ready(bank.gas,c,wide,need,far,march);
+            if(any(near))ready(bank.closeGas,c,fine,need,near,march);
+            have=need;
+        }
+        at(row,part,through,glow);
+        if(any(alone))mine(s,through,glow);
+    };
+    use(read);
+}
+void Weather::behind(airbank::Bank& bank,const Camera& c,const airbank::Spot& spot,V d,F depth,F t,F in,F out,const pelagic::Flux& cloud,F own,V& color,const daylight::LandSample* land,F r2,V* surfacePass)const{
+    gasProfile(bank,c,spot,d,t,r2,in,out,own,[&](const auto& read){
+        V through(1),glow(0);
+        read(out,through,glow);
+        V vapour(0),veil=glow;
+        if(nearsky::there()){
+            vapour=cloud.source;veil=glow*cloud.clear;
+        }else if(any(cloud.clear<1.f)){
+            const F cover=1.f-cloud.clear;
+            const F range=lo(out,cloud.moment/hi(.00001f,cover));
+            V front,before;
+            front=V(1);before=V(0);
+            read(range,front,before);
+            vapour=cloud.source*front;
+            veil=glow*cloud.clear+before*cover;
+        }
+        if(surfacePass)*surfacePass=sel(out>in,through*cloud.clear,V(1.f));
+        const V surface=color*color*through*cloud.clear;
+        V radiance=surface+vapour+veil;
+        if(land){
+            const F height=(R+altitude)-sqrtF(r2+sq(t-out));
+            const F zenith=dot(p+d*hi(0.f,lo(out,t)),light)*(1/R);
+            // The ground correction needs a haze estimate separately
+            // from the radiance. Scattered light has already been included.
+            if(nearsky::there()&&any((cloud.clear>0.f)&(cloud.clear<1.f)&(land->area>0.f))){
+                const F taken=1.f-cloud.clear;
+                V front(1),before(0);
+                read(lo(out,cloud.moment/hi(1.e-5f,taken)),front,before);
+                veil=veil+before*taken;
+            }
+            radiance=land->develop(radiance,surface,veil,through,cloud.clear,height,zenith,out,mask(F(1),depth>out));
+        }
+        color=daylight::root(radiance);
+    });
 }
 // The shadow that clouds cast, a small square of columns at a time.
 void pelagic::Eclipse::Atlas::build(V beam,float radius,int requested,int previous){
@@ -671,12 +715,13 @@ void pelagic::Eclipse::Atlas::build(V beam,float radius,int requested,int previo
         }
     }
 }
-void Weather::apply(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beams,const Camera* camera,int screenX,int screenY,F illuminated,F obscured,const daylight::LandSample* land)const{
+void Weather::apply(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beams,const Camera* camera,int screenX,int screenY,F illuminated,F obscured,const daylight::LandSample* land,V* surfacePass)const{
     const F t=-dot(p,d);
     const V q=p+d*t;
     const F r2=dot(q,q);
     const F airChord=sqrtF((R+air)*(R+air)-r2);
     F in=hi(0,t-airChord),out=lo(depth,t+airChord);
+    if(surfacePass)*surfacePass=sel(out>in,V(-1.f),V(1.f));
     if(!any(out>in))return;
     if(id==3&&volcanism::valid()){
         F distant=mask(F(1),depth>t+airChord);
@@ -699,6 +744,7 @@ void Weather::apply(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beam
             auto join=[&](V a,V b){return sel(disk>0.f,sel(disk<1.f,mix(a,b,disk),b),a);};
             result={join(result.source,path.source),join(result.through,path.through),0};
         }
+        if(surfacePass)*surfacePass=sel(out>in,result.through,V(1.f));
         color=volcanism::Veil::Corridor::combine(distant,celestial,color,altitude,result.source,result.through,in,out);
         return;
     }
@@ -788,7 +834,7 @@ void Weather::apply(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beam
         // Low over the ground a ray leaves the air soon, and rays shared by many pixels save nothing: there every
         // pixel has its own. As the eye climbs from 500 m to 2 km the shared ones take over from below upwards.
         airbank::Bank& bank=beams->bank(*camera);
-        if(eclipse.nearest){fromBank(bank,*camera,d,depth,t,in,out,start,finish,cut,color,land,r2);return;}
+        if(eclipse.nearest){fromBank(bank,*camera,d,depth,t,in,out,start,finish,cut,color,land,r2,surfacePass);return;}
         const float climb=std::min(1.f,std::max(0.f,std::log2(std::max(1.e-9f,bank.height)*(1/.0005f))*.5f));
         F own=climb<1?smooth(-.15f,.15f,dot(d,norm(p))-(2.3f*climb-1.15f)):F(0);
         // The thin edge of the planet needs the ray of the pixel itself too.
@@ -798,18 +844,23 @@ void Weather::apply(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beam
             // the clouds before it: behind an opaque cloud a disc of other rays would show.
             const auto star=(maxComp(color)>2.f)&(depth>t+airChord)&(finish>start);
             V shared=sel(star,V(0),color);
-            fromBank(bank,*camera,d,depth,t,in,out,start,finish,cut,shared,land,r2);
+            fromBank(bank,*camera,d,depth,t,in,out,start,finish,cut,shared,land,r2,surfacePass);
             if(!any(((own>0.f)|star)&(out>in))){color=shared;return;}
-            direct(d,depth,pixel,color,celestial,beams,camera,screenX,screenY,obscured,land,t,q,r2,airChord,in,out,columns,cloudChord,coreChord,start,finish,openStart,openFinish,cut,iceGrid,incident,fallback);
+            V localPass;
+            direct(d,depth,pixel,color,celestial,beams,camera,screenX,screenY,obscured,land,t,q,r2,airChord,in,out,columns,cloudChord,coreChord,start,finish,openStart,openFinish,cut,iceGrid,incident,fallback,surfacePass?&localPass:nullptr);
             own=hi(own,mask(smooth(.1f,.5f,maxComp(color)/hi(.001f,maxComp(shared))-1.f),star));
+            if(surfacePass){
+                const V both=mix(*surfacePass,localPass,own);
+                *surfacePass=sel(own>.9999f,localPass,sel(own>0.f,both,*surfacePass));
+            }
             color=sel(own>.9999f,color,sel(own>0.f,daylight::root(mix(shared*shared,color*color,own)),shared));
             return;
         }
     }
-    direct(d,depth,pixel,color,celestial,beams,camera,screenX,screenY,obscured,land,t,q,r2,airChord,in,out,columns,cloudChord,coreChord,start,finish,openStart,openFinish,cut,iceGrid,incident,fallback);
+    direct(d,depth,pixel,color,celestial,beams,camera,screenX,screenY,obscured,land,t,q,r2,airChord,in,out,columns,cloudChord,coreChord,start,finish,openStart,openFinish,cut,iceGrid,incident,fallback,surfacePass);
 }
 void Weather::direct(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beams,const Camera* camera,int screenX,int screenY,F obscured,const daylight::LandSample* land,
-        F t,V q,F r2,F airChord,F in,F out,const pelagic::Radial& columns,F cloudChord,F coreChord,F start,F finish,F openStart,F openFinish,F cut,bool iceGrid,const sunshower::Beam& incident,bool fallback)const{
+        F t,V q,F r2,F airChord,F in,F out,const pelagic::Radial& columns,F cloudChord,F coreChord,F start,F finish,F openStart,F openFinish,F cut,bool iceGrid,const sunshower::Beam& incident,bool fallback,V* surfacePass)const{
     F background=1,range=0,directClear=-1;
     V pass(-1.f);
     V clouds(0);
@@ -1057,13 +1108,13 @@ void Weather::direct(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* bea
         if(fallback)weather.transport(d,light,incident,clouds,background,range);
         if(dynamic)clouds=daylight::root(clouds*(1-background));
         F aerosol=particles(p+d*hi(in,lo(out,t)));
-        color=daylight::scatter(R,altitude,p,light,d,t,r2,in,out,distant,celestial,color,clouds,background,range,aerosol,incident.beam,directClear,&pass,land);
+        color=daylight::scatter(R,altitude,p,light,d,t,r2,in,out,distant,celestial,color,clouds,background,range,aerosol,incident.beam,directClear,&pass,land,surfacePass);
         return;
     }
     if(id==4&&dynamic&&ephemeris::enabled()){
         F distant=mask(F(1),depth>t+airChord);
         clouds=daylight::root(clouds*(1-background));
-        color=daylight::scatter<4>(R,altitude,p,light,d,t,r2,in,out,distant,celestial,color,clouds,background,range);
+        color=daylight::scatter<4>(R,altitude,p,light,d,t,r2,in,out,distant,celestial,color,clouds,background,range,0,1,-1,nullptr,nullptr,surfacePass);
         return;
     }
     // Compute molecular and aerosol optical lengths independently.

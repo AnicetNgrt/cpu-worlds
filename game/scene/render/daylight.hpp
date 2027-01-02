@@ -179,7 +179,7 @@ struct LandSample {
 };
 template<int body=0>
 inline V scatter(float R,float altitude,V p,V light,V d,F t,F r2,F enter,F exit,
-                 F distant,F celestial,V background,V clouds,F clear,F moment,F aerosol=0,F beamTransfer=1,F directClear=-1,const V* pass=nullptr,const LandSample* sample=nullptr){
+                 F distant,F celestial,V background,V clouds,F clear,F moment,F aerosol=0,F beamTransfer=1,F directClear=-1,const V* pass=nullptr,const LandSample* sample=nullptr,V* surfacePass=nullptr){
     static_assert(body==0||body==4);
     constexpr auto gasPath=radiometry::GasPath::mixture(body);
     constexpr float sea=body==0?.00779f:.00741f,H=float(gasPath.hm);
@@ -346,10 +346,12 @@ inline V scatter(float R,float altitude,V p,V light,V d,F t,F r2,F enter,F exit,
     F stars=linear&&ephemeris::travelling()?F(1):mix(1.f,.018f,eye*distant*(1-celestial)*(1-glare));
     F through=sel(directClear>-.000001f,directClear,clear);
     const V direct=transmission(tau);
+    if(surfacePass)*surfacePass=sel(span>0.f,direct*through,V(1.f));
     V surface=background*background*direct*(through*sq(stars));
     if constexpr(body==0)if(pass&&any(pass->x>-.5f)){
         const F weight=smooth(2.f,6.f,maxComp(background));
         const V attenuation=mix(direct*clear,*pass,weight);
+        if(surfacePass)*surfacePass=sel((span>0.f)&(pass->x>-.5f),attenuation,*surfacePass);
         surface=sel(pass->x>-.5f,background*background*attenuation*sq(stars),surface);
     }
     V vapour=clouds*clouds*transmission(cold)*(1/hi(.00001f,cover));

@@ -672,18 +672,22 @@ struct Weather {
     // How steeply a ray meets the ground, for a camera above. Near the edge of the planet every pixel has its own ray.
     inline F steep(F r2,F t,float from=.05f,float to=.09f)const{return mask(smooth(from,to,sqrtF(1.f-lo(1.f,r2/sq(R+inner)))),t>0.f);}
     // Filling and reading the shared rays: air.hpp.
+    template<class Use> void gasProfile(airbank::Bank& bank,const Camera& c,const airbank::Spot& spot,V d,F t,F r2,F in,F out,F own,const Use& use)const;
     void gasRows(const airbank::Rays& ray,F* rows,int from,int to)const;
     template<class At> void gasAlong(V d,F t,F r2,const At& at,F* rows,int from,int to,int parts)const;
-    void cloudRows(const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const;
-    void nearRows(const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const;
+    void cloudRows(airbank::Bank& bank,const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const;
+    void nearRows(airbank::Bank& bank,const pelagic::Medium& air,const Camera& lens,V d,F width,const F* at,F* rows,int to)const;
     pelagic::Flux cloudAt(airbank::Bank& bank,const pelagic::Medium& air,const Camera& c,const airbank::Spot& spot,V d,F s,F alone,F begin=F(0))const;
-    void fromBank(airbank::Bank& bank,const Camera& c,V d,F depth,F t,F in,F out,F start,F finish,F cut,V& color,const daylight::LandSample* land,F r2)const;
+    void fromBank(airbank::Bank& bank,const Camera& c,V d,F depth,F t,F in,F out,F start,F finish,F cut,V& color,const daylight::LandSample* land,F r2,V* surfacePass)const;
     // Clear air of the shared rays over a pixel, with its clouds between. own: how much of the air the pixel gathers itself.
-    void behind(airbank::Bank& bank,const Camera& c,const airbank::Spot& spot,V d,F depth,F t,F in,F out,const pelagic::Flux& cloud,F own,V& color,const daylight::LandSample* land,F r2)const;
-    void apply(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beams=nullptr,const Camera* camera=nullptr,int screenX=0,int screenY=0,F illuminated=0,F obscured=0,const daylight::LandSample* land=nullptr)const;
+    void behind(airbank::Bank& bank,const Camera& c,const airbank::Spot& spot,V d,F depth,F t,F in,F out,const pelagic::Flux& cloud,F own,V& color,const daylight::LandSample* land,F r2,V* surfacePass)const;
+    // Optional RGB transmittance for linear surface radiance. Excludes
+    // incident shadows, added airlight, white balance and exposure.
+    // Unity on an empty segment, negative where no linear pass exists.
+    void apply(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beams=nullptr,const Camera* camera=nullptr,int screenX=0,int screenY=0,F illuminated=0,F obscured=0,const daylight::LandSample* land=nullptr,V* surfacePass=nullptr)const;
     // Every pixel marches its own ray.
     void direct(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beams,const Camera* camera,int screenX,int screenY,F obscured,const daylight::LandSample* land,
-            F t,V q,F r2,F airChord,F in,F out,const pelagic::Radial& columns,F cloudChord,F coreChord,F start,F finish,F openStart,F openFinish,F cut,bool iceGrid,const sunshower::Beam& incident,bool fallback)const;
+            F t,V q,F r2,F airChord,F in,F out,const pelagic::Radial& columns,F cloudChord,F coreChord,F start,F finish,F openStart,F openFinish,F cut,bool iceGrid,const sunshower::Beam& incident,bool fallback,V* surfacePass)const;
 };
 }
 #ifdef PART_AIR

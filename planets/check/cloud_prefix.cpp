@@ -25,6 +25,7 @@ namespace pelagic {
 // Hold the weather fixed so that only the length of the requested walk changes.
 namespace nearsky { inline void condensed(I,double,F& low,F& high){low=high=F(1.f);} }
 #include "near-sky-read.hpp"
+#include "near-sky-transfer.hpp"
 }
 using namespace peri;
 // Two equal-area patches. The opaque columns overlap in the first patch
@@ -219,7 +220,82 @@ static bool clearRoof(const nearsky::Sky& s){
     std::printf("Kinds %d checks %d shaded anchors %d discrepancies %d max interpolation error %.9g max exit jump %.9g\n",kinds,cases,closed,broken,worst,step);
     return closed&&cases&&!broken;
 }
+// Two separated, partially transmitting cloud layers and a bright
+// source at the far end of an absorbing, emitting gas. Compare with
+// the scalar solution of the transfer equation on each interval.
+static bool layeredTransfer(){
+    constexpr int n=nearsky::fields;
+    constexpr float answer[3]={.14f,.22f,.26f};
+    constexpr float beta[3]={5.802f,13.558f,33.1f};
+    auto illuminate=[](F s,const F* powers){
+        return V(powers[0],powers[1],powers[2])*(1.f+s)+V(1)*powers[3];
+    };
+    for(int exact=0;exact<=1;exact++){
+        auto air=[&](F s,V& through,V& glow){
+            through=daylight::transmission(V(beta[0],beta[1],beta[2])*s);
+            if(exact)for(int lane=0;lane<16;lane++){
+                through.x.v[lane]=std::exp(-double(s.v[lane])*beta[0]);
+                through.y.v[lane]=std::exp(-double(s.v[lane])*beta[1]);
+                through.z.v[lane]=std::exp(-double(s.v[lane])*beta[2]);
+            }
+            glow=(V(1)-through)*V(answer[0],answer[1],answer[2]);
+        };
+        double worst=0.;
+        size_t errors=0,queries=0;
+        for(int k=0;k<256;k++){
+            F stop[4]={F(0),F(.004f),F(.030f),F(.60f)};
+            F paths[4*n],full[4*5],shorter[4*5];
+            double expected[16][3]{};
+            for(int p=0;p<16;p++){
+                const double opacity[3]={double(p%4)/3.,0.,double(p/4)/3.};
+                const double event[3]={.001+.0029*(k%16)/15.,.011,.036+.550*(k/16)/15.};
+                double clear=1.,moment=0.,power[4]{};
+                for(int i=0;i<4;i++){
+                    for(int c=0;c<4;c++)paths[n*i+c].v[p]=float(power[c]);
+                    paths[n*i+4].v[p]=float(clear);paths[n*i+5].v[p]=float(moment);
+                    if(i==3)break;
+                    const double amount=clear*opacity[i];
+                    const double lamp[4]={.75+.21*i,1.29-.42*i,.98-.29*i,.125*i};
+                    for(int c=0;c<4;c++)power[c]+=amount*lamp[c];
+                    for(int c=0;c<3;c++){
+                        const double pass=std::exp(-event[i]*beta[c]);
+                        const double source=lamp[c]*(1.+event[i])+lamp[3];
+                        expected[p][c]+=amount*(pass*source+(1.-pass)*answer[c]);
+                    }
+                    moment+=event[i]*amount;clear-=amount;
+                }
+            }
+            nearsky::intervals(stop,paths,full,3,illuminate,air);
+            for(int j=0;j<3;j++){
+                nearsky::intervals(stop,paths,shorter,j,illuminate,air);
+                errors+=std::memcmp(full,shorter,5*(j+1)*sizeof(F))!=0;
+            }
+            for(int p=0;p<16;p++){
+                if(p%4==3)errors+=full[18].v[p]!=0.f;
+                const double clear=(1.-double(p%4)/3.)*(1.-double(p/4)/3.);
+                for(int c=0;c<3;c++){
+                    const double pass=std::exp(-.60*beta[c]);
+                    for(double source:{0.,1.,4000.}){
+                        const double incident=source*pass+(1.-pass)*answer[c];
+                        const double truth=expected[p][c]+clear*incident;
+                        const double observed=full[15+c].v[p]+full[18].v[p]*incident;
+                        const double error=std::abs(observed-truth)/std::max(1.,truth);
+                        worst=std::max(worst,error);
+                        // Test the compositor at float precision independently of
+                        // the fifth-order exponential used in the production gas path.
+                        errors+=!(error<(exact?1.e-6:8.e-6));queries++;
+                    }
+                }
+            }
+        }
+        std::printf("Atmospheric layer checks (%s) %zu, largest error %.9g, wrong %zu\n",exact?"precise":"production",queries,worst,errors);
+        if(errors)return false;
+    }
+    return true;
+}
+
 int main(){
+    if(!layeredTransfer())return 1;
     if(!cloudKnots())return 1;
     if(!continuousCover()){std::fprintf(stderr,"Cloud rank discontinuity\n");return 1;}
     if(!projectedColumns()){std::fprintf(stderr,"Cloud slab projection changed\n");return 1;}
