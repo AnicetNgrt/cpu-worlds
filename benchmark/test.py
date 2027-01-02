@@ -154,6 +154,14 @@ def found(version):
 
 assert line.state(db)['brought'] == 0, 'the keeper reads this'
 check('t', trial=True), check('a'), check('b')
+before = [tuple(r) for r in db.execute("select flight, n, state from run where language='check' order by 1, 2")]
+check('b')
+assert before == [tuple(r) for r in db.execute("select flight, n, state from run where language='check' order by 1, 2")], 'a check that is asked for twice stands once'
+try:
+    line.check({'commit': 'b', 'committed': 1, 'code': 'b', 'program': sha('other'), 'asked': 1, 'maps': [], 'against': 'none', 'trial': False})
+    raise AssertionError('a check with another program of the same version is refused')
+except SystemExit as no:
+    assert 'checked already' in str(no)
 # A checked program records its own reference frames. A failure in the
 # concurrent language round can only cancel its dependent timings.
 db.execute("savepoint unrelated")

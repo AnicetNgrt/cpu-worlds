@@ -310,6 +310,11 @@ def check(job):
     """A version of the game: every flight is flown once with its C++ program. job['more'] {flight: times} flies some that often besides, as FLIGHT~1, FLIGHT~2 ..."""
     data, db, flights = list_of(job['maps']), database(), tracks()
     db.execute('begin immediate')
+    if old := db.execute('select program from version where name=?', (job['commit'],)).fetchone():  # the keeper asks again when it has missed the answer
+        db.execute('rollback')
+        if old['program'] != job['program']:
+            raise SystemExit(f"{job['commit']} is checked already, with the program {old['program'][:12]} and not {job['program'][:12]}")
+        return
     db.execute('insert into version(name, committed, code, program, data, asked, began, against, trial) values(?,?,?,?,?,?,?,?,?)', (job['commit'], job['committed'], job['code'], job['program'], data, job['asked'], time.time(), job['against'], job['trial']))
     id = db.execute('select last_insert_rowid()').fetchone()[0]
     for flight, (track, towns) in flights.items():
