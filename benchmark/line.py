@@ -808,10 +808,13 @@ def page():
     drawing = [f'{f} in {l}' for f, l in db.execute("select flight, language from run where state='running' order by n < 0 limit 3")]
     rate = db.execute('select count(*) from result where n >= 0 and at > ?', (time.time() - 600,)).fetchone()[0] / 10
     more, alarm = state(db), tools().get('alarm', '')
+    zen5, older, last = db.execute('''select coalesce(sum(quick), 0), coalesce(sum(not quick), 0), max(iif(quick, null, at)) from (select at, cpu like ? as quick from result join vm on vm.name=result.vm
+        where n >= 0 and language != 'check' and (flight, language, key) in (select distinct flight, language, key from run))''', (f'%{QUICK}%',)).fetchone()
     db.close()
     known = len(os.listdir(f'{HOME}/flights'))
     behind = sorted(shown - {l for _, l in runs})
-    return {'alarm': alarm, 'behind': behind, 'languages': list(LANGUAGES), 'flights': out, 'totals': totals, 'shared': len(shared), 'done': done or 0, 'runs': all_, 'rate': rate, 'running': running, 'vms': vms, 'repeated': more['repeated'], 'left_s': more['left_s'], 'round': more['round'], 'unsteady': twice, 'drawing': drawing, 'known': known, 'timed': PICTURES}
+    return {'alarm': alarm, 'behind': behind, 'languages': list(LANGUAGES), 'flights': out, 'totals': totals, 'shared': len(shared), 'done': done or 0, 'runs': all_, 'rate': rate, 'running': running, 'vms': vms, 'repeated': more['repeated'], 'left_s': more['left_s'], 'round': more['round'], 'unsteady': twice, 'drawing': drawing, 'known': known, 'timed': PICTURES,
+            'processors': {'zen5': zen5, 'older': older, 'last_older': last}}  # on what the runs of the round were flown, and when the last one on an older processor came
 
 
 def pass_key():
