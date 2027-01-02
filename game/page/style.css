@@ -537,3 +537,56 @@ p,.touch-help{font-size:14px;color:var(--muted);line-height:1.5;margin:16px 0 6p
 #newPlaces button[hidden]{display:none}
 #newPlaces button:hover{background:#7db2db2a}
 @media(pointer:coarse){#newPlaces .places button{min-height:44px}#newPlaces .planets button{min-height:44px}#newPlaces input{height:44px;font-size:16px}}
+
+/* The painted surface sits above the complete stream but below all controls. */
+#pixelScreen{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;image-rendering:pixelated}
+.inking #hud{background:none}
+.inking :is(.brand,#telemetry,#commands,#hint,#heading){text-shadow:0 1px 3px #000,0 1px 6px #000,0 0 10px #000}
+nav [data-panel=paint]{padding:0 13px}
+nav [data-panel=paint].painted{border-color:var(--accent);color:#ffc49c}
+#paintMode{white-space:nowrap}
+.pixelIcon{width:18px;height:18px}
+#paint h2{color:var(--muted);font:500 11px var(--mono);letter-spacing:.1em;margin:9px 0}
+#paint h2:not(:first-child){margin-top:19px}
+#pixelSizes,#inkChoices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+#paint :is(button,input){border:1px solid var(--line);border-radius:7px;padding:10px 12px;color:#f3f5ff;background:#ffffff09;min-height:38px;min-width:0}
+#paint button:hover{background:#ffffff15}
+#paint button[aria-pressed=true]{color:#ffb38f;background:#ff905511;border-color:var(--accent)}
+#pixelSizes button{font:500 13px/1.3 var(--mono);letter-spacing:-.03em}
+#pixelSizes button:first-child{grid-column:span 2;font:500 15px/1.2 Funnel,Arial,sans-serif}
+#inkChoices{grid-template-columns:minmax(0,1fr)}
+#inkChoices button{display:grid;text-align:left;grid-template-columns:minmax(0,1fr) max-content;gap:7px}
+#inkChoices span:first-child{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#inkChoices span:nth-child(2){font:500 11px/1 var(--mono);color:#c1cada}
+.swatches{display:flex;grid-column:span 2;overflow:hidden;height:14px;border-radius:3px;outline:1px solid #ffffff0f}
+.swatches i{flex:1}
+#lospecForm{margin-top:19px;padding-bottom:3px;font-size:15px}
+#lospecForm a{font-size:14px;color:#ffad84;text-underline-offset:3px;pointer-events:auto}
+.inkInput{display:flex;gap:7px;margin-top:10px}
+#paint input{width:100%;font:inherit;font-size:16px;flex:1;user-select:text;touch-action:manipulation}
+#paint input:focus-visible{outline:2px solid #dfeeff;outline-offset:1px}
+#paint input::placeholder{color:#acb6c8}
+#lospecForm button{background:#ff986e;color:#171018;padding-inline:16px;font-weight:600}
+#lospecForm button:hover{background:#ffb693}
+#inkNotice:empty{display:none}
+#inkNotice:not(:empty){font-size:14px;line-height:1.35;color:#e6edf9;padding-top:9px;overflow-wrap:anywhere}
+#panel:has(#paint:not([hidden])){max-height:calc(100% - var(--top) - var(--head) - var(--bottom))}
+@media(max-width:1360px){
+  #paintMode{display:none}
+  nav [data-panel=paint]{padding:0 7px}
+}
+@media(max-width:970px){
+  header #heading{display:none}
+}
+@media(max-width:575px){
+  .flightBrand .brand{font-size:0;gap:0}
+}
+@media(max-width:430px){
+  header nav #full{display:none}
+  #pixelSizes button{padding-inline:6px}
+}
+@media(max-width:360px){
+  header nav{gap:3px}
+  header nav button{min-width:31px}
+  .flightBrand .brand{display:none}
+}

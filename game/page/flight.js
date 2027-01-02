@@ -253,6 +253,7 @@ const daylight=bindDaylight(value=>{
   send({dayRate:value});
   return true;
 });
+const ink=window.periPaint(args,send);
 const bench=args.has('bench');
 const codecTrace=args.get('codecTrace')==='1';
 const trackView=bench&&args.has('trackView');
@@ -266,7 +267,7 @@ const player=window.VideoDecoder&&window.EncodedVideoChunk?window.periVideo(view
 const zoom=window.periZoom?.create({window,document,scene,
   // The regional player mounts its current picture beside #view. Reused
   // fronts can differ from the packet's newly decoded staging canvas.
-  surface:()=>player?.canvas.isConnected?player.canvas:videoSurface?.el||(retireRegion&&scene.querySelector('[data-peri-tiles]'))||view,
+  surface:()=>ink.surface||(player?.canvas.isConnected?player.canvas:videoSurface?.el||(retireRegion&&scene.querySelector('[data-peri-tiles]'))||view),
   menu:()=>!!panel,
   calm:matchMedia('(prefers-reduced-motion:reduce)').matches,
   send:()=>control(),
@@ -1601,6 +1602,7 @@ function connect(){
     history.length=0;
     canAVC=false;
     send({...capabilities,elastic:elastic&&!multi,bands:0,codecs:['jpeg'],ping:lastDisplay,
+      ...(ink.width?{pixelWidth:ink.width}:{}),
       ...(recovering?{pause:document.hidden,keyframe:true}:{})});
     control();
     if(document.hidden) send({pause:true});
@@ -2198,6 +2200,7 @@ function connect(){
     // media track's actual presentation callback. JPEG has no light data.
     if(!frame.shard&&!isWhole(frame))tiles?.showLight?.(packet,videoSurface?.el||view);
     copyBands=isWhole(frame)?player.copy:frame.shard?tiles.copyShown:tiles?.copyLight;
+    ink.paint(frame,copyLitScene);
     zoom?.display(frame);
     aim?.display(frame,images?.[0]?.layer,dx,dy);
     {const age=clockAge(frame.seq,now);between?.see(frame,packet.captureMs,age===null?NaN:now-age)}
@@ -2546,6 +2549,7 @@ function toast(msg){
 }
 function setPanel(name=''){
   if(name==='destinations')refreshSites?.(true);
+  if(name==='paint')releaseAll();
   panel=name;
   $('panel').hidden=!name;
   for(const s of all('#panel section')) s.hidden=s.id!==name;
@@ -2553,7 +2557,7 @@ function setPanel(name=''){
   if(name){
     $('hud').hidden=false;
     $('unhide').hidden=true;
-    text($('title'),{destinations:'Destinations',armada:'Orbital fleet',terminals:'Space elevator',help:'Flight controls',crew:'Pilots'}[name]);
+    text($('title'),{destinations:'Destinations',armada:'Orbital fleet',terminals:'Space elevator',paint:'Pixel art',help:'Flight controls',crew:'Pilots'}[name]);
     $('panel').scrollTop=0;
     $(name).scrollTop=0;
     if(data) detail(data);
@@ -2923,6 +2927,14 @@ $('loadMap').onclick=()=>window.periLoadMap?.next();
 // Deliberately omit the HUD, client-side turn prediction, peers, IDs and URLs.
 // No capture work until the player invokes Save view.
 let shownView=null, copyBands=null, savingView=false;
+function copyLitScene(dest,w,h){
+  if(isWhole(shownView))player.copyLit(dest,w,h);
+  else if(shownView.shard)copyBands(dest,w,h);
+  else{
+    dest.drawImage(videoSurface?.el||view,0,0,w,h);
+    copyBands?.(dest,w,h);
+  }
+}
 function localPose(f){
   const vector=v=>[v?.[0],v?.[1],v?.[2]];
   const pose={w:f.w,h:f.h,t:f.t,tanHalf:f.tanHalf,near:Number.isInteger(f.near)?f.near:null,pos:vector(f.pos),
@@ -2954,9 +2966,12 @@ async function saveView(){
   try{
     const pose=localPose(shownView);
     const out=document.createElement('canvas');
+    const painted=ink.surface;
+    if(painted){pose.w=painted.width;pose.h=painted.height}
     out.width=pose.w;out.height=pose.h;
     const dest=out.getContext('2d',{alpha:false});
-    if(shownView.shard||isWhole(shownView))copyBands(dest,pose.w,pose.h);
+    if(painted)dest.drawImage(painted,0,0);
+    else if(shownView.shard||isWhole(shownView))copyBands(dest,pose.w,pose.h);
     else{
       dest.drawImage(videoSurface?.el||view,0,0,pose.w,pose.h);
       copyBands?.(dest,pose.w,pose.h);
@@ -2979,7 +2994,7 @@ photo.title='Download the rendered picture and its in-game camera. Nothing is up
 photo.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3Z"/><circle cx="12" cy="13" r="4"/></svg>Save view<kbd>F8</kbd>';
 $('hide')?.after(photo);
 photo.onclick=e=>{if(e.isTrusted)saveView()};
-const shortcuts={Backquote:()=>window.periLoadMap?.next(),IntlBackslash:()=>window.periLoadMap?.next(),KeyZ:toggleLevel,KeyM:()=>toggle('destinations'),KeyG:()=>toggle('cluster'),KeyP:()=>toggle('crew'),Slash:()=>toggle('help'),KeyL:()=>go(data?.target??data?.near,true),KeyX:()=>land(),KeyB:dive,KeyJ:flyRiver,BracketLeft:()=>flyBasin('cave'),BracketRight:()=>flyBasin('lake'),KeyU:flyShore,KeyV:flyForest,KeyT:()=>flyPort(),KeyI:()=>flyHaven(),Backslash:()=>flyOutpost(2),KeyY:flyAurora,KeyK:flyBinary,KeyO:flyNadir,KeyF:fullscreen,KeyH:hud,KeyN:toggleNames,KeyR:reset,Escape:()=>{if($('hud').hidden) hud();else if(panel) setPanel();else dock(false)}};
+const shortcuts={F7:()=>toggle('paint'),Backquote:()=>window.periLoadMap?.next(),IntlBackslash:()=>window.periLoadMap?.next(),KeyZ:toggleLevel,KeyM:()=>toggle('destinations'),KeyG:()=>toggle('cluster'),KeyP:()=>toggle('crew'),Slash:()=>toggle('help'),KeyL:()=>go(data?.target??data?.near,true),KeyX:()=>land(),KeyB:dive,KeyJ:flyRiver,BracketLeft:()=>flyBasin('cave'),BracketRight:()=>flyBasin('lake'),KeyU:flyShore,KeyV:flyForest,KeyT:()=>flyPort(),KeyI:()=>flyHaven(),Backslash:()=>flyOutpost(2),KeyY:flyAurora,KeyK:flyBinary,KeyO:flyNadir,KeyF:fullscreen,KeyH:hud,KeyN:toggleNames,KeyR:reset,Escape:()=>{if($('hud').hidden) hud();else if(panel) setPanel();else dock(false)}};
 window.addEventListener('keydown',e=>{
   if(daylight?.key(e))return;
   if(e.metaKey||e.altKey||e.ctrlKey&&!movement.has(e.code)) return;

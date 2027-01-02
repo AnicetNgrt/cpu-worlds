@@ -50,3 +50,9 @@ This runs the gateway's own movement code: menu trip, walk, dive from 3000 km an
 - The renderer must give the same picture on every VM, because one picture is drawn by several. So no `-ffast-math`, no random numbers without a fixed seed, no clock.
 - Never two draws from the same dice inside one call or one expression. C++ leaves their order open, and two compilers draw two different meadows. Give each draw a name first.
 - A place is one unit with its own `files.json`: the name the code includes, then the file in `game/`. Places share many files. Before you edit one, look up who else uses it: `grep -l <file> game/places/*/files.json`.
+
+## Pixel art
+
+Open **Pixel art** in the top bar or press F7. Picking a resolution asks the cluster to draw that many pixels. Picking a palette first starts at 480 × 270. Choose **Original** to return to the normal 1080p view. These settings are local to the browser. F8 downloads the painted PNG at the selected resolution with the camera embedded.
+
+The same workers draw the scene and light it. The page shades the finished frame using the film palettes or a palette fetched from Lospec by link or slug. It keeps only colors from the selected palette. The ordered dither is fixed to the picture and the display enlarges it with sharp edges. Flight controls and menus stay at screen resolution.

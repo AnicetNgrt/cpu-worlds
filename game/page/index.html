@@ -18,7 +18,9 @@
   <script defer src="aim.js"></script>
   <script defer src="zoom.js"></script>
   <script defer src="loadmap.js"></script>
-<script defer src="flight.js"></script>
+  <script defer src="pigment.js"></script>
+  <script defer src="paint.js"></script>
+  <script defer src="flight.js"></script>
 </head>
 <body>
   <svg aria-hidden="true" class="icons" xmlns="http://www.w3.org/2000/svg">
@@ -80,6 +82,10 @@
         <div id="heading" aria-label="Heading"><i></i><div id="ticks"></div><b id="degrees">000°</b></div>
         <nav>
           <button data-panel="crew" aria-label="Pilots in flight" title="Pilots in flight (P)" class="crew"><svg><use href="#pilot"/></svg><span id="pilots">1</span></button>
+          <button data-panel="paint" title="Pixel art (F7)" aria-label="Pixel art" aria-keyshortcuts="F7" aria-expanded="false" aria-controls="panel">
+            <svg viewBox="0 0 20 20" aria-hidden="true" class="pixelIcon"><path fill="currentColor" stroke="none" d="M1 1h5v5H1zm7 0h5v5H8zM1 8h5v5H1zm7 0h5v5H8zm7 2h3v3h-3zM3 15h3v3H3zm6 0h3v3H9zm6 1h2v2h-2z"/><path fill="#ff9062" stroke="none" d="M15 1h4v4h-4z"/></svg>
+            <span id="paintMode">Pixel art</span>
+          </button>
           <button data-panel="cluster" aria-controls="inspector" aria-expanded="false" title="Cluster view (G)" aria-label="Cluster view"><svg><use href="#grid"/></svg><span class="wide">Cluster</span><i class="link"></i></button>
           <button data-panel="help" title="Flight controls (?)" aria-label="Flight controls"><svg><use href="#key"/></svg></button>
           <button id="full" title="Fullscreen (F)" aria-label="Fullscreen"><svg><use href="#fullscreen"/></svg></button>
@@ -114,6 +120,17 @@
       <div id="toast" role="status" hidden></div>
       <aside id="panel" aria-labelledby="title" hidden>
         <div class="panel-top"><h1 id="title"></h1><button id="exit" title="Close (Esc)" aria-label="Close panel"><svg><use href="#close"/></svg></button></div>
+        <section id="paint" aria-label="Pixel art settings" hidden>
+          <h2 class="cap" id="rasterTitle">Resolution</h2>
+          <div id="pixelSizes" role="group" aria-labelledby="rasterTitle"></div>
+          <h2 class="cap" id="inkTitle">Palette</h2>
+          <div id="inkChoices" role="group" aria-labelledby="inkTitle"></div>
+          <form id="lospecForm" autocomplete="off">
+            <div class="line"><label for="lospecSlug">Import from Lospec</label><a href="https://lospec.com/palette-list" target="_blank" rel="noopener noreferrer">Browse ↗</a></div>
+            <div class="inkInput"><input id="lospecSlug" type="text" autocapitalize="off" spellcheck="false" placeholder="Palette link or slug" aria-describedby="inkNotice"><button type="submit">Apply</button></div>
+            <p id="inkNotice" role="status"></p>
+          </form>
+        </section>
         <section id="destinations" hidden>
           <div class="cap">Fly to orbit or make a low pass</div>
           <button id="tetherMenu" aria-controls="terminals" hidden>
@@ -188,6 +205,7 @@
           <p id="dayNote" hidden>Tap the sun to speed up daylight for everyone. Choose 1× to return to normal. Flight and weather keep their usual pace.</p>
           <button id="names" class="row" aria-pressed="true"><svg><use href="#planet"/></svg>Destination labels<kbd>N</kbd><i class="switch"></i></button>
           <button id="level" class="row" aria-pressed="true"><svg><use href="#surface"/></svg>Flight assist &amp; auto-level<kbd>Z</kbd><i class="switch"></i></button>
+          <button class="row" data-panel="paint">Pixel art<kbd>F7</kbd></button>
           <button id="hide" class="row"><svg><use href="#eye"/></svg>Hide HUD<kbd>H</kbd></button>
         </section>
       </aside>

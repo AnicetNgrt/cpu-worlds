@@ -1,0 +1,158 @@
+// Display choices belong to this pilot and survive a gateway handoff.
+;(()=>{
+'use strict'
+const $=id=>document.getElementById(id)
+const store='perihelion.pixelArt.v1'
+const sizes=[960,640,480,384,320,192]
+const slugPattern=/^[a-z0-9][a-z0-9_-]*$/
+const source='https://lospec.com/palette-list/'
+function identifier(text){
+  let s=text.trim().toLowerCase()
+  if(/^https?:\/\/|^(www\.)?lospec\.com\//.test(s)){
+    const u=new URL(s.includes('://')?s:'https://'+s)
+    if(!['lospec.com','www.lospec.com'].includes(u.hostname)||!u.pathname.startsWith('/palette-list/'))return ''
+    s=u.pathname.slice(14)
+  }
+  s=s.replace(/\/$/,'').replace(/\.(json|hex|csv)$/,'')
+  return slugPattern.test(s)?s:''
+}
+function validate(p){
+  return p && typeof p.name==='string' && Array.isArray(p.colors) && p.colors.length>0 &&
+    p.colors.every(c=>typeof c==='string'&&/^[a-f0-9]{6}$/i.test(c))
+}
+const sizeLabel=w=>w+' × '+w*9/16
+const {films,compile}=window.periPigment
+window.periPaint=function(args,request){
+  let stored={}
+  try{stored=JSON.parse(localStorage.getItem(store))||{}}catch{}
+  const saved=Array.isArray(stored.saved)?stored.saved.filter(p=>validate(p)&&typeof p.id==='string'&&p.id.startsWith('lospec:')&&slugPattern.test(p.id.slice(7))).slice(0,5):[]
+  const find=id=>[...films,...saved].find(p=>p.id===id)
+  const forced=args.has('pixels')
+  let width=forced?Number(args.get('pixels')):stored.width
+  if(!sizes.includes(width))width=0
+  let selected=find(args.get('palette'))||find(stored.palette)||films[0]
+  let last=width||(sizes.includes(stored.last)?stored.last:480)
+  let shader,paper,press,context,loading,shown
+  const screen=document.createElement('canvas')
+  screen.id='pixelScreen'
+  screen.setAttribute('aria-hidden','true')
+  const paletteList=$('inkChoices'),grid=$('pixelSizes'),box=$('lospecSlug')
+  const notice=$('inkNotice'),trigger=document.querySelector('[data-panel="paint"]')
+  function persist(){
+    try{localStorage.setItem(store,JSON.stringify({width,last,palette:selected.id,saved}))}
+    catch{notice.textContent='This palette works for this flight. Browser storage is full or disabled.'}
+  }
+  function format(){
+    for(const b of grid.querySelectorAll('button'))b.setAttribute('aria-pressed',+b.dataset.width===width)
+    for(const b of paletteList.children)b.setAttribute('aria-pressed',width>0&&selected.id===b.dataset.ink)
+    trigger.classList.toggle('painted',!!width)
+    trigger.title=width?selected.name+' · '+sizeLabel(width)+' (F7)':'Pixel art (F7)'
+    $('paintMode').textContent=width?sizeLabel(width):'Pixel art'
+    document.body.classList.toggle('inking',!!width)
+  }
+  function choose(w,p=selected){
+    loading?.abort();loading=null
+    notice.textContent=''
+    if(width!==w||selected!==p)shader=null
+    selected=p
+    if(width!==w){
+      width=w
+      if(w)last=w
+      else {screen.remove();paper=press=context=null}
+      request({pixelWidth:w})
+    }
+    persist();format()
+    if(width&&shown)paint(...shown)
+  }
+  for(const w of [0,...sizes]){
+    const b=document.createElement('button')
+    b.type='button';b.dataset.width=w
+    b.textContent=w?sizeLabel(w):'Original · 1920 × 1080'
+    b.onclick=()=>choose(w)
+    grid.append(b)
+  }
+  function paletteButtons(){
+    paletteList.replaceChildren()
+    for(const p of [...films,...saved]){
+      const b=document.createElement('button'),name=document.createElement('span')
+      const count=document.createElement('span'),row=document.createElement('span')
+      b.type='button';b.dataset.ink=p.id
+      name.textContent=p.name;count.textContent=p.colors.length+(p.colors.length===1?' color':' colors')
+      row.className='swatches';row.setAttribute('aria-hidden','true')
+      b.title=p.author?p.name+' by '+p.author:p.name
+      // Only shorten the swatch preview. The shader receives every ink.
+      const n=Math.min(64,p.colors.length)
+      for(let i=0;i<n;i++){
+        const c=document.createElement('i')
+        c.style.backgroundColor='#'+p.colors[n===1?0:Math.round((p.colors.length-1)*i/(n-1))]
+        row.append(c)
+      }
+      b.append(name,count,row)
+      b.onclick=()=>choose(width||last,p)
+      paletteList.append(b)
+    }
+  }
+  $('lospecForm').onsubmit=async e=>{
+    e.preventDefault()
+    loading?.abort()
+    const slug=identifier(box.value)
+    if(!slug){notice.textContent='Paste a Lospec palette link or enter its slug.';return}
+    const controller=loading=new AbortController()
+    const stop=setTimeout(()=>controller.abort(),12000)
+    notice.textContent='Loading palette…'
+    try{
+      const answer=await fetch(source+slug+'.json',{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:controller.signal})
+      if(!answer.ok)throw Error(String(answer.status))
+      const data=await answer.json()
+      if(loading!==controller)return
+      if(!validate(data))throw Error('colors')
+      const p={name:data.name,id:'lospec:'+slug,colors:data.colors,author:typeof data.author==='string'?data.author:''}
+      const i=saved.findIndex(q=>q.id===p.id)
+      if(i>=0)saved.splice(i,1)
+      saved.unshift(p);saved.length=Math.min(5,saved.length)
+      paletteButtons();choose(width||last,p)
+      box.value='';box.blur()
+      if(!notice.textContent)notice.textContent=p.name+(p.author?' by '+p.author:'')+' applied.'
+    }catch(error){
+      if(loading===controller)notice.textContent=error.message==='404'?'Palette not found. Check the Lospec link.':
+        error.message==='colors'?'This palette has no valid colors.':'Could not load this palette. Try again.'
+    }finally{
+      clearTimeout(stop)
+      if(loading===controller)loading=null
+    }
+  }
+  // Flight shortcuts like H and the daylight keys do not belong to the text field.
+  box.addEventListener('keydown',e=>{
+    if(e.key==='Escape'||e.code==='F7'||e.code==='F8')box.blur()
+    else e.stopPropagation()
+  })
+  box.addEventListener('keyup',e=>e.stopPropagation())
+  box.addEventListener('focus',()=>box.select())
+  paletteButtons();format()
+  function paint(frame,copy){
+    shown=[frame,copy]
+    if(!width)return
+    const h=width*9/16
+    if(!shader){
+      if(!press||screen.width!==width){
+        screen.width=width;screen.height=h
+        paper=document.createElement('canvas');paper.width=width;paper.height=h
+        press=paper.getContext('2d',{alpha:false,willReadFrequently:true})
+        context=screen.getContext('2d',{alpha:false})
+      }
+      shader=compile(selected,width,h)
+    }
+    // A previous-size packet can still arrive while the cluster switches.
+    // Present it with hard samples until the first native frame replaces it.
+    press.imageSmoothingEnabled=false
+    copy(press,width,h)
+    context.putImageData(shader(press.getImageData(0,0,width,h)),0,0)
+    if(!screen.isConnected)$('status').before(screen)
+  }
+  return {
+    get width(){return width},
+    paint,
+    get surface(){return screen.isConnected?screen:null}
+  }
+}
+})()

@@ -42,3 +42,4 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | CAMELS, 671 gauged rivers of the USA | [Zenodo](https://doi.org/10.5065/D6MW2F4D), Addor and others 2017 | CC BY 4.0 | Same |
 | Ecoregions 2017 | [RESOLVE](https://ecoregions.appspot.com/) | CC BY 4.0 | `planets/plants/earth.py`, with WorldClim: test of the plant rule on a VM, not in Git |
 | 3DEP elevation, 1 m and 10 m | [USGS](https://www.usgs.gov/3d-elevation-program) | Public domain | `planets/check/refined.cpp`, `planets/check/shapes.py`, downloaded on VMs to compare our land with, not in Git |
+| Player-selected color palettes | [Lospec palette API](https://lospec.com/palettes/api) | Credits come from each palette listing. The game fetches only the palette selected by the player. No Lospec palette is bundled. | Browser storage in `game/page/paint.js` |

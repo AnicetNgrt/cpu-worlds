@@ -7,7 +7,7 @@ export function guard(res){
   res.setHeader('Referrer-Policy','no-referrer')
   res.setHeader('X-Content-Type-Options','nosniff')
   res.setHeader('Cache-Control','no-store')
-  res.setHeader('Content-Security-Policy',"default-src 'self'; connect-src 'self' wss: ws:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'")
+  res.setHeader('Content-Security-Policy',"default-src 'self'; connect-src 'self' wss: ws: https://lospec.com/palette-list/; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'")
 }
 /** folder: the files. sites, grouped: which menu of places the gateway offers. All is read once, here, so a page never mixes two releases. */
 export function pages({folder,sites,grouped}){
