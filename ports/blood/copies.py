@@ -45,6 +45,7 @@ def main():
     fs, ss = zip(*(function(i, t) for i, t in enumerate(TYPES)))
     u = type('Copies', (), {})()
     u.signatures, u.imports, u.globals, u.functions = {s['name']: s for s in ss}, {}, collections.defaultdict(dict), lambda where: list(fs)
+    u.ways = {s['name']: (s['args'], s['rets'], True) for s in ss}
     blood.opened = lambda name: u
     made = blood.compile_one('copies', None, 'x86-64-v4')[0]
     with open(f'{WORK}/check.c', 'w') as f:

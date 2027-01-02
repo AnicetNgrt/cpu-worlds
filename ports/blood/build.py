@@ -48,25 +48,51 @@ class Unit:
         self.ways = {n: (s['args'], s['rets'], s['export']) for n, s in self.signatures.items()} | {n: (s['args'], [s['ret']], True) for n, s in self.imports.items()}
 
     def packages(self):
-        """(where in the stream, march) one after another. The lists follow the stream, so nothing has to be unpacked here."""
+        """(where in the stream, march, its first function, which functions only this package calls) one after another. A function with a single caller goes into the
+        package of that one: LLVM can then put it where it is called, as C++ does."""
         table = [l.split('\t') for l in open(f'{self.dir}/parts.tsv').read().splitlines()]
+        order, at = self.order, {s['name']: i for i, s in enumerate(self.order)}
+        piece, kind, callers, times = [], [], collections.defaultdict(set), collections.Counter()
         for r in table[1:]:
             part = dict(zip(table[0], r))
-            start, count = int(part['start']), int(part['count'])
-            first, ops = 0, 0
-            for i in range(count + 1):
-                n = self.order[start + i]['ops'] if i < count else 0
-                if i > first and (i == count or ops + n > SIZE):
-                    yield (int(part['offset']), int(part['bytes']), first, i), part['cpu'], self.order[start + first]['name']
-                    first, ops = i, 0
-                ops += n
+            for i, l in enumerate(self.lines((int(part['offset']), int(part['bytes']))), int(part['start'])):
+                piece.append((int(part['offset']), int(part['bytes']), i - int(part['start'])))
+                kind.append((part['base'], part['cpu']))
+                for n in re.findall(rb'"(px[ef]\d+)"', l):
+                    if (to := at.get(n.decode(), i)) != i:
+                        callers[to].add(i)
+                        times[to] += 1
+        group, size = list(range(len(order))), [s['ops'] for s in order]
+
+        def top(i):
+            while group[i] != i:
+                i = group[i]
+            return i
+        for i in sorted((i for i in times if times[i] == 1 and not order[i]['export']), key=lambda i: order[i]['ops']):
+            a, b = sorted((top(i), top(*callers[i])))
+            if a != b and kind[a] == kind[b] and size[a] + size[b] <= 2 * SIZE:
+                group[b] = a
+                size[a] += size[b]
+        members = collections.defaultdict(list)
+        for i in range(len(order)):
+            members[top(i)].append(i)
+        now, ops = [], 0
+        for first, g in [*members.items(), (None, None)]:
+            if now and (g is None or ops + size[first] > SIZE or kind[first] != kind[now[0]]):
+                own = set(now)
+                yield [piece[i] for i in now], kind[now[0]][1], order[now[0]]['name'], {order[i]['name'] for i in now if callers[i] and callers[i] <= own and not order[i]['export']}
+                now, ops = [], 0
+            if g:
+                now, ops = now + g, ops + size[first]
+
+    def lines(self, place):
+        with open(f'{self.dir}/functions.jsonl.zst', 'rb') as f:
+            f.seek(place[0])
+            return subprocess.run(['zstd', '-qdc'], input=f.read(place[1]), stdout=subprocess.PIPE, check=True).stdout.splitlines()
 
     def functions(self, where):
-        offset, size, first, end = where
-        with open(f'{self.dir}/functions.jsonl.zst', 'rb') as f:
-            f.seek(offset)
-            text = subprocess.run(['zstd', '-qdc'], input=f.read(size), stdout=subprocess.PIPE, check=True).stdout
-        return [json.loads(l) for l in text.splitlines()[first:end]]
+        pieces = {place: self.lines(place) for place in {w[:2] for w in where}}
+        return [json.loads(pieces[w[:2]][w[2]]) for w in where]
 
 
 @functools.lru_cache(4)
@@ -116,6 +142,8 @@ def machine(text, own, foreign):
                 line = re.sub(r'^define ((internal|hidden) )?(?!available)', 'define hidden ', line)
                 if m[1] not in own['noinline']:
                     line = line.replace(' noinline ', ' ')
+                if m[1] in own['inner'] and m[1] not in own['hand']:
+                    line = line.replace('define hidden ', 'define internal ', 1)
                 if m[1] in own['avx512']:
                     line = re.sub(r' #(\d+)(?= [^#]*\{$)', r' #9000\1', line)
                 if part := own['hand'].get(m[1]):
@@ -334,7 +362,7 @@ def service(name):
         return f'define internal {t} @{name}(i64 %p, {t} %a) alwaysinline nounwind {{\n{head}  %x = atomicrmw {k} ptr %q, {t} %a seq_cst\n  ret {t} %x\n}}'
 
 
-def compile_one(unit, where, march, hand):
+def compile_one(unit, where, march, hand={}, inner=frozenset()):
     """One package to one object. Runs in a process of its own."""
     began = time.time()
     u = opened(unit)
@@ -343,7 +371,7 @@ def compile_one(unit, where, march, hand):
     p = emit.Package(name, functions, u.signatures, u.imports, u.globals, march)
     package, source, stubs = p.source()
     hand = {f['name']: hand[f['name']] for f in functions if f['name'] in hand}
-    h = hashlib.sha256('\0'.join([package, source, march, str(SHORT and sorted(p.forms.items())), *map(str, sorted(hand.items())), *sorted(f['name'] for f in functions if f.get('avx512')), *CC, VERSION]).encode()).hexdigest()[:24]
+    h = hashlib.sha256('\0'.join([package, source, march, str(SHORT and sorted(p.forms.items())), *map(str, sorted(hand.items())), *(f['name'] for f in functions if f['name'] in inner), *sorted(f['name'] for f in functions if f.get('avx512')), *CC, VERSION]).encode()).hexdigest()[:24]
     target = f'{OUT}/kept/{h}.o'
     if os.path.exists(target):
         os.utime(target)
@@ -361,7 +389,7 @@ def compile_one(unit, where, march, hand):
         run([BLOOD, 'build', f'{name}.main', '--release', '--emit', 'ir', '-o', f'{d}/ir'], f'{d}/{name}',
             env={**os.environ, 'BLOOD_TOOLCHAIN': 'local', 'BLOOD_DB': f'{d}/db', 'XDG_CACHE_HOME': d, 'BLOOD_CPU': march, 'BLOOD_JOBS': '1'})
         blood = time.time()
-        own = {'forms': p.forms, 'noinline': {f['name'] for f in functions if f.get('noinline')}, 'avx512': {f['name'] for f in functions if f.get('avx512')}, 'exports': {f['name'] for f in functions if u.signatures[f['name']]['export']}, 'hand': hand}
+        own = {'forms': p.forms, 'noinline': {f['name'] for f in functions if f.get('noinline')}, 'avx512': {f['name'] for f in functions if f.get('avx512')}, 'exports': {f['name'] for f in functions if u.signatures[f['name']]['export']}, 'inner': inner, 'hand': hand}
         foreign = {n: u.signatures[n]['export'] for n in stubs}
         # As one module, so that LLVM can put every function where it is called.
         run(['llvm-link-18', '-S', '-o', f'{d}/raw.ll', *(f'{d}/ir/{f}' for f in sorted(os.listdir(f'{d}/ir')) if re.fullmatch(r'\d+-shard_\d+\.ll', f))], d)
@@ -386,6 +414,10 @@ def ready():
     VERSION = ''.join(map(inspect.getsource, (machine, handed, by_hand_first, same_bits, service, lanes))) + run([BLOOD, '--version'], OUT, env={**os.environ, 'BLOOD_TOOLCHAIN': 'local'}).strip()
 
 
+def plan_of(unit):
+    return list(Unit(unit).packages())
+
+
 def compile_units(names, jobs):
     """All packages of these units, each unit then as one object with its bridge."""
     began, spent, failed = time.time(), [0.0] * 3, 0
@@ -393,9 +425,9 @@ def compile_units(names, jobs):
     hand = by_hand.parts('blood', names)
     with cf.ProcessPoolExecutor(jobs, initializer=ready) as pool:
         waiting = {}
-        for n in names:
-            for where, march, first in Unit(n).packages():
-                waiting[pool.submit(compile_one, n, where, march, hand.get(n, {}))] = n, first
+        for n, plan in zip(names, pool.map(plan_of, names)):
+            for where, march, first, inner in plan:
+                waiting[pool.submit(compile_one, n, where, march, hand.get(n, {}), inner)] = n, first
                 left[n] = left.get(n, 0) + 1
         whole = dict(left)
         for job in cf.as_completed(waiting):

@@ -11,7 +11,7 @@ An op is a kind for each combination of types, and for `shuffle` each mask."""
 import collections, concurrent.futures as cf, json, os, random, re, subprocess, sys
 import build as blood
 from emit import BITS, element, lanes, size
-from lanes import ll, plain
+from lanes import REGISTER, ll, plain
 
 WORK = f'{blood.OUT}/ops'
 MARCH = 'x86-64-v3' if '--v3' in sys.argv else 'x86-64-v4'
@@ -99,8 +99,10 @@ def stream(i, kind):
             args.append(['r', 0])
         elif op in MEMORY and k == 0:  # an address for each lane, all in the first 256 lanes of what a0 points to
             e = f'v{lanes(t)}i64'
-            x = add('load', e, [['r', 0]], align=64)
-            x = add('and', e, [x, ['k', e, '31']])
+            w = f'v{lanes(t)}i32' if op == 'gather' else e  # short numbers, so that `lookups` in emit.py takes it
+            x = add('load', w, [['r', 0]], align=64)
+            x = add('and', w, [x, ['k', w, '31']])
+            x = add('sext', e, [x]) if w != e else x
             x = add('mul', e, [x, ['k', e, str(BITS[element(d if d != 'v' else ts[2])] // 8)]])
             args.append(add('ptradd', t, [add('splat', t, [['r', 0]]), x]))
         elif op == 'extract' and k == 1 or op == 'insert' and k == 2:
@@ -128,7 +130,8 @@ def reference(i, kind, declared):
             w = BITS[element(d if d != 'v' else ts[2])] // 8
             T, n = ll(t), lanes(t)
             same = lambda x: f'<{", ".join([f"i64 {x}"] * n)}>'
-            out += ['%g0 = inttoptr i64 %a0 to ptr', f'%g1 = load {T}, ptr %g0, align 64', f'%g2 = and {T} %g1, {same(31)}', f'%g3 = mul {T} %g2, {same(w)}', f'%g4 = insertelement {T} poison, i64 %a0, i64 0',
+            W = f'<{n} x i32>' if op == 'gather' else T
+            out += ['%g0 = inttoptr i64 %a0 to ptr', f'%g1 = load {W}, ptr %g0, align 64', f'%gs = and {W} %g1, {same(31).replace("i64", W[-4:-1])}', f'%g2 = {"zext" if W != T else "add"} {W} %gs{f" to {T}" if W != T else f", zeroinitializer"}', f'%g3 = mul {T} %g2, {same(w)}', f'%g4 = insertelement {T} poison, i64 %a0, i64 0',
                     f'%g5 = shufflevector {T} %g4, {T} poison, <{n} x i32> zeroinitializer', f'%v0 = add {T} %g5, %g3']
             v.append('%v0')
         elif op == 'extract' and k == 1 or op == 'insert' and k == 2:
@@ -138,7 +141,10 @@ def reference(i, kind, declared):
             if element(t) == 'i1':
                 out.append(f'%v{k} = trunc {ll(t, True)} %b{k} to {ll(t)}')
             v.append(f'%v{k}')
-    body = plain(op, d, ts, align, mask, v, declared)
+    if op in ('max.x86', 'min.x86'):
+        body = [f'%m = fcmp {"ogt" if op[1] == "a" else "olt"} {ll(d)} {v[0]}, {v[1]}', f'%x = select {ll("i1" if lanes(d) == 1 else f"v{lanes(d)}i1")} %m, {ll(d)} {v[0]}, {ll(d)} {v[1]}']
+    else:
+        body = plain(op, d, ts, align, mask, v, declared)
     if body is None:
         return None
     out += body
@@ -158,6 +164,7 @@ def compile_some(kinds, first, short):
     fs, ss = zip(*(stream(first + i, x) for i, x in enumerate(kinds)))
     u = type('Ops', (), {})()
     u.signatures, u.imports, u.globals = {s['name']: s for s in ss}, {}, collections.defaultdict(dict)
+    u.ways = {s['name']: (s['args'], s['rets'], True) for s in ss}
     u.functions = lambda where: list(fs)
     blood.opened = lambda name: u
     return blood.compile_one('ops', None, MARCH)[0]
@@ -180,6 +187,7 @@ def main():
         with open(found, 'w') as f:
             json.dump([now, kinds.most_common()], f)
     kinds = [((op, d, tuple(ts), align, tuple(mask)), n) for (op, d, ts, align, mask), n in json.load(open(found))[1]]
+    kinds += [((op, t, (t, t), 0, ()), 1) for op in ('max.x86', 'min.x86') for t in REGISTER]  # what emit.py makes of a comparison and a choice
     declared, texts, plus, tested = set(), [], [], []
     for kind, count in kinds:
         if only and kind[0] not in only:

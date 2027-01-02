@@ -20,6 +20,12 @@ def name(t):
     return re.sub(r'\W', '', ll(t).replace('float', 'f32').replace('double', 'f64').replace(' x ', '')) if lanes(t) == 1 else f'v{lanes(t)}' + {'p': 'i64'}.get(element(t), element(t))
 
 
+GATHER = {'v16f32': 'gather.dps.512', 'v16i32': 'gather.dpi.512', 'v8f64': 'gather.dpd.512', 'v8i64': 'gather.dpq.512',
+          'v8f32': 'gather3siv8.sf', 'v8i32': 'gather3siv8.si', 'v4f64': 'gather3siv4.df', 'v4i64': 'gather3siv4.di'}
+# What holds so many lanes, and the end of the names of its instructions. Only AVX-512 has the last two.
+REGISTER = {'f32': ('sse.%s.ss', 'v4f32', ''), 'f64': ('sse2.%s.sd', 'v2f64', ''), 'v4f32': ('sse.%s.ps', '', ''), 'v2f64': ('sse2.%s.pd', '', ''), 'v8f32': ('avx.%s.ps.256', '', ''),
+            'v4f64': ('avx.%s.pd.256', '', ''), 'v16f32': ('avx512.%s.ps.512', '', 'i32 4'), 'v8f64': ('avx512.%s.pd.512', '', 'i32 4')}
+
 # The instructions that make whole numbers of floats: their name, how many lanes go in, and how many come out.
 TRUNCATE = {
     (0, 'f32', 'i32'): [('sse.cvttss2si', 1, 1), ('sse2.cvttps2dq', 4, 4), ('avx.cvtt.ps2dq.256', 8, 8), ('avx512.mask.cvttps2dq.512', 16, 16)],
@@ -77,6 +83,13 @@ def plain(op, d, ts, align, mask, v, declared):
         return [f'%x = fneg {a[0]}']
     if op in LLVM:
         return [f'%x = {call(f"llvm.{LLVM[op]}.{name(d)}", D, *a)}']
+    if op[:7] in ('max.x86', 'min.x86'):
+        f, wide, more = REGISTER.get(d, ('', '', ''))
+        if not f or more and not op.endswith('.v4'):
+            return None
+        W = ll(wide or d)
+        r = call(f'llvm.x86.{f % op[:3]}', W, *(f'{W} {x}' for x in (('%a', '%b') if wide else v)), *([more] if more else []))
+        return [f'%a = insertelement {W} poison, {a[0]}, i64 0', f'%b = insertelement {W} poison, {a[1]}, i64 0', f'%r = {r}', f'%x = extractelement {W} %r, i64 0'] if wide else [f'%x = {r}']
     if op in ('ctlz', 'cttz'):
         return [f'%x = {call(f"llvm.{op}.{name(d)}", D, a[0], "i1 false")}']
     if op[:5] in ('icmp.', 'fcmp.'):
@@ -125,6 +138,12 @@ def plain(op, d, ts, align, mask, v, declared):
         return [f'%q = inttoptr {a[0]} to ptr', call(f'llvm.masked.store.{name(ts[2])}.p0', 'void', a[2], 'ptr %q', f'i32 {align}', a[1])]
     if op == 'gather':
         return [f'%q = inttoptr {a[0]} to <{n} x ptr>', f'%x = {call(f"llvm.masked.gather.{name(d)}.v{n}p0", D, f"<{n} x ptr> %q", f"i32 {align}", a[1], a[2])}']
+    if op.startswith('gather.'):
+        n, scale = lanes(d), int(op.split('.')[1])
+        table = f'%b = inttoptr {a[0]} to ptr'
+        if f := op.endswith('.v4') and GATHER.get(d):  # LLVM makes long numbers of the short ones, and where it does that in another block, two lookups of one
+            return [table, f'%x = {call(f"llvm.x86.avx512.mask.{f}", D, a[3], "ptr %b", a[1], a[2], f"i32 {scale}")}']
+        return [table, f'%q = getelementptr i{8 * scale}, ptr %b, {a[1]}', f'%x = {call(f"llvm.masked.gather.{name(d)}.v{n}p0", D, f"<{n} x ptr> %q", f"i32 {align}", a[2], a[3])}']
     if op == 'scatter':
         return [f'%q = inttoptr {a[0]} to <{n} x ptr>', call(f'llvm.masked.scatter.{name(ts[2])}.v{n}p0', 'void', a[2], f'<{n} x ptr> %q', f'i32 {align}', a[1])]
     if op in ('compress', 'expand') and BITS[element(d)] >= 32 and n >= 8:

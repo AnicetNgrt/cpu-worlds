@@ -12,13 +12,13 @@ ports/blood/copies.py                         # copies of lanes are copies, see 
 ports/blood/share.py PERF_DATA                # which share of the processor's time was Blood code
 ```
 
-**State:** the whole player is Blood. On 13 kinds of flights (`8218b7c`) all 78 pictures were the same as those of C++ in every pixel, for about 1.2 times its processor cycles. Of the time while it draws, 79% is Blood code, 10% glibc's mathematics, 6% the kernel, 3% the bridge, and the rest OpenMP and copies of memory ([`share.py`](share.py), five flights). `build.sh` gives it to the benchmark. The parts in [`by-hand/`](by-hand/README.md) are not in it yet.
+**State:** the whole player is Blood. On 23 kinds of flights, 30 pictures each, no picture was wrong against C++ of the same commit: four flights had single pixels off by 1, the others none. It needs about as many processor cycles as C++: 1.01 times in the middle, with 2 to 9% more instructions on most flights. Of the time while it draws, 79% is Blood code, 10% glibc's mathematics, 6% the kernel, 3% the bridge, and the rest OpenMP and copies of memory ([`share.py`](share.py), five flights, `8218b7c`). `build.sh` gives it to the benchmark.
 
 A whole build takes 45 minutes on 16 cores and 15 GB of memory, the translation included. Objects of the last two days are kept in `~/cpuw-blood`, so the next one is shorter.
 
 ## From the stream to objects
 
-1. [`emit.py`](emit.py) writes the functions of [`../translate`](../translate/README.md) as Blood packages of about 9,000 ops. All arithmetic, loops, loads and stores are Blood source.
+1. [`emit.py`](emit.py) writes the functions of [`../translate`](../translate/README.md) as Blood packages of about 9,000 ops. A function with a single caller is in the package of that one, and what only its own package calls has no name outside, so LLVM puts functions into each other as in C++. All arithmetic, loops, loads and stores are Blood source.
 2. `blood build --emit ir` compiles a package to LLVM code. A library with `@export` would put a wrapper with `setjmp` around every call.
 3. [`build.py`](build.py) puts the package's pieces together, gives the functions their plain names, and lets Blood's own C compiler and flags make the object.
 
@@ -34,6 +34,8 @@ Step 3 also changes what Blood cannot say:
 - Blood's functions keep a frame pointer and feel their way down the stack page by page. C++'s do not, so here they do not either.
 - A local variable whose address is taken stays in use until its function returns.
 - Gathers, permutes, masked loads, rounding of lanes and conversions are written lane by lane in `emit.py`, and [`lanes.py`](lanes.py) has the one instruction that each of them is. `ops.py --long` checks that both do the same.
+- A lookup in one table stays the table and a short number for each lane. Written out as 16 addresses it no longer fits in one register, and LLVM made two lookups of one.
+- The larger of two floats is the processor's instruction. As a comparison and a choice, LLVM 18 makes a single one of `max(max(0, x), 0)`, which is wrong where `x` is not a number: single pixels of a town on Glacia then differed from C++.
 
 Objects are kept by a hash of their source and of everything that makes objects from it.
 

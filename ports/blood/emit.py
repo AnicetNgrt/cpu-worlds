@@ -411,9 +411,37 @@ class Function:
         self.k, self.f, self.types, self.blocks = package, f, f['types'], f['blocks']
         self.s = package.signatures[f['name']]
         self.temp, self.joined = 0, None
-        self.uses = Counter(a[1] for b in self.blocks for a in self.reads(b) if a[0] == 'r')
         self.made = {o['dst']: o for b in self.blocks for o in b['ops'] if o['dst'] >= 0}
+        self.lookups()
+        self.extremes()
+        self.uses = Counter(a[1] for b in self.blocks for a in self.reads(b) if a[0] == 'r')
         self.graph()
+
+    def lookups(self):
+        """A gather from one table: its place and a short number for each lane, as the processor's own instruction takes them. Written out as an
+        address for each lane, 16 of them no longer fit in one register, and the lookup becomes two."""
+        def of(a, *kinds):
+            o = self.made.get(a[1]) if a[0] == 'r' else None
+            return o if o and o['op'] in kinds else None
+        for o in self.made.values():
+            if o['op'] != 'gather' or not (at := of(o['args'][0], 'ptradd')) or not (table := of(at['args'][0], 'splat')):
+                continue
+            step, scale = at['args'][1], 1
+            if (by := of(step, 'mul')) and by['args'][1][0] == 'k' and not isinstance(by['args'][1][2], list):
+                step, scale = by['args'][0], int(by['args'][1][2])
+            long = of(step, 'sext')
+            if long and scale in (1, 2, 4, 8) and element(self.tp(long['args'][0])) == 'i32':
+                o['op'], o['args'] = f'gather.{scale}', [table['args'][0], long['args'][0], *o['args'][1:]]
+
+    def extremes(self):
+        """The larger or the smaller of two, as the processor takes it: the second, if one is not a number. LLVM 18 makes a single one of max(max(0, x), 0)
+        where it is written as a comparison and a choice, and what is not a number then stays. C++ gives the instruction."""
+        for o in self.made.values():
+            if o['op'] != 'select' or o['args'][0][0] != 'r' or element(self.types[o['dst']])[0] != 'f':
+                continue
+            test = self.made.get(o['args'][0][1])
+            if test and test['op'] in ('fcmp.ogt', 'fcmp.olt') and (o['args'][1:] == test['args'] or o['args'][1:] == test['args'][::-1]):
+                o['op'], o['args'] = 'max.x86' if (test['op'] == 'fcmp.ogt') == (o['args'][1:] == test['args']) else 'min.x86', o['args'][1:]
 
     @staticmethod
     def edges(term):
@@ -623,6 +651,10 @@ class Function:
             x = K.unary(k, out, a)
         elif k in ('minnum', 'maxnum', 'smin', 'smax', 'umin', 'umax'):
             x = K.extreme(k, out, a, b)
+        elif k in ('max.x86', 'min.x86'):
+            test = K.compare('fcmp.o' + ('gt' if k[1] == 'a' else 'lt'), out, 'a', 'b')
+            f = K.helper(f'{k[:3]}_x86_{out}', f'a: {ty(out)}, b: {ty(out)}', ty(out), lambda: f'if {test} {{ a }} else {{ b }}' if n == 1 else f'let m = {test}\n    ' + K.select(out, 'm', 'a', 'b'), (k + '.v4' * K.v4, out, (out, out), 0, ()))
+            x = f'{f}({a}, {b})'
         elif k == 'fma':
             f = f'std.{element(out)}.fma' if n == 1 else f'{std(out)}.fma' if known(out) else K.each(f'fma_{out}', [out] * 3, out, lambda i, *q: f'std.{element(out)}.fma({", ".join(q)})', ('fma', out, (out,) * 3, 0, ()))
             x = f'{f}({a}, {b}, {c})'
@@ -690,6 +722,8 @@ class Function:
             x = K.load(out, a, o['align'])
         elif k == 'store':
             return [K.store(self.tp(o['args'][1]), a, b, o['align'])]
+        elif k.startswith('gather.'):
+            x = self.lookup(k, o, out, v)
         elif k in ('mload', 'gather'):
             x = self.masked_load(k, o, out, v)
         elif k in ('mstore', 'scatter'):
@@ -858,6 +892,20 @@ class Function:
             s.append(K.vec('[' + ', '.join(get(i) if every else f'if on[{i}] {{ {get(i)} }} else {{ z[{i}] }}' for i in range(n)) + ']', out))
             return '\n    '.join(s)
         f = K.helper(f'{k}_{out}_{align}{"_every" if every else ""}', f'p: {ty(at)}, m: {ty(mt)}, x: {ty(out)}', ty(out), body, (k, out, (at, mt, out), align, ()))
+        return f'{f}({", ".join(v)})'
+
+    def lookup(self, k, o, out, v):
+        """Args: the table, each lane's place in it, mask, the rest."""
+        K, n, e = self.k, lanes(out), element(out)
+        it, mt = (self.tp(a) for a in o['args'][1:3])
+        align = min(o['align'], BITS[e] // 8)
+
+        def body():
+            s = [f'let q = {K.arr("i", it)}', f'let on = {K.arr("m", mt)}', f'let z = {K.arr("x", out)}']
+            get = lambda i: K.load(e, f'p + {K.convert("sext", "i32", "i64", f"q[{i}]")} * {k[7:]}u64', align)
+            s.append(K.vec('[' + ', '.join(f'if on[{i}] {{ {get(i)} }} else {{ z[{i}] }}' for i in range(n)) + ']', out))
+            return '\n    '.join(s)
+        f = K.helper(f'gather{k[7:]}_{out}_{align}', f'p: {ty("p")}, i: {ty(it)}, m: {ty(mt)}, x: {ty(out)}', ty(out), body, (k + '.v4' * K.v4, out, ('p', it, mt, out), align, ()))
         return f'{f}({", ".join(v)})'
 
     def squeeze(self, k, t, v, align):
