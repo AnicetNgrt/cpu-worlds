@@ -58,7 +58,7 @@ window.periVideo=function(view){
     waiting:()=>ready.length,
     oldest:()=>inside.values().next().value?.receivedAt,
     // Puts the next picture on the screen. Returns it, or nothing if none waits.
-    show(){
+    show(painted=false){
       const next=ready.shift();
       if(!next)return;
       const {packet,image}=next,{w,h}=packet.frame;
@@ -67,7 +67,7 @@ window.periVideo=function(view){
       try{
         draw.drawImage(image,0,0);
         if(!canvas.isConnected)view.after(canvas);
-        light.whole(packet,edges.whole(packet,canvas,image));
+        light.whole(packet,painted?canvas:edges.whole(packet,canvas,image));
       }finally{image.close()}
       stats.shown++;
       return next;

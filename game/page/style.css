@@ -548,6 +548,7 @@ nav [data-panel=paint].painted{border-color:var(--accent);color:#ffc49c}
 .pixelIcon{width:18px;height:18px}
 #paint h2{color:var(--muted);font:500 11px var(--mono);letter-spacing:.1em;margin:9px 0}
 #paint h2:not(:first-child){margin-top:19px}
+#paintPerf{color:#d8e4f7;font:500 11px var(--mono);letter-spacing:0}
 #pixelSizes,#inkChoices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
 #paint :is(button,input){border:1px solid var(--line);border-radius:7px;padding:10px 12px;color:#f3f5ff;background:#ffffff09;min-height:38px;min-width:0}
 #paint button:hover{background:#ffffff15}

@@ -105,7 +105,11 @@ function buildTable(ramps,winter){
   for(let t=0;t<ramps.length;t++){
     const row=ramps[t]
     for(let i=0;i<steps;i++){
-      const v=i/255
+      // The game camera has already exposed the light. Leave room at the
+      // top of the film ramps for a reflection to outshine a white beach.
+      // Use one fixed curve so crossing into shade never changes exposure.
+      const z=i/255
+      const v=(winter?.695:.846)*z+.039*smooth(.06,.26,z)+.13*smooth(.58,.98,z)
       const mid=smooth(.068,.43,v)*(1-smooth(.494,.91,v))
       const q=Math.min(9,Math.max(0,(v-.034)*10.5-.067*mid+.112*smooth(.56,.84,v)))
       const x=winter?9*Math.pow(q/9,.98):q

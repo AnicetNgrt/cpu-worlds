@@ -2044,7 +2044,7 @@ function connect(){
     if(screenClock==='ready')nextRefresh(true);
   }
   presentReady=(stamp,now)=>{
-    const next=kind==='video'?player.show():null;
+    const next=kind==='video'?player.show(!!ink.width):null;
     if(next){
       regionalFront(null);showSurface(null);
       complete({packet:next.packet,time:next.time,images:[]},now,performance.now());
@@ -2200,7 +2200,7 @@ function connect(){
     // media track's actual presentation callback. JPEG has no light data.
     if(!frame.shard&&!isWhole(frame))tiles?.showLight?.(packet,videoSurface?.el||view);
     copyBands=isWhole(frame)?player.copy:frame.shard?tiles.copyShown:tiles?.copyLight;
-    ink.paint(frame,copyLitScene);
+    ink.paint(frame,copyLitScene,fps);
     zoom?.display(frame);
     aim?.display(frame,images?.[0]?.layer,dx,dy);
     {const age=clockAge(frame.seq,now);between?.see(frame,packet.captureMs,age===null?NaN:now-age)}

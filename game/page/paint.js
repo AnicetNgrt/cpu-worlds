@@ -9,7 +9,8 @@ const source='https://lospec.com/palette-list/'
 function identifier(text){
   let s=text.trim().toLowerCase()
   if(/^https?:\/\/|^(www\.)?lospec\.com\//.test(s)){
-    const u=new URL(s.includes('://')?s:'https://'+s)
+    let u
+    try{u=new URL(s.includes('://')?s:'https://'+s)}catch{return ''}
     if(!['lospec.com','www.lospec.com'].includes(u.hostname)||!u.pathname.startsWith('/palette-list/'))return ''
     s=u.pathname.slice(14)
   }
@@ -27,8 +28,7 @@ window.periPaint=function(args,request){
   try{stored=JSON.parse(localStorage.getItem(store))||{}}catch{}
   const saved=Array.isArray(stored.saved)?stored.saved.filter(p=>validate(p)&&typeof p.id==='string'&&p.id.startsWith('lospec:')&&slugPattern.test(p.id.slice(7))).slice(0,5):[]
   const find=id=>[...films,...saved].find(p=>p.id===id)
-  const forced=args.has('pixels')
-  let width=forced?Number(args.get('pixels')):stored.width
+  let width=args.has('pixels')?Number(args.get('pixels')):args.has('bench')?0:stored.width
   if(!sizes.includes(width))width=0
   let selected=find(args.get('palette'))||find(stored.palette)||films[0]
   let last=width||(sizes.includes(stored.last)?stored.last:480)
@@ -38,6 +38,8 @@ window.periPaint=function(args,request){
   screen.setAttribute('aria-hidden','true')
   const paletteList=$('inkChoices'),grid=$('pixelSizes'),box=$('lospecSlug')
   const notice=$('inkNotice'),trigger=document.querySelector('[data-panel="paint"]')
+  const panel=$('paint'),rate=$('paintPerf')
+  let updateAt=0,unpaintAt=0
   function persist(){
     try{localStorage.setItem(store,JSON.stringify({width,last,palette:selected.id,saved}))}
     catch{notice.textContent='This palette works for this flight. Browser storage is full or disabled.'}
@@ -58,7 +60,8 @@ window.periPaint=function(args,request){
     if(width!==w){
       width=w
       if(w)last=w
-      else {screen.remove();paper=press=context=null}
+      // Keep the last crisp picture until a full-size packet replaces it.
+      else unpaintAt=performance.now()+900
       request({pixelWidth:w})
     }
     persist();format()
@@ -94,7 +97,7 @@ window.periPaint=function(args,request){
   }
   $('lospecForm').onsubmit=async e=>{
     e.preventDefault()
-    loading?.abort()
+    loading?.abort();loading=null
     const slug=identifier(box.value)
     if(!slug){notice.textContent='Paste a Lospec palette link or enter its slug.';return}
     const controller=loading=new AbortController()
@@ -126,12 +129,21 @@ window.periPaint=function(args,request){
     if(e.key==='Escape'||e.code==='F7'||e.code==='F8')box.blur()
     else e.stopPropagation()
   })
-  box.addEventListener('keyup',e=>e.stopPropagation())
   box.addEventListener('focus',()=>box.select())
   paletteButtons();format()
-  function paint(frame,copy){
-    shown=[frame,copy]
-    if(!width)return
+  function paint(frame,copy,fps){
+    shown=[frame,copy,fps]
+    if(!panel.hidden&&performance.now()>=updateAt){
+      const n=frame.workers?.length
+      rate.textContent=(fps?Math.round(fps)+' FPS':'')+(n&&fps?' · '+n+(n===1?' VM':' VMs'):'')
+      updateAt=performance.now()+400
+    }
+    if(!width){
+      if(screen.isConnected&&(frame.w===1920||performance.now()>=unpaintAt)){
+        screen.remove();paper=press=context=null
+      }
+      return
+    }
     const h=width*9/16
     if(!shader){
       if(!press||screen.width!==width){
