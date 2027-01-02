@@ -176,8 +176,7 @@ struct Place {
     bool occludes(P o,P d,double from,double far)const{
         if(kit.lib.f.blocks(root,o,d,from,far))return true;
         if(hollows.empty())return false;
-        Found h;h.t=far;
-        return hollows.rock(o,d,from,h);
+        return hollows.stops(o,d,from,far);
     }
     std::unordered_map<int,char> beneath;                               // of these: the longer ones 3 cm lower, seen only in the wedge at a bend
     struct Paved {way::Ground g;double phase=0;int as=-1,kind=0;double shift=0;int yard=-1;};std::vector<std::vector<std::array<double,4>>> yards;              // phase: makes `along` count from the start of the way, whatever the picture's middle; as: a wedge between two pieces wears the pattern of this one
@@ -1314,7 +1313,7 @@ void lampShade(const View& v,const Probe& q,float radius,int count,const float l
     static const Turn turn;const auto& f=v.at.kit.lib.f;auto& note=lampray::memory().of(&f,std::max(0,lamp));if(note.lamp!=lamp){note.lamp=lamp;note.body.what=nullptr;note.form=-1;}
     static const bool together=lampray::formOn();      // PERI_CIV_LAMPFORM: the form that hid this lamp last is asked first. Which rays are shut does not depend on the order
     const auto beyond=[&](P o,P d,double far){                      // rock round the halls, and forms: ray by ray as before
-        if(!v.at.hollows.empty()){Found g;g.t=far;if(v.at.hollows.rock(o,d,1e-3,g))return true;}
+        if(!v.at.hollows.empty()&&v.at.hollows.stops(o,d,1e-3,far))return true;
         return !v.forms->empty()&&v.forms->walk(o,d,1e-3,far,[&](const Posed& e){const P a=e.into(o-e.at),b=e.into(d);if(!(e.near(a,b,1e-3,far)&&e.form->blocks(a,b,1e-3,far,0)))return false;if(together)note.form=int(&e-v.forms->all.data());return true;});};
     const auto remembered=[&](P o,P d,double far){if(!together||note.form<0||size_t(note.form)>=v.forms->all.size())return false;const Posed& e=v.forms->all[size_t(note.form)];const P a=e.into(o-e.at),b=e.into(d);return e.near(a,b,1e-3,far)&&e.form->blocks(a,b,1e-3,far,0);};
     // Forms may remember their last ray (the beds keep a horizon for rays close together), so they are asked in the old order: first all full discs, rim before middle, then the single rays.

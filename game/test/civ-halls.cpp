@@ -23,6 +23,32 @@ static bool section(const Hollow& q,double x,double y,double e){
            (!q.arch||y<=q.spring()||std::hypot(x,y-q.spring())<=q.half+e);
 }
 
+// The six planes tested independently in their original order.
+static double leave(const Hollow& q,civ::P o,civ::P d,double low,civ::P& n,bool& mouth){
+    double t=1e30;
+    mouth=false;
+    const auto plane=[&](double room,double speed,civ::P m,bool open){
+        if(speed>1e-12)if(const double a=std::max(0.,room/speed);a<t){
+            t=a;n=m;mouth=open;
+        }
+    };
+    plane(q.half-o.x,d.x,{-1,0,0},false);plane(q.half+o.x,-d.x,{1,0,0},false);
+    plane(q.tall-o.y,d.y,{0,-1,0},false);plane(o.y,-d.y,{0,1,0},false);
+    plane(q.deep-o.z,d.z,{0,0,-1},false);plane(o.z-low,-d.z,{0,0,1},true);
+    if(q.arch){
+        const double y=o.y-q.spring();
+        if(y+d.y*t>0&&std::hypot(o.x+d.x*t,y+d.y*t)>q.half){
+            const double A=d.x*d.x+d.y*d.y,B=o.x*d.x+y*d.y,C=o.x*o.x+y*y-q.half*q.half,D=B*B-A*C;
+            if(A>1e-18&&D>=0){
+                t=std::max(0.,(-B+std::sqrt(D))/A);
+                n=civ::P{-(o.x+d.x*t),-(y+d.y*t),0}.unit();
+                mouth=false;
+            }
+        }
+    }
+    return t;
+}
+
 // Keep the separate entrance and exit passes as a reference. A mouth
 // counts only when the point at the start is outside all the chambers.
 static bool reference(const Hollows& rooms,P o,P d,double from,Found& h,bool land){
@@ -52,7 +78,7 @@ static bool reference(const Hollows& rooms,P o,P d,double from,Found& h,bool lan
             const P a=q.into(o+d*t);
             if(!holds(q,a,1e-6))continue;
             P n;bool open;
-            const double s=t+q.leave(a,q.turn(d),low(q),n,open);
+            const double s=t+leave(q,a,q.turn(d),low(q),n,open);
             if(s>best||(!next&&!last&&s>=t)){
                 best=std::max(best,s);normal=n;next=&q;mouth=open;
             }
@@ -93,6 +119,7 @@ int main(){
             Found a,b;a.t=b.t=far;
             const bool hit=reference(rooms,o,d,from,a,land);
             assert(hit==rooms.rock(o,d,from,b,land));
+            if(!land)assert(hit==rooms.stops(o,d,from,far));
             assert(a.t==b.t);
             if(!hit){++misses;return;}
             ++hits;

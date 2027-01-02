@@ -1340,13 +1340,13 @@ void lampShade(const View& v,const Probe& q,float radius,int count,const float l
     static const Turn turn;const auto& f=v.at.kit.lib.f;auto& note=lampray::memory().of(&f,std::max(0,lamp));if(note.lamp!=lamp){note.lamp=lamp;note.body.what=nullptr;note.form=-1;}
     static const bool together=lampray::formOn();      // PERI_CIV_LAMPFORM: the form that hid this lamp last is asked first. Which rays are shut does not depend on the order
     const auto beyond=[&](P o,P d,double far){                      // rock round the halls, and forms: ray by ray as before
-        if(!v.at.hollows.empty()){Found g;g.t=far;if(v.at.hollows.rock(o,d,1e-3,g))return true;}
+        if(!v.at.hollows.empty()&&v.at.hollows.stops(o,d,1e-3,far))return true;
         return !v.forms->empty()&&v.forms->walk(o,d,1e-3,far,[&](const Posed& e){const P a=e.into(o-e.at),b=e.into(d);if(!(e.near(a,b,1e-3,far)&&e.form->blocks(a,b,1e-3,far,0)))return false;if(together)note.form=int(&e-v.forms->all.data());return true;});};
     const auto remembered=[&](P o,P d,double far){if(!together||note.form<0||size_t(note.form)>=v.forms->all.size())return false;const Posed& e=v.forms->all[size_t(note.form)];const P a=e.into(o-e.at),b=e.into(d);return e.near(a,b,1e-3,far)&&e.form->blocks(a,b,1e-3,far,0);};
     // The same for eight rays at once: every form gets all its rays in one question if it offers that (Form::eight), else ray by ray.
     const auto beyond8=[&](const P* o8,const P* d8,const double* far8,unsigned want)->unsigned{
         unsigned shut=0;if(!want)return 0;
-        if(!v.at.hollows.empty())for(int j=0;j<8;++j)if(want>>j&1){Found g;g.t=far8[j];if(v.at.hollows.rock(o8[j],d8[j],1e-3,g))shut|=1u<<j;}
+        if(!v.at.hollows.empty())for(int j=0;j<8;++j)if((want>>j&1)&&v.at.hollows.stops(o8[j],d8[j],1e-3,far8[j]))shut|=1u<<j;
         if(v.forms->empty())return shut;
         const Posed* form[24];unsigned of[24];int m=0;
         for(int j=0;j<8;++j){if(!((want&~shut)>>j&1))continue;const double far=far8[j];

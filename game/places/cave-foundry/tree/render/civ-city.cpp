@@ -143,8 +143,7 @@ struct Place {
     bool occludes(P o,P d,double from,double far)const{
         if(kit.lib.f.blocks(root,o,d,from,far))return true;
         if(hollows.empty())return false;
-        Found h;h.t=far;
-        return hollows.rock(o,d,from,h);
+        return hollows.stops(o,d,from,far);
     }
     std::unordered_map<int,char> beneath;                               // of these: the longer ones 3 cm lower, seen only in the wedge at a bend
     struct Paved {way::Ground g;double phase=0;int as=-1;};              // phase: makes `along` count from the start of the way, whatever the picture's middle; as: a wedge between two pieces wears the pattern of this one
@@ -842,7 +841,7 @@ static void glowAsk(const View& v,const GlowRay* q,int n,bool* shut){
     for(int g=0;g<n;g+=8){const int m=std::min(8,n-g);lampray::Rays8 o{},d{};lampray::V8 far{};for(int j=0;j<8;++j){const GlowRay& r=q[g+(j<m?j:0)];o.x[j]=r.o.x;o.y[j]=r.o.y;o.z[j]=r.o.z;d.x[j]=r.d.x;d.y[j]=r.d.y;d.z[j]=r.d.z;far[j]=r.far;}
         bool deeper=false;const unsigned hit=W.many(f,v.at.root,o,d,far,(1u<<m)-1,note.body,deeper);
         for(int j=0;j<m;++j){const GlowRay& r=q[g+j];if(hit>>j&1){shut[g+j]=true;continue;}if(deeper){shut[g+j]=blocked(v,r.o,r.d,r.far);continue;}
-            bool b=false;if(!v.at.hollows.empty()){Found h;h.t=r.far;b=v.at.hollows.rock(r.o,r.d,1e-3,h);}
+            bool b=!v.at.hollows.empty()&&v.at.hollows.stops(r.o,r.d,1e-3,r.far);
             shut[g+j]=b||(!v.forms->empty()&&v.forms->walk(r.o,r.d,1e-3,r.far,[&](const Posed& e){const P a=e.into(r.o-e.at),w=e.into(r.d);return e.near(a,w,1e-3,r.far)&&e.form->blocks(a,w,1e-3,r.far,0);}));}}
 }
 struct GlowCount {std::atomic<long long> places{0},some{0},bundles{0},doubtful{0},skipped{0},edges{0},rays{0},off[2][4]{},place[5]{},freed{0};~GlowCount(){if(freed||off[0][0])std::fprintf(stderr,"PERI_ROCK lava light: stored against real share of the doubtful bundles, within .05 / .15 / .3 / more: %lld %lld %lld %lld; of those doubtful only for points behind a wall: %lld %lld %lld %lld; places by how wrong all their lava light would be without real rays, under 2 / 5 / 10 / 20 %% / more: %lld %lld %lld %lld %lld\n",off[0][0].load(),off[0][1].load(),off[0][2].load(),off[0][3].load(),off[1][0].load(),off[1][1].load(),off[1][2].load(),off[1][3].load(),place[0].load(),place[1].load(),place[2].load(),place[3].load(),place[4].load());if(places)std::fprintf(stderr,"PERI_ROCK lava light: %lld places, %.1f %% with a doubtful bundle; %lld lit bundles, %.1f %% doubtful, %.1f %% kept as stored, %.1f %% at an edge; %.1f rays a place\n",places.load(),100.*some/places,bundles.load(),100.*doubtful/std::max(1ll,bundles.load()),100.*skipped/std::max(1ll,bundles.load()),100.*edges/std::max(1ll,bundles.load()),double(rays)/places);}};
@@ -1228,7 +1227,7 @@ void lampShade(const View& v,const Probe& q,float radius,int count,const float l
     static const int grains=int(number("PERI_CIV_LAMPGRAIN",0));      // rays at the forms coarser than the lamp: 1 its middle, 2 its upper and lower rim, 3 three points of its rim. Do they disagree, a soft edge lies there and every ray is asked. which: 0 every form, 1 only those finer than the lamp, 2 only the coarser ones
     const auto coarse=[&](const Posed& e){const double g=e.form->coarseShadow();return g>0&&g>=radius;};
     const auto beyond=[&](P o,P d,double far,int which=0){                      // rock round the halls, and forms: ray by ray as before
-        if(which<2&&!v.at.hollows.empty()){Found g;g.t=far;if(v.at.hollows.rock(o,d,1e-3,g))return true;}
+        if(which<2&&!v.at.hollows.empty()&&v.at.hollows.stops(o,d,1e-3,far))return true;
         return !v.forms->empty()&&v.forms->walk(o,d,1e-3,far,[&](const Posed& e){if(which&&coarse(e)!=(which==2))return false;const P a=e.into(o-e.at),b=e.into(d);return e.near(a,b,1e-3,far)&&e.form->blocks(a,b,1e-3,far,0);});};
     // Forms may remember their last ray (the beds keep a horizon for rays close together), so they are asked in the old order: first all full discs, rim before middle, then the single rays.
 #ifdef CIV_BEDFORGET
@@ -1239,7 +1238,7 @@ void lampShade(const View& v,const Probe& q,float radius,int count,const float l
 #define LAMPKIND(f,s) ((void)0)
     // 3: the moving forms are looked up once for eight rays; then each ray asks those it meets, in the order of beyond()
     constexpr int crowdMost=96;int seen[crowdMost];unsigned char asks[crowdMost];int near_=0;
-    const auto rock=[&](P o,P d,double far){if(v.at.hollows.empty())return false;Found g;g.t=far;return v.at.hollows.rock(o,d,1e-3,g);};
+    const auto rock=[&](P o,P d,double far){return !v.at.hollows.empty()&&v.at.hollows.stops(o,d,1e-3,far);};
     const auto rest=[&](int j,P o,P d,double far){if(near_<0)return beyond(o,d,far);if(rock(o,d,far))return true;for(int k=0;k<near_;++k)if(asks[k]>>j&1){const Posed& e=v.forms->all[size_t(seen[k])];if(e.form->blocks(e.into(o-e.at),e.into(d),1e-3,far,0))return true;}return false;};
     // PERI_CIV_LAMPFORM: the form that hid this lamp last is asked first, and forms made of solids answer eight rays in one go. Which rays are shut does not depend on the order.
     static const bool together=lampray::formOn();LAMPCOUNT(calls,1);

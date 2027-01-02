@@ -807,7 +807,7 @@ static int pointing(){static const int on=int(number("PERI_CIV_POINTS",0));retur
 static double bodyShare(double wide,double far,double pixel){if(pointing()==3)return 0;const double x=std::clamp(2*wide/(far*pixel)-1.5,0.,1.);return x*x*(3-2*x);}      // how much of a lamp is drawn as a body: 0 under 1.5 pixels, 1 over 2.5
 static bool pastKit(const View& v,P o,P d,double far){
     if(!v.at.hollows.empty()){
-        Found g;g.t=far;if(v.at.hollows.rock(o,d,1e-3,g))return true;
+        if(v.at.hollows.stops(o,d,1e-3,far))return true;
     }
     return v.forms->walk(o,d,1e-3,far,[&](const Posed& q){if(!(q.uses&Posed::ShadowRay))return false;const P a=q.into(o-q.at),b=q.into(d);return q.near(a,b,1e-3,far)&&q.form->blocks(a,b,1e-3,far,0);});
 }
@@ -1497,7 +1497,7 @@ void lampShade(const View& v,const Probe& q,float radius,int count,const float l
     static const Turn turn;const auto& f=v.at.kit.lib.f;auto& note=lampray::memory().of(&f,std::max(0,lamp));if(note.lamp!=lamp){note.lamp=lamp;note.body.what=nullptr;note.form=-1;}
     static const bool together=lampray::formOn();      // PERI_CIV_LAMPFORM: the form that hid this lamp last is asked first. Which rays are shut does not depend on the order
     const auto beyond=[&](P o,P d,double far){                      // rock round the halls, and forms: ray by ray as before
-        if(!v.at.hollows.empty()){Found g;g.t=far;if(v.at.hollows.rock(o,d,1e-3,g))return true;}
+        if(!v.at.hollows.empty()&&v.at.hollows.stops(o,d,1e-3,far))return true;
         return !v.forms->empty()&&v.forms->walk(o,d,1e-3,far,[&](const Posed& e){if(!(e.uses&Posed::ShadowRay))return false;const P a=e.into(o-e.at),b=e.into(d);if(!(e.near(a,b,1e-3,far)&&e.form->blocks(a,b,1e-3,far,0)))return false;if(together)note.form=int(&e-v.forms->all.data());return true;});};
     const auto remembered=[&](P o,P d,double far){if(!together||note.form<0||size_t(note.form)>=v.forms->all.size())return false;const Posed& e=v.forms->all[size_t(note.form)];const P a=e.into(o-e.at),b=e.into(d);return e.near(a,b,1e-3,far)&&e.form->blocks(a,b,1e-3,far,0);};
     // Forms may remember their last ray (the beds keep a horizon for rays close together), so they are asked in the old order: first all full discs, rim before middle, then the single rays.

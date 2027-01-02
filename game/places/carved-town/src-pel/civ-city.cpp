@@ -1261,7 +1261,7 @@ void lampShade(const View& v,const Probe& q,float radius,int count,const float l
     struct Turn {double c[6],s[6],C[32],S[32],R[32];Turn(){for(int j=0;j<6;++j)c[j]=std::cos(1.0471976*j+.3),s[j]=std::sin(1.0471976*j+.3);for(int j=0;j<32;++j)C[j]=std::cos(2.399963*j),S[j]=std::sin(2.399963*j),R[j]=std::sqrt((j+.5)/32);}};
     static const Turn turn;const auto& f=v.at.kit.lib.f;auto& note=lampray::memory().of(&f,std::max(0,lamp));if(note.lamp!=lamp){note.lamp=lamp;note.body.what=nullptr;note.form=-1;}
     const auto beyond=[&](P o,P d,double far){                      // rock round the halls, and forms: ray by ray as before
-        if(!v.at.hollows.empty()){Found g;g.t=far;if(v.at.hollows.rock(o,d,1e-3,g))return true;}
+        if(!v.at.hollows.empty()&&v.at.hollows.stops(o,d,1e-3,far))return true;
         return !v.forms->empty()&&v.forms->walk(o,d,1e-3,far,[&](const Posed& e){const P a=e.into(o-e.at),b=e.into(d);return e.near(a,b,1e-3,far)&&e.form->blocks(a,b,1e-3,far,0);});};
     // Forms may remember their last ray (the beds keep a horizon for rays close together), so they are asked in the old order: first all full discs, rim before middle, then the single rays.
 #ifdef CIV_BEDFORGET
@@ -1272,7 +1272,7 @@ void lampShade(const View& v,const Probe& q,float radius,int count,const float l
 #define LAMPKIND(f,s) ((void)0)
     // 3: the moving forms are looked up once for eight rays; then each ray asks those it meets, in the order of beyond()
     constexpr int crowdMost=96;int seen[crowdMost];unsigned char asks[crowdMost];int near_=0;
-    const auto rock=[&](P o,P d,double far){if(v.at.hollows.empty())return false;Found g;g.t=far;return v.at.hollows.rock(o,d,1e-3,g);};
+    const auto rock=[&](P o,P d,double far){return !v.at.hollows.empty()&&v.at.hollows.stops(o,d,1e-3,far);};
     const auto rest=[&](int j,P o,P d,double far){if(near_<0)return beyond(o,d,far);if(rock(o,d,far))return true;for(int k=0;k<near_;++k)if(asks[k]>>j&1){const Posed& e=v.forms->all[size_t(seen[k])];if(e.form->blocks(e.into(o-e.at),e.into(d),1e-3,far,0))return true;}return false;};
     // PERI_CIV_LAMPFORM: the form that hid this lamp last is asked first, and forms made of solids answer eight rays in one go. Which rays are shut does not depend on the order.
     static const bool together=lampray::formOn();LAMPCOUNT(calls,1);

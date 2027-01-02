@@ -169,8 +169,7 @@ struct Place {
     bool occludes(P o,P d,double from,double far)const{
         if(kit.lib.f.blocks(root,o,d,from,far))return true;
         if(hollows.empty())return false;
-        Found h;h.t=far;
-        return hollows.rock(o,d,from,h);
+        return hollows.stops(o,d,from,far);
     }
     // PERI_CIV_COPING=1: the stones on walls, piers and stairs are single stones up to 1.1 m long that follow the wall, 8 mm apart; 0: one long box with a pattern along the compass.
     static bool coping(){static const bool on=number("PERI_CIV_COPING",0)!=0;return on;}
@@ -1189,7 +1188,7 @@ void lampShade(const View& v,const Probe& q,float radius,int count,const float l
     struct Turn {double c[6],s[6],C[32],S[32],R[32];Turn(){for(int j=0;j<6;++j)c[j]=std::cos(1.0471976*j+.3),s[j]=std::sin(1.0471976*j+.3);for(int j=0;j<32;++j)C[j]=std::cos(2.399963*j),S[j]=std::sin(2.399963*j),R[j]=std::sqrt((j+.5)/32);}};
     static const Turn turn;const auto& f=v.at.kit.lib.f;auto& note=lampray::memory().of(&f,std::max(0,lamp));if(note.lamp!=lamp){note.lamp=lamp;note.body.what=nullptr;}
     const auto beyond=[&](P o,P d,double far){                      // rock round the halls, and forms: ray by ray as before
-        if(!v.at.hollows.empty()){Found g;g.t=far;if(v.at.hollows.rock(o,d,1e-3,g))return true;}
+        if(!v.at.hollows.empty()&&v.at.hollows.stops(o,d,1e-3,far))return true;
         return !v.forms->empty()&&v.forms->walk(o,d,1e-3,far,[&](const Posed& e){const P a=e.into(o-e.at),b=e.into(d);return e.near(a,b,1e-3,far)&&e.form->blocks(a,b,1e-3,far,0);});};
     // Forms may remember their last ray (the beds keep a horizon for rays close together), so they are asked in the old order: first all full discs, rim before middle, then the single rays.
 #ifdef CIV_BEDFORGET

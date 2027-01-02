@@ -1345,13 +1345,13 @@ void lampShade(const View& v,const Probe& q,float radius,int count,const float l
         if(!q){if(fannedN==4)return e.form->blocks(a,b,1e-3,far,0);q=&fanned[fannedN++];*q={&e,0,false};P w[lampray::RAYS];for(int j=0;j<fanRays;++j)w[j]=e.into(fanWay[j]);q->can=e.form->fan(a,w,fanFar,fanRays,fanWide,lamp,q->shut);}
         return !q->can?e.form->blocks(a,b,1e-3,far,0):ray>=0?(q->shut>>ray&1)!=0:fannedN==1?e.form->more(a,b,far):e.form->blocks(a,b,1e-3,far,0);};
     const auto beyond=[&](P o,P d,double far,int ray=-1){           // rock round the halls, and forms: ray by ray as before
-        if(!v.at.hollows.empty()){Found g;g.t=far;if(v.at.hollows.rock(o,d,1e-3,g))return true;}
+        if(!v.at.hollows.empty()&&v.at.hollows.stops(o,d,1e-3,far))return true;
         return !v.forms->empty()&&v.forms->walk(o,d,1e-3,far,[&](const Posed& e){const P a=e.into(o-e.at),b=e.into(d);return e.near(a,b,1e-3,far)&&shuts(e,a,b,far,ray);});};
     // The same for eight rays at once. A form that offers it (Form::eight) gets all its rays in one question, the others ray by ray as before, lane `first` first.
     static const int wide=int(number("PERI_CIV_LAMPWIDE",0));static const bool eights=number("PERI_CIV_LAMPFORMS",1)!=0;      // 1: one body, all rays of a point side by side (civ-lampwide.hpp). 2: the single rays of up to eight pixels together too
     const auto beyond8=[&](const P* o8,const P* d8,const double* far8,unsigned want,int first)->unsigned{
         unsigned shut=0;if(!want)return 0;
-        if(!v.at.hollows.empty())for(int j=0;j<8;++j)if(want>>j&1){Found g;g.t=far8[j];if(v.at.hollows.rock(o8[j],d8[j],1e-3,g))shut|=1u<<j;}
+        if(!v.at.hollows.empty())for(int j=0;j<8;++j)if((want>>j&1)&&v.at.hollows.stops(o8[j],d8[j],1e-3,far8[j]))shut|=1u<<j;
         if(v.forms->empty())return shut;
         const Posed* form[24];unsigned of[24];int m=0;
         v.forms->walk8(o8,d8,1e-3,far8,want&~shut,[&](const Posed& e,unsigned some)->unsigned{if(m<24){form[m]=&e;of[m++]=some;return 0u;}

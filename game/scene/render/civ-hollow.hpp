@@ -9,6 +9,9 @@
 // Several hollows that touch or overlap are one space: nave, aisles, doorway, stair shaft.
 // Limits today: the eye must be outside (the renderer's own land still closes the hall from within); a hollow has straight walls.
 #include <algorithm>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 #include <atomic>
 #include <cstdio>
 #include <string>
@@ -47,14 +50,50 @@ struct Hollow {
     bool section(double x,double y,double e)const{return std::abs(x)<=half+e&&y>=-e&&y<=tall+e&&(!arch||y<=spring()||inVault(x,y-spring(),half+e));}
     bool holds(civ::P q,double low,double e)const{return q.z>=low-e&&q.z<=deep+e&&section(q.x,q.y,e);}
     // Where a ray from inside leaves (o, d in the hollow's axes), the normal into the space, and whether that is the mouth.
-    double leave(civ::P o,civ::P d,double low,civ::P& n,bool& mouth)const{
-        double t=1e30;mouth=false;const auto side=[&](double room,double speed,civ::P m,bool open){if(speed>1e-12)if(const double q=std::max(0.,room/speed);q<t){t=q;n=m;mouth=open;}};
-        side(half-o.x,d.x,{-1,0,0},false);side(half+o.x,-d.x,{1,0,0},false);side(tall-o.y,d.y,{0,-1,0},false);side(o.y,-d.y,{0,1,0},false);side(deep-o.z,d.z,{0,0,-1},false);side(o.z-low,-d.z,{0,0,1},true);
+    template<bool shadow=false> double leave(civ::P o,civ::P d,double low,civ::P& n,bool& mouth)const{
+        double t=1e30;
+        mouth=false;
+#if defined(__AVX2__)
+        // Only one plane in each pair faces the ray. Divide the three
+        // distances together and keep the original X, Y, Z order for ties.
+        const auto v=_mm256_setr_pd(d.x,d.y,d.z,0.);
+        const auto positive=_mm256_setr_pd(half-o.x,tall-o.y,deep-o.z,0.);
+        const auto negative=_mm256_setr_pd(half+o.x,o.y,o.z-low,0.);
+        const auto room=_mm256_blendv_pd(positive,negative,v);
+        const auto speed=_mm256_andnot_pd(_mm256_set1_pd(-0.),v);
+        const auto ask=_mm256_cmp_pd(speed,_mm256_set1_pd(1e-12),_CMP_GT_OQ);
+        const auto span=_mm256_div_pd(room,_mm256_blendv_pd(_mm256_set1_pd(1.),speed,ask));
+        const auto hit=_mm256_blendv_pd(_mm256_set1_pd(1e30),_mm256_max_pd(span,_mm256_setzero_pd()),ask);
+        t=std::min({t,hit[0],hit[1],hit[2]});
+        if(t<1e30){
+            mouth=t<hit[0]&&t<hit[1]&&d.z<0;
+            if constexpr(!shadow){
+                if(t==hit[0])n={d.x>0?-1.:1.,0,0};
+                else if(t==hit[1])n={0,d.y>0?-1.:1.,0};
+                else n={0,0,d.z>0?-1.:1.};
+            }
+        }
+#else
+        const auto side=[&](double room,double speed,civ::P m,bool open){
+            if(speed>1e-12)if(const double q=std::max(0.,room/speed);q<t){
+                t=q;
+                if constexpr(!shadow)n=m;
+                mouth=open;
+            }
+        };
+        side(half-o.x,d.x,{-1,0,0},false);side(half+o.x,-d.x,{1,0,0},false);
+        side(tall-o.y,d.y,{0,-1,0},false);side(o.y,-d.y,{0,1,0},false);
+        side(deep-o.z,d.z,{0,0,-1},false);side(o.z-low,-d.z,{0,0,1},true);
+#endif
         if(arch){
             const double y=o.y-spring();
             if(y+d.y*t>0&&!inVault(o.x+d.x*t,y+d.y*t,half)){             // it meets the vault first
                 const double A=d.x*d.x+d.y*d.y,B=o.x*d.x+y*d.y,C=o.x*o.x+y*y-half*half,D=B*B-A*C;
-                if(A>1e-18&&D>=0){t=std::max(0.,(-B+std::sqrt(D))/A);n=civ::P{-(o.x+d.x*t),-(y+d.y*t),0}.unit();mouth=false;}
+                if(A>1e-18&&D>=0){
+                    t=std::max(0.,(-B+std::sqrt(D))/A);
+                    if constexpr(!shadow)n=civ::P{-(o.x+d.x*t),-(y+d.y*t),0}.unit();
+                    mouth=false;
+                }
             }
         }
         return t;
@@ -129,12 +168,18 @@ struct Hollows {
     double depth(civ::P p)const{double far=0;for(const Hollow& q:all){const civ::P e=q.into(p);if(!q.holds(e,0,.1))continue;double more=0;for(const Hollow& o:all)if(&o!=&q&&o.holds(o.into(q.at),0,.1))more=std::max(more,o.into(q.at).z);far=std::max(far,e.z+more);}return far;}
     // First rock a ray meets inside our halls. land: the ray starts where the engine's land is cut away; otherwise it starts anywhere and may enter through a mouth.
     bool rock(civ::P o,civ::P d,double from,civ::Found& h,bool land=false)const{
+        return travel<false>(o,d,from,h.t,&h,land);
+    }
+    bool stops(civ::P o,civ::P d,double from,double far)const{
+        return travel<true>(o,d,from,far,nullptr,false);
+    }
+    template<bool shadow> bool travel(civ::P o,civ::P d,double from,double far,civ::Found* hit,bool land)const{
         double t=from;const auto low=[&](const Hollow& q){return land?-q.front:0.;};
         const bool tree=planted();
         const Hollow* last=nullptr;
         civ::P n;
         bool mouth=false,inside=false;
-        for(int step=0;step<64&&t<h.t;++step){
+        for(int step=0;step<64&&t<far;++step){
             const civ::P here=o+d*t;
             // Keep the list order for equal walls, even when the tree
             // finds them in a different order. Overflow uses the full list.
@@ -160,21 +205,27 @@ struct Hollows {
                 // projection for the exit calculation in the same pass.
                 if(!inside&&q.holds(a,low(q),1e-7))inside=true;
                 civ::P k;bool g;
-                const double s=t+q.leave(a,q.turn(d),low(q),k,g);
+                const double s=t+q.leave<shadow>(a,q.turn(d),low(q),k,g);
                 if(s>best||(!next&&!last&&s>=t)){
-                    best=std::max(best,s);next=&q;m=k;open=g;
+                    best=std::max(best,s);next=&q;open=g;
+                    if constexpr(!shadow)m=k;
+                    // Overlaps can only extend this open interval.
+                    if(inside&&best>=far)return false;
                 }
             }
             if(!inside){
-                double first=h.t;
+                double first=far;
                 if(land||!enters(o,d,from,first))return false;
                 t=first;inside=true;--step;
                 continue;
             }
             if(!next)break;
-            last=next;n=m;mouth=open;t=best;
+            last=next;mouth=open;t=best;
+            if constexpr(!shadow)n=m;
         }
-        if(!last||mouth||t>=h.t)return false;
+        if(!last||mouth||t>=far)return false;
+        if constexpr(shadow)return true;
+        auto& h=*hit;
         h=civ::Found{};h.t=t;h.n=last->back(n);h.ln=n;h.mat=last->mat;h.key=last->key;h.owner=last->key;h.hit=true;h.local=last->into(o+d*t);for(int i=0;i<3;++i)h.ax[i]=last->ax[i];return true;
     }
 };

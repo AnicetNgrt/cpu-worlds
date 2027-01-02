@@ -129,8 +129,7 @@ struct Place {
     bool occludes(P o,P d,double from,double far)const{
         if(kit.lib.f.blocks(root,o,d,from,far))return true;
         if(hollows.empty())return false;
-        Found h;h.t=far;
-        return hollows.rock(o,d,from,h);
+        return hollows.stops(o,d,from,far);
     }
     std::unordered_map<int,char> beneath;                               // of these: the longer ones 3 cm lower, seen only in the wedge at a bend
     struct Paved {way::Ground g;double phase=0;int as=-1;};              // phase: makes `along` count from the start of the way, whatever the picture's middle; as: a wedge between two pieces wears the pattern of this one
@@ -990,7 +989,7 @@ void lampShade(const View& v,const Probe& q,float radius,int count,const float l
     static const int grains=int(number("PERI_CIV_LAMPGRAIN",0));      // rays at the forms coarser than the lamp: 1 its middle, 2 its upper and lower rim, 3 three points of its rim. Do they disagree, a soft edge lies there and every ray is asked. which: 0 every form, 1 only those finer than the lamp, 2 only the coarser ones
     const auto coarse=[&](const Posed& e){const double g=e.form->coarseShadow();return g>0&&g>=radius;};
     const auto beyond=[&](P o,P d,double far,int which=0){                      // rock round the halls, and forms: ray by ray as before
-        if(which<2&&!v.at.hollows.empty()){Found g;g.t=far;if(v.at.hollows.rock(o,d,1e-3,g))return true;}
+        if(which<2&&!v.at.hollows.empty()&&v.at.hollows.stops(o,d,1e-3,far))return true;
         return !v.forms->empty()&&v.forms->walk(o,d,1e-3,far,[&](const Posed& e){if(which&&coarse(e)!=(which==2))return false;const P a=e.into(o-e.at),b=e.into(d);return e.near(a,b,1e-3,far)&&e.form->blocks(a,b,1e-3,far,0);});};
     // Forms may remember their last ray (the beds keep a horizon for rays close together), so they are asked in the old order: first all full discs, rim before middle, then the single rays.
 #ifdef CIV_BEDFORGET
@@ -1001,7 +1000,7 @@ void lampShade(const View& v,const Probe& q,float radius,int count,const float l
 #define LAMPKIND(f,s) ((void)0)
     // 3: the moving forms are looked up once for eight rays; then each ray asks those it meets, in the order of beyond()
     constexpr int crowdMost=96;int seen[crowdMost];unsigned char asks[crowdMost];int near_=0;
-    const auto rock=[&](P o,P d,double far){if(v.at.hollows.empty())return false;Found g;g.t=far;return v.at.hollows.rock(o,d,1e-3,g);};
+    const auto rock=[&](P o,P d,double far){return !v.at.hollows.empty()&&v.at.hollows.stops(o,d,1e-3,far);};
     const auto rest=[&](int j,P o,P d,double far){if(near_<0)return beyond(o,d,far);if(rock(o,d,far))return true;for(int k=0;k<near_;++k)if(asks[k]>>j&1){const Posed& e=v.forms->all[size_t(seen[k])];if(e.form->blocks(e.into(o-e.at),e.into(d),1e-3,far,0))return true;}return false;};
     // PERI_CIV_LAMPFORM: the form that hid this lamp last is asked first, and forms made of solids answer eight rays in one go. Which rays are shut does not depend on the order.
     static const bool together=lampray::formOn();LAMPCOUNT(calls,1);
