@@ -95,7 +95,7 @@ def delayed_request():
     client.headers = {'Content-Length': '2'}
     client.rfile = io.BytesIO(b'{}')
 
-    def delayed_lock(op):
+    def delayed_lock(op, asked):
         clock[0] += line.SILENT + 1
         return op(db)
 
@@ -195,6 +195,25 @@ db.executemany('insert into vm(name, first, heard, cores, tested, host) values(?
 assert [queue.poor(db, db.execute('select * from vm where name=?', (n,)).fetchone(), now) for n in ('bad', 'new', 'new2')] == [False, True, False], 'who flies waits until new VMs have flown, a new one goes at once'
 db.execute("delete from vm where name='bad'"), db.execute("update vm set cores=0.4 where name like 'g%'")
 assert queue.poor(db, db.execute("select * from vm where name='new'").fetchone(), now), 'a new one goes also when many of those at work have it worse'
+
+# A queue that is behind drops the requests that no VM waits for any more, and takes no VM for silent meanwhile
+line.Queue.db = db
+for waited, runs, behind in (1, True, False), (15, True, True), (40, False, True):
+    line.Queue.since, did = 0, []
+    try:
+        queue.alone_with(did.append, time.time() - waited)
+    except TimeoutError:
+        pass
+    assert (bool(did), line.Queue.since > 0) == (runs, behind), f'a request that waited {waited} s'
+db.execute('delete from run'), db.execute("insert into run(flight, language, n, state, vm) values('f', 'cpp', 0, 'running', 'x')"), db.execute("insert into run(flight, language, n) values('f', 'odin', 0)")
+for _ in range(20):
+    db.execute("update run set state='running', vm='gone' where language='cpp'"), db.execute('delete from vm'), db.execute('delete from handed')
+    now = time.time()
+    db.execute("insert into vm(name, first, heard) values('gone', ?, ?)", (now - 900, now - 100))
+    db.execute("insert into handed(job, at, flight, language, n, vm) values('j', ?, 'f', 'cpp', 0, 'gone')", (now - 200,))
+    queue.path, line.Queue.since, line.Queue.last = '/next', now - 900, now
+    queue.hear(db, {'vm': 'here', 'code': 'another'}, b'', 0, now)
+assert [r['state'] for r in db.execute('select state from run')] == ['waiting'] * 2, 'a run whose VM went silent waits again, however often'
 
 # A worker throws away answers that it does not know, and tries again until it gives up
 with open(f'{HERE}/worker.py') as f:

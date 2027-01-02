@@ -83,6 +83,8 @@ GOOD_RUNS = 5, 4  # so many good runs, from so many VMs, one of which at least w
 NEWS = 120  # Only VMs that have flown nothing yet are taken in the first seconds: a fault in how a VM begins shows only there
 SILENT = 60  # seconds without a word until a run counts as lost,
 GONE = 180  # and until its VM is deleted
+HUNG = 25  # seconds after which a request is no longer answered: worker.py waits 30 and then asks again. On 2 January 400 VMs asked at once when a round changed. The queue then answered only
+# requests that nobody waited for any more, 2,200 of them, and gave away 10,000 runs in 40 minutes of which 10 came back
 KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png'}
 GIVE = 'restrict,command="cd {} && case \\"$SSH_ORIGINAL_COMMAND\\" in *[!0-9a-f-]*|-*|\\"\\") exit 1;; esac; cat \\"patches/$SSH_ORIGINAL_COMMAND\\" 2>/dev/null || cat \\"programs/$SSH_ORIGINAL_COMMAND\\"" '  # what the key of pass_key() opens. worker.py has the same for its folder
 LIKE = 'getconf GNU_LIBC_VERSION; for f in fma avx2; do grep -m1 "^flags" /proc/cpuinfo | grep -qw $f || echo "the processor lacks $f"; done'  # The last bit of sin, exp and others depends on these. worker.py and platform/deploy/builder/game.mjs have the same line
@@ -880,25 +882,42 @@ class Queue(http.server.BaseHTTPRequestHandler):
         # A burst of completed films can queue requests behind a
         # transaction. Start a worker's lease when it is actually handed
         # work. A delayed handler must never move its heartbeat backwards.
-        next_ = tools().get('next')
-        if next_ and not NEXT and self.alone_with(lambda db: self.tries(db, next_, say, time.time())):
-            return self.hand_on(body)
-        if self.path == '/pass':
-            return self.answer(self.giver(say, time.time()))
-        self.answer(self.alone_with(lambda db: self.hear(db, say, video, len(body), time.time())))
+        next_, asked = tools().get('next'), time.time()
+        try:
+            if next_ and not NEXT and self.alone_with(lambda db: self.tries(db, next_, say, time.time()), asked):
+                return self.hand_on(body)
+            if self.path == '/pass':
+                return self.answer(self.giver(say, time.time()))
+            self.answer(self.alone_with(lambda db: self.hear(db, say, video, len(body), time.time()), asked))
+        except TimeoutError:  # nobody waits for the answer. The VM sends it again
+            self.close_connection = True
 
-    def alone_with(self, do):
+    def alone_with(self, do, asked):
         with Queue.lock:
+            self.in_time(asked)
             db = Queue.db = Queue.db or sqlite3.connect(f'{HOME}/queue.db', timeout=30, isolation_level=None, check_same_thread=False)
             db.row_factory = sqlite3.Row
-            db.execute('begin immediate')
             try:
+                db.execute('begin immediate')
+            except sqlite3.OperationalError:  # another program held the database all the time
+                Queue.since = time.time()
+                raise TimeoutError from None
+            try:
+                self.in_time(asked)
                 made = do(db)
                 db.execute('commit')
                 return made
             except BaseException:
                 db.execute('rollback')
                 raise
+
+    def in_time(self, asked):
+        """Ends a request that waited too long. While requests wait, no VM is silent: the queue does not hear it."""
+        now = time.time()
+        if now > asked + 10:
+            Queue.since = now
+        if now > asked + HUNG:
+            raise TimeoutError
 
     def tries(self, db, next_, say, now):
         """Whether this VM works with the next line.py and worker.py. Never while a check flies: its answer may only come from code that is known to work."""
@@ -1014,7 +1033,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         for r in db.execute('select job, flight, language, n, vm from handed join vm on name=vm where ended is null and (vm=? or vm.heard < ? and ? > ?)', (vm, now - SILENT, now - SILENT, Queue.since)).fetchall():
             db.execute("update handed set ended=?, how='lost' where job=? and flight=? and language=? and n=?", (now, *tuple(r)[:4]))
             if db.execute("select 1 from run where flight=? and language=? and n=? and vm=? and state='running'", tuple(r)[1:]).fetchone():
-                again(db, tuple(r)[1:4], 'its VM went silent', math.inf if r['language'] == 'check' else 2 * AGAIN)  # mostly the VM's fault, but a run may also end its VM
+                again(db, tuple(r)[1:4], 'its VM went silent', math.inf)  # this says nothing about the run
             alone(db, r['job'])
         if Queue.since < now - GONE:  # who says nothing for so long while others do is switched off or broken: `run` deletes it
             db.execute('update vm set left=? where left is null and heard < ?', (now, now - GONE))
