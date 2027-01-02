@@ -102,6 +102,23 @@ inline bool bar(const double* k,double R,P f,P g,double at,double end,double& t,
     }
     return found;
 }
+// Local convex constraints are the source for both a point ray
+// and its finite aperture. A shape with no planar program falls
+// through to its original exact intersection.
+template<class Sink>
+inline bool boundaryPlanes(const Solid& q,Sink& s,P p,P d){
+    if(q.kind==Box){boxframe::planes(s,p,d);return true;}
+    if(q.kind==Loft){
+        const double* k=q.s;
+        s.plane({0,1,0},1,p,d);s.plane({0,-1,0},1,p,d);
+        for(int i:{-1,1}){
+            s.plane({double(i),-k[2]-k[4]*i,0},k[0],p,d);s.plane({0,-k[3]-k[5]*i,double(i)},k[1],p,d);
+            if(k[6]>0||k[7]!=0)for(int j:{-1,1})s.plane({double(i),-k[2]-k[3]+k[7]-k[4]*i-k[5]*j,double(j)},k[0]+k[1]-k[6],p,d);
+        }
+        return true;
+    }
+    return false;
+}
 // First entry into the solid after `from`. A ray that starts inside solid matter finds nothing.
 inline bool meet(const Solid& q,P o,P dir,double from,double to,double& t,P& normal){
     const P e=o-q.c;
@@ -123,13 +140,6 @@ inline bool meet(const Solid& q,P o,P dir,double from,double to,double& t,P& nor
     switch(q.kind){
     case Cylinder:s.plane({0,1,0},1,p,d);s.plane({0,-1,0},1,p,d);outer(Quad({0,0,0},{1,0,1}));break;
     case Oval:outer(Quad({0,0,0},{1,1,1}));break;
-    case Loft:
-        s.plane({0,1,0},1,p,d);s.plane({0,-1,0},1,p,d);
-        for(int i:{-1,1}){
-            s.plane({double(i),-k[2]-k[4]*i,0},k[0],p,d);s.plane({0,-k[3]-k[5]*i,double(i)},k[1],p,d);
-            if(k[6]>0||k[7]!=0)for(int j:{-1,1})s.plane({double(i),-k[2]-k[3]+k[7]-k[4]*i-k[5]*j,double(j)},k[0]+k[1]-k[6],p,d);
-        }
-        break;
     case Curve:{
         s.plane({0,1,0},1,p,d);s.plane({0,-1,0},1,p,d);if(!s.ok())return false;
         auto chart=[&](P v){return P{(v.x-v.y*k[4])*k[0],v.y,(v.z-v.y*k[5])*k[1]};};
@@ -140,6 +150,7 @@ inline bool meet(const Solid& q,P o,P dir,double from,double to,double& t,P& nor
         if(B-half>s.a){s.a=B-half;const P g=a+b*s.a;const double x=g.x*k[0],z=g.z*k[1];s.n={x,k[3]*g.y-.5*k[2]-(k[4]*x+k[5]*z),z};}
         s.b=std::min(s.b,B+half);break;}
     default:
+        if(boundaryPlanes(q,s,p,d))break;
         slabs(s,p,d);
         if(q.kind==Arch&&k[6]>0)outer(Quad({k[4],k[5],0},{k[6],k[7],0}));
         if(q.kind==Shell&&k[5]>0)outer(Quad({0,k[4],0},{k[5],k[6],k[7]}));
