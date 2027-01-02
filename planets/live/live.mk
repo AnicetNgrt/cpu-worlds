@@ -51,9 +51,9 @@ $(OUT)/organisation: live/organisation.cpp simulate/near_sky.hpp state/sphere.hp
 
 .PHONY: ridge_cloud
 ridge_cloud: $(OUT)/skies_layer $(OUT)/sky_layer $(OUT)/add_layer
-$(OUT)/skies_layer: simulate/skies.cpp simulate/sky_forcing.hpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp
+$(OUT)/skies_layer: simulate/skies.cpp simulate/sky_forcing.hpp simulate/sky_airmass.hpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp
 	mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
-$(OUT)/sky_layer: simulate/sky_tile.cpp simulate/sky_tile.hpp simulate/ice_settling.hpp simulate/sky_forcing.hpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp
+$(OUT)/sky_layer: simulate/sky_tile.cpp simulate/sky_tile.hpp simulate/ice_settling.hpp simulate/sky_forcing.hpp simulate/sky_airmass.hpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp
 	mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 $(OUT)/add_layer: live/add_layer.cpp simulate/near_volume.hpp simulate/near_sky.hpp simulate/sky_tile.hpp state/sphere.hpp
 	mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@

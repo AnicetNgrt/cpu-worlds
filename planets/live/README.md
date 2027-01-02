@@ -139,6 +139,43 @@ With `--tiles DIR`, the script checks and reuses `gaps.sky`, `shelf.sky`,
 `curl.sky`, `squall.sky`, `streak.sky` and `congestus.sky`. It always
 recomputes the global circulation and verifies the packed result.
 
+The [air-mass recipe](pelagos_airmass.py) starts from that complete marine
+atlas. It holds the forecast, geography and world time fixed while replacing
+the mixed layer, organised storms and falling ice. Pressure and buoyancy
+start as a spectrum of disturbances in physical coordinates. The model
+retains the phases of those disturbances across refinements. Cloud edges,
+plumes and gaps develop in the evolving velocity, water and heat fields.
+
+The mixed layer covers 61.36 km and finishes at 59.9 m horizontal spacing.
+Moist and dry sectors meet on broad fronts. Horizontal pressure
+gradients on the velocity faces set convergent flow below the inversion
+and a sheared current along each front. The inversion follows the same
+humidity and temperature profile. Advection and condensation then set
+the extent of cloud at each height.
+
+The storm profile includes evaporatively cooled
+outflows of different ages. The model assumes a shallow-pool speed given
+by the square root of twice its depth times the reduced gravity. The
+initial evaporative temperature decrease balances the heat added as
+vapour. The [NWS discussion of storm cold pools](https://www.weather.gov/media/zhu/ZHU_Training_Page/convective_parameters/storm_type_hodographs.pdf#page=2)
+describes the circulation. The numerical depths, ages and initial
+perturbations are model parameters.
+
+The solver continues the existing pressure projection, heat and water
+transport, precipitation and ice fall calculations. Each replacement
+recomputes the 25 incident solar fields and the packed volume. The
+closure step measures the columns again before the worker builds its
+projections and shadow lookups. The recipe verifies the atmosphere,
+the exact bytes of the unchanged forecast and the prefix ray check.
+
+```sh
+make ridge_cloud sky_mixing cloud_prefix
+python3 live/pelagos_airmass.py marine.near airmass.near
+```
+
+With `--tiles DIR`, supply all three matching tiles `squall.sky`,
+`gaps.sky` and `streak.sky`. Each must match its recipe digest.
+
 For experiments with new simulations, run the underlying programs directly.
 
 ```sh

@@ -344,7 +344,7 @@ void check(const NearHead& h,const uint8_t* file,bool packed=false){
   require(h.kind[0].n&&h.kind[1].n&&h.kind[2].n);
   for(int id=0;id<h.kinds;id++){
     const NearKind& k=h.kind[id];if(!k.n)continue;
-    require((k.n==256||k.n==512)&&k.m>=4&&k.m<=256&&k.N==k.n/4&&k.M==k.m/4&&k.m%4==0&&k.levels==6);
+    require(k.n>=256&&k.n<=1024&&(k.n&(k.n-1))==0&&k.m>=4&&k.m<=256&&k.N==k.n/4&&k.M==k.m/4&&k.m%4==0&&k.levels==6);
     require(k.step>0&&k.step<500&&k.wide>1&&k.wide<500&&k.most>0&&k.most<1);
     range(k.columns,int64_t(k.N)*k.N*4);
     range(k.light,int64_t(k.N)*k.N*k.M*SkyTile::LIGHTS);
@@ -467,7 +467,7 @@ void replace(NearHead& h,std::vector<uint8_t>& data,int id,const char* path){
   std::ifstream input(path,std::ios::binary);
   SkyTile::Head t{};
   require(bool(input.read(reinterpret_cast<char*>(&t),sizeof t))&&!std::memcmp(t.magic,"CWSKY001",8));
-  require((t.n==256||t.n==512)&&t.m>=8&&t.m<=256&&t.m%4==0&&t.wider==4&&(t.rainy==0||t.rainy==1));
+  require(t.n>=256&&t.n<=1024&&(t.n&(t.n-1))==0&&t.m>=8&&t.m<=256&&t.m%4==0&&t.wider==4&&(t.rainy==0||t.rainy==1));
   require(t.step>0&&t.step<500&&t.wide>1&&t.wide<500&&t.most>0&&t.most<1);
   require(t.cover>0&&t.cover<=1&&t.base>=t.floor&&t.top>t.base&&t.top<=t.floor+t.step*t.m+.01f);
   const bool marine=id==CLOSED||id==OPEN;

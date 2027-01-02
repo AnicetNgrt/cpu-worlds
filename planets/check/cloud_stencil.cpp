@@ -29,15 +29,11 @@ namespace nearsky { inline void condensed(I,double,F& low,F& high){low=high=F(1.
 
 using namespace peri;
 using namespace peri::nearsky;
-static bool sameTransform(const Piece& p,const Piece& q,int k){
-    if(std::memcmp(&p,&q,offsetof(Piece,cover))||
-       std::memcmp(&p.turn,&q.turn,offsetof(Piece,tag)-offsetof(Piece,turn))||
-       ((p.tag^q.tag)&255u))return false;
-    for(int j=0;j<4;j++){
-        const int centre=(j>>1)*3+(j&1)+4;
-        if(p.cover[centre]!=q.cover[centre-(k>>1)*3-(k&1)])return false;
-    }
-    return true;
+// Rank inputs are indexed by the weather cell, independently of
+// which corner supplies the physical transform. cloud_transforms
+// checks their four-corner stencil on the entire bordered grid.
+static bool sameTransform(const Piece& p,const Piece& q){
+    return !std::memcmp(&p,&q,offsetof(Piece,tag))&&((p.tag^q.tag)&~0x3f00u)==0;
 }
 int main(){
     const Sky& s=sky();
@@ -72,7 +68,7 @@ int main(){
                            !(movedY&&(tab&(bit<<16))))measured|=1u<<k;
                         if(!direction&&combined&&k){
                             ++merged;
-                            geometry+=!sameTransform(p[x],q,k);
+                            geometry+=!sameTransform(p[x],q);
                         }
                     }
                     ++checked;

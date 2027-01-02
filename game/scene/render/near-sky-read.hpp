@@ -23,7 +23,7 @@ constexpr float sea=.00779f,ball=10.f+sea,cell=15.35e3f,widest=.26f;   // m to a
 // A piece: its middle, the way its x runs in cells for each 1000 km, where in the tile its middle lies, how that moves
 // each second, how many of its clouds stand in the 3 x 3 cells round it, height of the base over the
 // sea, cells upward for each 1000 km.
-struct alignas(64) Piece {float middle[3],along[3],from[2],drift[2];uint8_t cover[9],none;int8_t turn[2];float base,rise;uint32_t tag;};
+struct alignas(64) Piece {float middle[3],along[3],from[2],drift[2];float above,height;uint16_t rotation;int8_t turn[2];float base,rise;uint32_t tag;};
 static_assert(sizeof(Piece)==64);
 // Fade the extra margin at full cover. Otherwise the highest ranks lose
 // up to 42 density units one float below saturation and regain them all
@@ -225,6 +225,7 @@ struct Sunlight {
         }
     }
 };
+#include "cloud-pressure.hpp"
 // The first angular footprints are small enough that the vast majority
 // of their pressure profiles are completely transparent. Retain all the
 // physical knots. Store only the interval on which extinction is nonzero.
@@ -234,7 +235,7 @@ struct Interior {
     static constexpr double scale=Projection::scale;
     alignas(64) int first[16]={},coarse[16]={},available[16]={};
     std::vector<uint32_t> ranges,base;
-    std::vector<uint16_t> extinction;
+    PressureField extinction;
     // The compressed size is known only after integrating a column.
     // Allocate scratch without committing unused cells. Release it before
     // the first frame and leave no allocator arenas per startup thread.
@@ -258,18 +259,22 @@ struct Interior {
     void seal(){
         size_t count=0;
         for(const auto b:base)count+=b;
-        extinction.reserve(count+2);
-        for(int k=0;k<16;k++){
-            auto& t=temp[k];
-            for(int p=0;p<t.blocks;p++){
-                auto& at=base[coarse[k]+p];
-                const uint16_t* a=t.data+size_t(p)*t.stride;
-                const uint32_t n=at;at=uint32_t(extinction.size());
-                extinction.insert(extinction.end(),a,a+n);
+        auto chunks=[&](auto append){
+            for(int k=0;k<16;k++){
+                const auto& t=temp[k];
+                for(int p=0;p<t.blocks;p++){
+                    const auto n=base[coarse[k]+p];
+                    const uint16_t* a=t.data+size_t(p)*t.stride;
+                    if(n&&!append(a,n))return false;
+                }
             }
-            t.release();
-        }
-        extinction.resize(extinction.size()+2);
+            const uint16_t guard[2]={};
+            return append(guard,2);
+        };
+        extinction.prepare(count+2,width,depth,knots,chunks);
+        uint32_t offset=0;
+        for(auto& n:base){const auto step=n;n=offset;offset+=step;}
+        for(auto& t:temp)t.release();
     }
     std::vector<double> build(int k,const Kind& q,const uint8_t* file,bool continuous,bool mixed){
         if(!Projection::supports(q))return {};
@@ -667,6 +672,16 @@ struct Sky {
         void* all=mmap(nullptr,size_t(st.st_size),PROT_READ|PROT_WRITE,MAP_PRIVATE,fd,0);::close(fd);if(all==MAP_FAILED)throw std::runtime_error("PERI_NEAR_SKY cannot be mapped");
         std::memcpy(&head,all,sizeof head);bytes=size_t(st.st_size);madvise(all,bytes,22);   // MADV_POPULATE_READ: the pages are there before 16 threads ask for them one by one
         if(std::memcmp(head.magic,"CWNEAR05",8)||head.bytes!=st.st_size){munmap(all,bytes);throw std::runtime_error("PERI_NEAR_SKY is no file of this version");}
+        tangent.resize(head.weather+1);
+        for(int i=0;i<=head.weather;i++)
+            tangent[i]=std::tan(M_PI/4.*((2*i+1)/double(head.weather)-1.));
+        // The source is still hot from the initial sequential read.
+        // Capture its identity before releasing any working pages.
+        inner_.extinction.capture(static_cast<const uint8_t*>(all),bytes);
+        bool readOnly=true;
+        for(const auto& q:head.kind)
+            if(q.n&&!Projection::supports(q))readOnly=false;
+        if(readOnly)::madvise(all,bytes,MADV_DONTNEED);
         // Allocate the horizontal tails once. The near volume remains the
         // only input, and is sealed before the first ray can read it.
         reserveSpans(head);
@@ -698,12 +713,14 @@ struct Sky {
             // The lowest layer of bricks with cloud or rain in it, in cells.
             if(q.n){const int32_t* brick=reinterpret_cast<const int32_t*>(static_cast<const uint8_t*>(all)+q.bricks[0]);const int one=(q.n/8)*(q.n/8),layers=(q.m+7)/8;int z=0;while(z<layers-1&&std::none_of(brick+z*one,brick+(z+1)*one,[](int32_t b){return b>=0;}))z++;first[k]=float(z*8)-.5f;}
             roof=std::max(roof,q.high*1.7e-6f+.0045f);
+            // The archive remains mapped for direct rays. During
+            // startup keep only this reduction's immutable input
+            // resident. A legacy filtered level is private and dirty.
+            if(readOnly&&q.n)::madvise(all,bytes,MADV_DONTNEED);
         }
         inner_.seal();
         releaseLegacy(all);
         if(mprotect(all,bytes,PROT_READ))throw std::runtime_error("PERI_NEAR_SKY protection failed");
-        labels.reset(new unsigned[tableSize]{});
-        shared.reset(new Piece[tableSize]);
         data=static_cast<const uint8_t*>(all);
         // Between which heights cloud and rain can be, for squares of 4 x 4 cells and two cells round them, in 4 m: a ray above or below all of it need not look at each cell.
         const int w=head.weather,W=w/4;std::vector<uint32_t> own(6*size_t(w)*size_t(w),0xffffu);
@@ -790,6 +807,12 @@ struct Sky {
             room[i]=from|(to<<16);
             clearance[i]=low|(high<<16);
         }
+        buildCharts();
+        // All live weather indices, chart transforms, window envelopes
+        // and illumination are resident. No ray reads the source map.
+        const auto start=(size_t(head.map)+4095)&~size_t(4095);
+        const auto end=(size_t(head.map)+6ull*w*w*sizeof(Place))&~size_t(4095);
+        if(start<end&&end<=bytes)::madvise(static_cast<uint8_t*>(all)+start,end-start,MADV_DONTNEED);
     }
     // Resolve only the topology of a four-corner weather stencil.
     // The rank, physical position and wind still belong to this ray.
@@ -855,48 +878,141 @@ struct Sky {
         q.rise=1.e6f*float(many)/(head.kind[kind].step*std::max(rise,.1f));
     }
 
-    // A worker can fly over every cell in an atlas. Each thread retains
-    // a bounded set of transforms, including only weather coordinates
-    // and fixed tile data. The material and the moving air are read anew.
-    struct Shelf {
-        static constexpr unsigned bits=12,count=1u<<bits;
-        unsigned owners[count];
-        Piece values[count];
-        unsigned long long serial;
-        explicit Shelf(unsigned long long epoch):serial(epoch){std::fill_n(owners,count,0u);}
-    };
-    static unsigned long long identity(){
-        static unsigned long long next=0;
-        return __atomic_add_fetch(&next,1ull,__ATOMIC_RELAXED);
+    // Adjacent weather knots can occupy the same volume, including
+    // disjoint cells in one domain. Material coordinates are immutable.
+    // The local support flags and requested cover belong to individual
+    // weather knots and cannot be shared with another part of a chart.
+    static constexpr uint32_t keyMask=0xffffffu;
+    std::vector<uint32_t> owner[2];
+    std::vector<Piece> charts;
+    std::vector<uint16_t> cover;
+
+    unsigned links(int f,int x,int y,int span,int deck,int kind)const{
+        if(span==1)return 0;
+        const int w=head.weather;
+        return TileSupport::fold([&](int dx,int dy){
+            const int a=x+dx,b=y+dy;
+            if(a<0||a>=w||b<0||b>=w||a/span!=x/span||b/span!=y/span)return false;
+            const auto& neighbour=place(f,a,b);
+            return (deck?neighbour.kind>>4:neighbour.kind&15)==kind;
+        });
     }
-    const unsigned long long serial=identity();
-    Shelf& shelf()const{
-        static thread_local std::unique_ptr<Shelf> local;
-        if(!local||local->serial!=serial)local.reset(new Shelf(serial));
-        return *local;
-    }
-    // An orbital view spreads demand over many threads. Exchange cold
-    // transforms in a fixed-size second table. Only its current owner
-    // touches a row. A busy row is calculated privately without waiting.
-    static constexpr unsigned tableBits=19,tableSize=1u<<tableBits;
-    std::unique_ptr<unsigned[]> labels;
-    std::unique_ptr<Piece[]> shared;
-    const Piece& transform(Shelf& memo,int deck,int id)const{
-        const unsigned key=2u*unsigned(id)+unsigned(deck)+1;
-        const unsigned slot=(key*0x9e3779b1u)>>(32-Shelf::bits);
-        if(memo.owners[slot]!=key){
-            const unsigned at=(key*0x85ebca77u)>>(32-tableBits);
-            constexpr unsigned busy=1u<<31;
-            const unsigned prior=__atomic_fetch_or(labels.get()+at,busy,__ATOMIC_ACQUIRE);
-            if(prior&busy)make(deck,id,memo.values[slot]);
-            else {
-                if(prior!=key)make(deck,id,shared[at]);
-                memo.values[slot]=shared[at];
-                __atomic_store_n(labels.get()+at,key,__ATOMIC_RELEASE);
+    void buildCharts(){
+        const int w=head.weather,row=line();
+        if(count()>int(keyMask))throw std::runtime_error("Atmospheric map exceeds owner index");
+        for(auto& d:owner)d.resize(count());
+        cover.resize(count());
+        std::vector<int> unique[12];
+        #pragma omp parallel for schedule(static)
+        for(int batch=0;batch<12;batch++){
+            const int f=batch%6,deck=batch/6;
+            struct Seen {int band=-1,index=-1;};
+            std::vector<Seen> last(16*w);
+            std::vector<int> clear(16*16*256,-1);
+            auto& first=unique[batch];
+            for(int y=0;y<w;y++)for(int x=0;x<w;x++){
+                const int id=(f*row+y+1)*row+x+1;
+                const auto& point=place(f,x,y);
+                if(!deck)cover[id]=uint16_t(point.cover)|(uint16_t(point.highCover)<<8);
+                const int k=deck?point.kind>>4:point.kind&15;
+                const int span=k<15?std::max(head.kind[k].span,1):1;
+                int index;
+                if(k<15&&head.kind[k].n){
+                    // The last material of this kind and column band
+                    // remains valid until a new row band begins.
+                    auto& q=last[k*w+x/span];
+                    if(q.band!=y/span){
+                        q.band=y/span;q.index=int(first.size());first.push_back(id);
+                    }
+                    index=q.index;
+                }else{
+                    const auto& p=place(f,x/span*span+span/2,y/span*span+span/2);
+                    const int turn=deck?p.turn>>4:p.turn&15;
+                    const int base=deck?point.highBase:point.base;
+                    int& q=clear[(k*16+turn)*256+base];
+                    if(q<0){q=int(first.size());first.push_back(id);}
+                    index=q;
+                }
+                owner[deck][id]=unsigned(index)|(links(f,x,y,span,deck,k)<<16);
             }
-            memo.owners[slot]=key;
         }
-        return memo.values[slot];
+        int start[12],size=0;
+        for(int i=0;i<12;i++){
+            start[i]=size;size+=int(unique[i].size());
+        }
+        if(size>int(keyMask))throw std::runtime_error("Atmosphere exceeds owner index");
+        charts.resize(size);
+        #pragma omp parallel for schedule(static)
+        for(int batch=0;batch<12;batch++){
+            const int f=batch%6,deck=batch/6;
+            for(int y=0;y<w;y++)for(int x=0;x<w;x++)
+                owner[deck][(f*row+y+1)*row+x+1]+=start[batch];
+            for(size_t j=0;j<unique[batch].size();j++)
+                make(deck,unique[batch][j],charts[start[batch]+j]);
+        }
+        // The extra ring names the exact owner across a cube-face edge.
+        // Its support is evaluated in the original face, without folding.
+        for(int f=0;f<6;f++)for(int j=0;j<4*row;j++){
+            const int x=j<2*row?j%row:j<3*row?0:row-1;
+            const int y=j<2*row?(j<row?0:row-1):j%row;
+            const int id=(f*row+y)*row+x;
+            const auto target=cube::locate(cube::direction(f,(2*x-1)/double(w)-1.,(2*y-1)/double(w)-1.));
+            const int X=std::clamp(int((target.a+1)*.5*w),0,w-1);
+            const int Y=std::clamp(int((target.b+1)*.5*w),0,w-1);
+            const int to=(target.face*row+Y+1)*row+X+1;
+            for(auto& d:owner)d[id]=d[to]&keyMask;
+            cover[id]=cover[to];
+        }
+    }
+    // Weather knots are on an equiangular cube. Tabulate the gnomonic
+    // coordinates once, including the neighbour used at a face edge.
+    std::vector<double> tangent;
+    cube::D knot(int face,int x,int y)const{
+        return cube::unit(cube::out[face]+cube::right[face]*tangent[x]+cube::up[face]*tangent[y]);
+    }
+    // The local angular velocity is half the curl of the horizontal
+    // wind. Compare neighbouring velocities in one tangent frame.
+    // The first and last knot of a cube face use a one-sided difference.
+    double circulation(int face,int x,int y,int span,int deck,cube::D up,cube::D east,cube::D north)const{
+        const int half=std::max(1,span/2),n=head.weather;
+        struct Point {cube::D at,velocity;};
+        auto sample=[&](int i,int j){
+            i=std::clamp(i,0,n-1);j=std::clamp(j,0,n-1);
+            const auto& p=place(face,i,j);
+            const auto at=knot(face,i,j);
+            const auto e=cube::unit(cube::D{-at.y,at.x,0.});
+            const auto v=(e*p.wind[2*deck]+cube::cross(at,e)*p.wind[2*deck+1])*.5;
+            // Parallel transport on the shorter great-circle arc.
+            return Point{at,v-(at+up)*(cube::dot(v,up)/(1.+cube::dot(at,up)))};
+        };
+        auto difference=[](Point p,Point q){return Point{p.at-q.at,p.velocity-q.velocity};};
+        const auto dx=difference(sample(x+half,y),sample(x-half,y));
+        const auto dy=difference(sample(x,y+half),sample(x,y-half));
+        const double a=cube::dot(dx.at,east),b=cube::dot(dy.at,east);
+        const double c=cube::dot(dx.at,north),d=cube::dot(dy.at,north);
+        // Express both derivatives over the width of one physical chart.
+        const double scale=(span*M_PI/(2.*n))/(a*d-b*c);
+        const auto e=(dx.velocity*d-dy.velocity*c)*scale;
+        const auto u=(dy.velocity*a-dx.velocity*b)*scale;
+        const auto& p=place(face,x,y);
+        const double du=.5*(p.wind[2]-p.wind[0]),dv=.5*(p.wind[3]-p.wind[1]);
+        // Advance the parcel for one turnover time L/sigma. The width
+        // L cancels in curl*L/sigma. A linear velocity across the
+        // chart contributes its squared span divided by twelve to the
+        // variance. Include the two half-metre/s wind quantisations.
+        const double sigma=std::sqrt((cube::dot(e,e)+cube::dot(u,u)+du*du+dv*dv+.5)/12.);
+        return .5*(cube::dot(e,north)-cube::dot(u,east))/sigma;
+    }
+    // A material frame must keep one direction even when the
+    // geographic grid turns rapidly around a pole. Carry the actual
+    // chart axis into light and shadow queries using octahedral packing.
+    static uint32_t orientation(cube::D axis){
+        const double length=std::abs(axis.x)+std::abs(axis.y)+std::abs(axis.z);
+        auto bin=[&](double x,double y){
+            const double v=axis.z>=0.?x/length:std::copysign(1.-std::abs(y)/length,x);
+            return uint32_t(std::lround(16383.5*(1.+v)));
+        };
+        return bin(axis.x,axis.y)|(bin(axis.y,axis.x)<<15);
     }
     // Make one exact material transform. No other thread can
     // observe the slot during its construction or eviction.
@@ -909,24 +1025,26 @@ struct Sky {
         const int kind=deck?own_.kind>>4:own_.kind&15;
         const int span=kind<15?std::max(head.kind[kind].span,1):1,X0=X/span*span+span/2,Y0=Y/span*span+span/2;const Place& p=place(own.face,X0,Y0);
         const int turn=deck?p.turn>>4:p.turn&15;const Kind& k=head.kind[kind];Piece q{};
+        uint32_t heading=0;
         if(kind<15&&k.n){
-            const cube::D up=cube::direction(own.face,(2*X0+1)/double(w)-1,(2*Y0+1)/double(w)-1),flat=cube::unit(cube::D{-up.y,up.x,1e-12}),east=cube::unit(flat-up*cube::dot(flat,up)),north=cube::cross(up,east);
-            const double angle=turn*M_PI/8,c=std::cos(angle),s=std::sin(angle),size=1e6/k.wide;const cube::D along=(east*c+north*s)*size;
+            const cube::D up=knot(own.face,X0,Y0),flat=cube::unit(cube::D{-up.y,up.x,1e-12}),east=cube::unit(flat-up*cube::dot(flat,up)),north=cube::cross(up,east);
+            const double roll=circulation(own.face,X0,Y0,span,deck,up,east,north);
+            const double angle=turn*M_PI/8+roll,c=std::cos(angle),s=std::sin(angle),size=1e6/k.wide;const cube::D along=(east*c+north*s)*size;
             const cube::D a=to_game(up*double(ball)),b=to_game(along);
+            heading=orientation(b);
             auto dice=[&](uint32_t salt){uint32_t h=uint32_t(own.face)*0x9E3779B1u^uint32_t(X0)*0x85EBCA77u^uint32_t(Y0)*0xC2B2AE3Du^salt*0x27D4EB2Fu;h^=h>>15;h*=0x2C1B3C6Du;h^=h>>12;h*=0x297A2D39u;h^=h>>15;return double(h)/4294967296.;};
             const double we=p.wind[deck*2]*.5,wn=p.wind[deck*2+1]*.5,dx=(we*c+wn*s)/k.wide,dy=(wn*c-we*s)/k.wide,start=head.time;
             auto from=[&](double at,double speed){const double v=std::fmod(at-speed*start,double(k.n));return float(v<0?v+k.n:v);};
             q.middle[0]=float(a.x);q.middle[1]=float(a.y);q.middle[2]=float(a.z);q.along[0]=float(b.x);q.along[1]=float(b.y);q.along[2]=float(b.z);
             q.from[0]=from(dice(deck*2+1)*k.n,dx);q.from[1]=from(dice(deck*2+2)*k.n,dy);q.drift[0]=float(-dx);q.drift[1]=float(-dy);
-            for(int e=0;e<9;e++){                               // beyond an edge it is a cell of the next face
-                const int a=x+e%3-1,b=y+e/3-1;auto o=own;if(a<1||a>w||b<1||b>w)o=cube::locate(cube::direction(f,(2*a-1)/double(w)-1,(2*b-1)/double(w)-1));else o={f,(2*a-1)/double(w)-1,(2*b-1)/double(w)-1};
-                const Place& n=place(o.face,int((o.a+1)*.5*w),int((o.b+1)*.5*w));q.cover[e]=deck?n.highCover:n.cover;
-            }
             {   // the tile's x in the directions of the cells
-                const cube::D u=cube::unit(cube::direction(own.face,(2*X0+3)/double(w)-1,(2*Y0+1)/double(w)-1)-up);const double c=cube::dot(u,along)/size,s=cube::dot(cube::cross(up,u),along)/size,l=126/std::max(std::hypot(c,s),1e-9);
+                const cube::D u=cube::unit(knot(own.face,X0+1,Y0)-up);const double c=cube::dot(u,along)/size,s=cube::dot(cube::cross(up,u),along)/size,l=126/std::max(std::hypot(c,s),1e-9);
                 q.turn[0]=int8_t(std::lround(c*l));q.turn[1]=int8_t(std::lround(s*l));
             }
             profile(q,own.face,deck,kind,X0,Y0,span);
+            const float top=float(m[kind]),height=1.f/q.rise;
+            q.above=(top-inside[kind])*height;
+            q.height=(top-first[kind])*height*0.33333333f;
         }else{
             // Solar projection needs the forecast height even in clear air.
             // Zero vertical extent still excludes this piece from the volume.
@@ -934,14 +1052,13 @@ struct Sky {
         }
         // Only identical transforms can share a sample. A cell across a
         // face boundary is projected in its own chart and keeps its area.
-        const unsigned links=own.face!=f||span==1?0u:TileSupport::fold([&](int dx,int dy){
-            const int a=X+dx,b=Y+dy;
-            if(a<0||a>=w||b<0||b>=w||a/span!=X/span||b/span!=Y/span)return false;
-            const auto& neighbour=place(own.face,a,b);
-            return (deck?neighbour.kind>>4:neighbour.kind&15)==kind;
-        });
-        const uint32_t tag=uint32_t(kind)|uint32_t(turn)<<4|links|0x80000000u;
-        q.tag=tag;out=q;
+        const unsigned flags=own.face==f?links(f,X,Y,span,deck,kind):0u;
+        const uint32_t tag=uint32_t(kind)|uint32_t(turn)<<4|flags|0x80000000u;
+        // Ownership uses bits 8..13. The upper 14 angular bits
+        // fit above them, the remaining 16 in the same 64-byte row.
+        q.tag=tag|(heading&0x3fff0000u);
+        q.rotation=uint16_t(heading);
+        out=q;
     }
     static cube::D to_game(cube::D d){
         static const cube::D pole{.4300017810761546,-.793849441986747,-.4300017810761546},side=cube::unit(cube::cross(cube::D{0,1,0},pole)),third=cube::cross(pole,side);
@@ -972,7 +1089,7 @@ template<class Read> static inline void turned(Read read,I at,Mask who,__m512* o
 struct Round {
     const Sky& s;double time;float elapsed,since;I cell=ivec(-1),face=ivec(0);F x=0,y=0;                       // where the rays are: in cells from the corner of a face
     struct Held {
-        F q[15]={},corner[4]={},tx=0,ty=0;I kind=ivec(0),turn=ivec(0);F above=0,height=0,rain=0;Mask there=0,known=0,ranked=0,oneX=0,oneY=0;V side;
+        F q[15]={},corner[4]={},tx=0,ty=0;I kind=ivec(0),turn=ivec(0),phase=ivec(0);F above=0,height=0,rain=0;Mask there=0,known=0,ranked=0,oneX=0,oneY=0;V side;
         Mask duplicate(int k,F u,F v)const{
             return TileSupport::duplicate<Mask>(k,oneX,oneY,u>.5f,v>.5f);
         }
@@ -1040,9 +1157,11 @@ struct Round {
     void classify(int deck,int k,Mask who){
         Held& h=held[deck][k];const Mask m=who&~h.ranked;if(!m)return;
         readWeather(m);
+        const I row[2]={
+            _mm512_mask_i32gather_epi32(ivec(0),m,cell,s.cover.data(),2),
+            _mm512_mask_i32gather_epi32(ivec(0),m,addi(cell,ivec(s.line())),s.cover.data(),2)};
         for(int j=0;j<4;j++){
-            const int e=((j>>1)-(k>>1)+1)*3+(j&1)-(k&1)+1;
-            const F wanted=moisture[deck][j]*byte(_mm512_castps_si512(h.q[10+e/4].v),e%4*8);
+            const F wanted=moisture[deck][j]*byte(row[j>>1],deck*8+16*(j&1));
             const F index=floorF(wanted);const I loc=addi(_mm512_slli_epi32(h.kind,8),toI(index));
             const F low=F(_mm512_mask_i32gather_ps(_mm512_setzero_ps(),m,loc,s.rank,4));
             const F high=F(_mm512_mask_i32gather_ps(_mm512_setzero_ps(),m,loc,s.rank+1,4));
@@ -1058,18 +1177,19 @@ struct Round {
     const Held& fetch(int deck,int k,Mask who){
         Held& h=held[deck][k];const Mask m=who&~h.known;if(!m)return h;
         const I id=addi(cell,ivec((k&1)+(k&2?s.line():0)));
-        auto& shelf=s.shelf();
-        auto read=[&](int i)->const Piece&{return s.transform(shelf,deck,i);};
-        // Copy each row before asking for the next. Two unrelated
-        // cells in the same packet may map to the same storage slot.
-        const int first=_mm512_cvtsi512_si32(_mm512_maskz_compress_epi32(m,id));
+        const I slot=_mm512_mask_i32gather_epi32(ivec(0),m,id,s.owner[deck].data(),4);
+        const I key=band(slot,ivec(Sky::keyMask));
+        const int first=_mm512_cvtsi512_si32(_mm512_maskz_compress_epi32(m,key));
         __m512 q[16];
-        if(!(m&_mm512_cmpneq_epi32_mask(id,ivec(first)))){
-            const auto* from=reinterpret_cast<const float*>(&read(first));
+        if(!(m&_mm512_cmpneq_epi32_mask(key,ivec(first)))){
+            const auto* from=reinterpret_cast<const float*>(&s.charts[first]);
             for(int j=0;j<16;j++)q[j]=_mm512_set1_ps(from[j]);
-        }else turned(read,id,m,q);
+        }else turned([&](int i)->const Piece&{return s.charts[i];},key,m,q);
         for(int f=0;f<15;f++)h.q[f]=_mm512_mask_mov_ps(h.q[f].v,m,q[f]);
         const I tag=_mm512_castps_si512(q[15]);h.kind=_mm512_mask_mov_epi32(h.kind,m,band(tag,ivec(15)));h.turn=_mm512_mask_mov_epi32(h.turn,m,band(_mm512_srli_epi32(tag,4),ivec(15)));
+        const I low=band(_mm512_castps_si512(q[12]),ivec(65535));
+        const I high=band(tag,ivec(0x3fff0000));
+        h.phase=_mm512_mask_mov_epi32(h.phase,m,_mm512_or_si512(_mm512_or_si512(low,high),ivec(1<<30)));
         // Advance the immutable phase to this ray's instant. Reduce the product modulo the power-of-two
         // tile period before restoring the low bits so long flights keep sub-metre precision.
         const F period=toF(pick(s.n,h.kind));
@@ -1079,13 +1199,12 @@ struct Round {
             h.q[j]=sel(m,h.q[j]+(run-floorF(run/period)*period+residual),h.q[j]);
         }
         h.there=(h.there&~m)|(m&(h.q[14]>0.f));h.known|=m;
-        const Mask X=_mm512_test_epi32_mask(tag,ivec(TileSupport::across(k))),Y=_mm512_test_epi32_mask(tag,ivec(TileSupport::down(k)));h.oneX=(h.oneX&~m)|(m&X);h.oneY=(h.oneY&~m)|(m&Y);
+        const Mask X=_mm512_test_epi32_mask(slot,ivec(TileSupport::across(k)<<16)),Y=_mm512_test_epi32_mask(slot,ivec(TileSupport::down(k)<<16));h.oneX=(h.oneX&~m)|(m&X);h.oneY=(h.oneY&~m)|(m&Y);
         const I turn=_mm512_castps_si512(h.q[12].v);h.tx=toF(_mm512_srai_epi32(_mm512_slli_epi32(turn,8),24))*(1/126.f);h.ty=toF(_mm512_srai_epi32(turn,24))*(1/126.f);
         h.side=cross(V(h.q[0],h.q[1],h.q[2]),V(h.q[3],h.q[4],h.q[5]))*F(1.f/ball);
-        const F inside=pick(s.inside,h.kind),top=toF(pick(s.m,h.kind)),heightCell=1.f/h.q[14];
-        h.above=(top-inside)*heightCell;
-        h.height=(top-pick(s.first,h.kind))*heightCell*0.33333333f;
-        h.rain=deck?h.q[14]:inside/h.q[13];
+        h.above=h.q[10];
+        h.height=h.q[11];
+        h.rain=deck?h.q[14]:pick(s.inside,h.kind)/h.q[13];
         return h;
     }
 };
@@ -1799,7 +1918,7 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
                 if(incident){
                     const F total=energy+shower;
                     const Mask emitting=flat&(total>0.f);
-                    if(emitting)incident->record(deck,emitting,hitX,hitY,hitZ,h.kind,h.turn,extra,total);
+                    if(emitting)incident->record(deck,emitting,hitX,hitY,hitZ,h.kind,h.phase,extra,total);
                 }
                 cumulative[deck]=cumulative[deck]+mask(part*early,flat);
                 weighed=sel(flat&(state>0.f),state*part,state);
@@ -1810,7 +1929,7 @@ static inline void find(const Sky& s,Round& r,V pos,F height,F up,V way,F size,M
             out.correction=sel(best&~flat,early,out.correction);
             const Mask fallingHere=full&~flat&(wet*gain*.1f>out.rain);
             raining=sel(fallingHere,dropsEarly,raining);
-            out.rain=sel(fallingHere,wet*gain*.1f,out.rain);out.x=sel(best,hitX,out.x);out.y=sel(best,hitY,out.y);out.z=sel(best,hitZ,out.z);out.kind=_mm512_mask_mov_epi32(out.kind,best,h.kind);out.turn=_mm512_mask_mov_epi32(out.turn,best,h.turn);
+            out.rain=sel(fallingHere,wet*gain*.1f,out.rain);out.x=sel(best,hitX,out.x);out.y=sel(best,hitY,out.y);out.z=sel(best,hitZ,out.z);out.kind=_mm512_mask_mov_epi32(out.kind,best,h.kind);out.turn=_mm512_mask_mov_epi32(out.turn,best,h.phase);
             out.found|=best;out.high=deck?out.high|best:out.high&~best;
         }
     }
@@ -1847,8 +1966,14 @@ struct Glow {F straight,young,old,sky;};
 // below therefore see the same continuous lighting. There is no view-keyed cache.
 struct SunDirections {F up,elevation;I bearing[2],offsets[4];F weights[4];};
 static inline SunDirections sunDirections(V pos,V sun,I turn){
-    const V up=norm(pos),side=cross(Sky::axes().pole,up);
-    const V east=side*(1.f/sqrtF(hi(1.e-14f,dot(side,side)))),north=cross(up,east);
+    const V up=norm(pos);
+    const Mask framed=_mm512_test_epi32_mask(turn,ivec(1<<30));
+    auto axis=[](I q){return toF(band(q,ivec(32767)))*(1.f/16383.5f)-1.f;};
+    const F x=axis(turn),y=axis(_mm512_srli_epi32(turn,15));
+    const F z=1.f-absF(x)-absF(y),fold=hi(0.f,-z);
+    const V along(x+sel(x<0.f,fold,-fold),y+sel(y<0.f,fold,-fold),z);
+    const V side=sel(framed,cross(up,along),cross(up,cross(Sky::axes().pole,up)));
+    const V north=side*(1.f/sqrtF(hi(1.e-14f,dot(side,side)))),east=cross(north,up);
     const F sunUp=hi(dot(sun,up),0.f);
     // Signed atan2 in eighths of a turn, using the same reduced interval as stand().
     const auto angle=[](F y,F x){
@@ -1857,7 +1982,8 @@ static inline SunDirections sunDirections(V pos,V sun,I turn){
         a=sel(ay>ax,2.f-a,a);a=sel(x<0.f,4.f-a,a);return sel(y<0.f,0.f-a,a);
     };
     const F e=angle(sunUp,sqrtF(hi(0.f,1.f-sunUp*sunUp)))*45.f;
-    const F a=angle(dot(sun,north),dot(sun,east))-.5f*toF(turn)+16.f,base=floorF(a),f=a-base;
+    const F local=mask(.5f*toF(turn),~framed);
+    const F a=angle(dot(sun,north),dot(sun,east))-local+16.f,base=floorF(a),f=a-base;
     const I i=band(toI(base),ivec(7)),j=band(addi(i,ivec(1)),ivec(7));
     const F blend=sat(sel(e>50.f,(90.f-e)*(1/40.f),sel(e>22.f,(50.f-e)*(1/28.f),(22.f-e)*(1/16.f))));
     const I inner=_mm512_mask_mov_epi32(ivec(9),e>22.f,ivec(1));
@@ -2495,7 +2621,7 @@ void look(V eye,F eyeHeight,V way,V sun,F width,double time,const F* at,F* rows,
 // before averaging. A missing cloud cannot cut a square out of another's
 // shadow, and the same column owns both the light and its support.
 static inline F beamThrough(const Sky& s,V at,V sun,const Round::Held& q,F x,F y,F z,Mask under){
-    const auto rays=sunDirections(at,sun,q.turn);
+    const auto rays=sunDirections(at,sun,q.phase);
     const I kind=q.kind,N=pick(s.N,kind),M=pick(s.M,kind),wrap=addi(N,ivec(-1)),start=pick(s.light,kind);
     const F Z=lo(hi(z*.25f-.5f,0.f),toF(M)-1.001f),fz=floorF(Z),w=Z-fz;
     const I plane=_mm512_mullo_epi32(N,N),first=_mm512_mullo_epi32(toI(fz),plane);

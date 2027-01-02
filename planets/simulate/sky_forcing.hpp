@@ -2,6 +2,7 @@
 // All fields live on the periodic fluid mesh during integration only.
 #pragma once
 #include "skies.hpp"
+#include "sky_airmass.hpp"
 namespace cw {
 struct SkyForcing {
   bool land, ice, shade=false;
@@ -37,10 +38,13 @@ struct SkyForcing {
   // Vapour fed by horizontal convergence in the upper troposphere.
   // A shear across the source layer separates ice generated at different
   // heights. Falling crystals continue to drift through the layers below.
-  static void fallStreaks(CloudBlock& b) {
-    const auto source=patch(b,931,78300.), edge=patch(b,937,28600.);
-    const auto upper=patch(b,941,23600.), lower=patch(b,947,19100.);
-    const auto rising=patch(b,953,12500.), cross=patch(b,967,58100.);
+  static void fallStreaks(CloudBlock& b,bool distributed=false) {
+    auto cell=[&](int seed,double scale,double outer,double depth) {
+      return distributed ? airmass::spectrum(b,seed,outer,depth) : patch(b,seed,scale);
+    };
+    const auto source=cell(931,78300.,48600.,2860.), edge=cell(937,28600.,20800.,960.);
+    const auto upper=cell(941,23600.,21500.,1420.), lower=cell(947,19100.,8700.,620.);
+    const auto rising=cell(953,12500.,8800.,420.), cross=cell(967,58100.,43300.,2150.);
     b.each([&](int64_t i,int64_t j,int64_t k,int64_t a){
       const size_t p=size_t(j*b.n+i);
       const double z=b.height(k), h=(z-8640.)/610.;
@@ -238,9 +242,18 @@ struct SkyForcing {
     });
   }
 
-  SkyForcing(CloudBlock& b, const std::string& kind, bool start) : land(kind=="land"), ice(kind=="cirrus"||kind=="streak") {
+  SkyForcing(CloudBlock& b, const std::string& kind, bool start,bool distributed=false) : land(kind=="land"), ice(kind=="cirrus"||kind=="streak") {
+    if(distributed && kind=="gaps"){
+      land=shade=true;
+      airmass::afternoon(b,surface,kind,start);
+      return;
+    }
+    if(distributed && kind=="squall"){
+      airmass::front(b,surface,start);
+      return;
+    }
     if(kind=="congestus"){tradeCumulus(b,start);return;}
-    if(kind=="streak"){if(start)fallStreaks(b); return;}
+    if(kind=="streak"){if(start)fallStreaks(b,distributed); return;}
     if (kind=="gaps") { afternoon(b,kind,start); return; }
     if (kind=="squall"){front(b,start);return;}
     if(kind=="shelf"){suspended(b,start);return;}

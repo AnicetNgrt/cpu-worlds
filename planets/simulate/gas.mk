@@ -28,9 +28,9 @@ $(OUT)/gas_deep: check/gas_deep.cpp simulate/gas_deep.hpp state/sphere.hpp; mkdi
 eddies: $(OUT)/eddies
 $(OUT)/eddies: simulate/eddies.cpp simulate/fft.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $(FAST) $< -o $@
 skies: $(OUT)/skies
-$(OUT)/skies: simulate/skies.cpp simulate/sky_forcing.hpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $(FAST) $< -o $@
+$(OUT)/skies: simulate/skies.cpp simulate/sky_forcing.hpp simulate/sky_airmass.hpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $(FAST) $< -o $@
 sky_tile: $(OUT)/sky_tile
-$(OUT)/sky_tile: simulate/sky_tile.cpp simulate/sky_tile.hpp simulate/ice_settling.hpp simulate/sky_forcing.hpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $(FAST) $< -o $@
+$(OUT)/sky_tile: simulate/sky_tile.cpp simulate/sky_tile.hpp simulate/ice_settling.hpp simulate/sky_forcing.hpp simulate/sky_airmass.hpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $(FAST) $< -o $@
 sky_view: $(OUT)/sky_view
 $(OUT)/sky_view: check/sky_view.cpp simulate/sky_tile.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $(FAST) $< -o $@
 near_sky: $(OUT)/near_sky
@@ -43,3 +43,11 @@ cloud_projection: $(OUT)/cloud_projection
 $(OUT)/cloud_projection: check/cloud_projection.cpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
 cloud_support: $(OUT)/cloud_support
 $(OUT)/cloud_support: check/cloud_support.cpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
+
+.PHONY: cloud_flow cloud_transforms cloud_stencil
+cloud_flow: $(OUT)/cloud_flow
+$(OUT)/cloud_flow: check/cloud_flow.cpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/sky-support.hpp ../game/scene/render/cloud-shadow.hpp ../game/scene/render/footprint.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
+cloud_transforms: $(OUT)/cloud_transforms
+$(OUT)/cloud_transforms: check/cloud_transforms.cpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/sky-support.hpp ../game/scene/render/cloud-shadow.hpp ../game/scene/render/footprint.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
+cloud_stencil: $(OUT)/cloud_stencil
+$(OUT)/cloud_stencil: check/cloud_stencil.cpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/sky-support.hpp ../game/scene/render/cloud-shadow.hpp ../game/scene/render/footprint.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@

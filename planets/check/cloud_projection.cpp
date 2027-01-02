@@ -372,7 +372,7 @@ static bool proveMutation(){
             const double expected=1.+std::expm1(-tau)*16./double(side*side);
             double observed=1.;
             for(int z=0;z<m;z+=stride){
-                const F extinction=footprint(s,ivec(k),F(.5f*side),F(.5f*side),F(z+.5f*stride),F(1),F(float(side)),0xffff);
+                const F extinction=nearsky::footprint(s,ivec(k),F(.5f*side),F(.5f*side),F(z+.5f*stride),F(1),F(float(side)),0xffff);
                 observed*=std::exp(-double(extinction.v[0])*q.step*stride*1.e-6);
             }
             bad+=!(std::abs(observed-expected)<1.e-4);

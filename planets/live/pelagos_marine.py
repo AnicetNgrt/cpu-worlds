@@ -31,13 +31,15 @@ MAP = "4e1abaa5d2dfe9dec81e9bd6e24a7742275b5d79a9dc55ac7fb82cf87bb6ff0c"
 RESULT = "4efaf64640d037eabfcc949c9e58f1e18a4f8ed2d7529055e628fd5f36955313"
 
 
-def integrate(programs, work, name, level, heights, times, tile):
-    solver = programs / "skies_layer"
+def integrate(programs, work, name, level, heights, times, tile, *, airmass=False):
+    solver = [programs / "skies_layer"]
+    if airmass:
+        solver.append("--airmass")
     state = work / name
-    subprocess.run([solver, name, "start", state, "128", str(heights[0]),
+    subprocess.run([*solver, name, "start", state, "128", str(heights[0]),
                     str(level), str(times[0])], check=True)
     for before, after, height in zip(times, times[1:], heights[1:]):
-        subprocess.run([solver, name, "finer", state, str(before),
+        subprocess.run([*solver, name, "finer", state, str(before),
                         str(height), str(after - before)], check=True)
         level += 1
         state = work / f"{state.name}-{level}"
