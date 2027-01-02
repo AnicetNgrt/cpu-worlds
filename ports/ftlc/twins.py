@@ -4,6 +4,7 @@ import concurrent.futures as cf, json, os, re
 SKIP = re.compile(r'//[^\n]*|/\*.*?\*/|^[ \t]*#(?:[^\n\\]|\\.)*(?:\\\n(?:[^\n\\]|\\.)*)*', re.S | re.M)
 PIECE = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|[{}();]|\x01[^\x02]*\x02|\x03[^\x04]*\x04')
 ASKED = re.compile(r'\x03([^\x04]*)\x04')
+PLACE = re.compile(r'\x05([^\x06]*)\x06')  # a setting that is not common to all: a place may have one of its own
 SCOPE = re.compile(r'(?:inline\s+)?namespace\s*([\w:]*)\s*$|(?:template\s*<.*>\s*)?(?:struct|class|union)\s+(?:alignas\s*\([^)]*\)\s*|__attribute__\s*\(\(.*?\)\)\s*)?(\w+)(?:\s*<[^{}]*>)?(?:\s*final)?\s*(?::[^:].*)?$', re.S)
 NAME = re.compile(r'(operator\s*(?:\(\)|[^\s\w(]+|[\w ]+)|~?\w+(?:::~?\w+)*)\s*\(')
 OPEN = re.compile(r'extern\s*"C(?:\+\+)?"\s*$')
@@ -57,7 +58,7 @@ def functions(text, settings, scopes):
             else:
                 last, name = end(at), NAME.search(re.sub(r'__attribute__ ?\(\(.*?\)\)|alignas ?\([^)]*\)|decltype\(.*?\)|noexcept\([^)]*\)', '', head))
                 if name and '(here)' not in scopes and '=' not in head[:head.find(name[0])].replace('operator', ''):
-                    body = re.sub(r'(?:std::|::)?getenv\("(\w+)"\)', lambda m: '"%s"' % settings[m[1]] if m[1] in settings else 'nullptr', text[p.start():pieces[last].end()])
+                    body = re.sub(r'(?:std::|::)?getenv\("(\w+)"\)', lambda m: '"%s"' % settings[m[1]] if m[1] in settings else f'\x05{m[1]}\x06', text[p.start():pieces[last].end()])
                     sign = re.sub(r'\s+', '', head[head.find(name[1]):])
                     found['::'.join([*(s for s in scopes if s), sign])] = ''.join(body.split())
                 at, begin = last, pieces[last].end()
@@ -67,7 +68,7 @@ def functions(text, settings, scopes):
 
 def unit(folder, source, flags, settings):
     """The functions of a unit, without those under a name that only this unit has."""
-    value = macros(flags)
+    value, town = macros(flags), source.endswith('.town.cpp')
     own = {m[1] for m in (re.match(r'-D(\w+)=\1_\w+$', f) for f in flags) if m}
     places = [os.path.join(folder, f[2:]) for f in flags if f.startswith('-I')]
     found, seen, todo = {}, set(), [(os.path.normpath(os.path.join(folder, source)), [])]
@@ -80,6 +81,7 @@ def unit(folder, source, flags, settings):
             here, files = functions(f.read(), settings, scopes)
         for name, body in here.items():
             if own.isdisjoint(name.split('(')[0].split('::')):
+                body = PLACE.sub(lambda m: f'{m[1]} of {source}' if town else 'nullptr', body)
                 found[name] = ASKED.sub(lambda m: '#' + ','.join(f'{n}={value(n)}' for n in re.findall(r'[A-Za-z_]\w*', m[1]) if value(n)), body), os.path.basename(file)
         for name, scopes in reversed(files):
             at = next((d for d in (os.path.dirname(file), *places) if os.path.isfile(f'{d}/{name}')), None)
