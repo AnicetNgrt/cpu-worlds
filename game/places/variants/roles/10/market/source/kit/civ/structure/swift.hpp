@@ -32,6 +32,8 @@ inline bool misses(const Solid& q,const Ray& r,double from,double to){
 // A COMMON START, found by place and direction. Rays that begin in the same cube (EDGE metres) and point into the same field of a cube map (FIELDS x FIELDS to a side) go down the same way through the upper tree: the slot of
 // this pair keeps the few boxes (at most eight) that ANY ray of the pair can meet, and each ray begins there instead of at the root. Which boxes: the test of Bundle for the whole cube and the whole field, so no box is ever lost;
 // bodies are asked ray by ray as before, so answers stay the same to the bit. The slot also keeps the way to the body that stopped its last yes/no ray: that one is asked first.
+// A leaf holds at most four bodies. Retain the leaf and the offset
+// within it in one word, so that a shadow retry can repeat its clipping.
 struct Trail {int deep=0,at[6];};
 struct alignas(64) Start {std::uint32_t tree;std::int32_t cube[3],field;std::uint32_t seen;std::int32_t many;Trail last;alignas(64) float side[6][8];int child[8];};
 constexpr double EDGE=2;constexpr int FIELDS=8,SLOTS=1024,USES=1;      // measured with eight busy threads: more fields need four times the slots for the same gain
@@ -62,7 +64,10 @@ __attribute__((noinline)) static bool walk8(const Forest& f,const Part& q,const 
             at=std::int32_t(std::uint32_t(st[--n]));
         }
         {const Part::Wide& w=base_[(~at)>>3];const int slot=(~at)&7,is=~w.child[slot],first=is>>2,last=first+(is&3)+1;const double had=h.t;
-        for(int i=first;i<last;++i){me.now=i;const int k=q.order[size_t(i)];
+        // Closest hits use the order index for ties. A boolean walk
+        // uses the same slot for the path to its blocker.
+        const int base=any?((~at)<(1<<29)?(~at)*4-first:-4-first):0;
+        for(int i=first;i<last;++i){me.now=base+i;const int k=q.order[size_t(i)];
             if(k>=0){
                 const Solid& s=q.solid[size_t(k)];double t,to=h.t;P m;if(!any){long long u;std::memcpy(&u,&to,8);++u;std::memcpy(&to,&u,8);}
                 if((s.kind==Box||s.kind>=Arch)){if(misses(s,ray,from,to))continue;}else if(!Forest::passes(w,slot,o,slope,0,from,had))continue;
@@ -89,7 +94,18 @@ static void make(Start& s,const Part& p,int axis,bool back,int u,int v){
     for(int k=0;k<n;++k){for(int q=0;q<6;++q)s.side[q][k]=list[k].s[q];s.child[k]=list[k].child;}s.many=n;
 }
 static bool stops(const Forest& f,const Part* q,Ray r,double from,double far,const Trail& w){
-    for(int n=0;n<w.deep;++n){const int i=w.at[n];if(size_t(i)>=q->order.size())return false;const int k=q->order[size_t(i)];
+    for(int n=0;n<w.deep;++n){
+        const unsigned at=unsigned(w.at[n]);
+        if(w.at[n]<0||(at>>5)>=q->wide.size())return false;
+        const Part::Wide& node=q->wide[at>>5];
+        const int slot=int(at>>2)&7,leaf=~node.child[slot],offset=int(at&3);
+        if(leaf<0||offset>(leaf&3))return false;
+        // A rounded frame can put a contact beyond its original leaf.
+        // Every level of the placement must still admit this ray.
+        if(!Forest::passes(node,slot,vec(r.o),Forest::Slope(vec(r.d)),0,from,far))return false;
+        const int i=(leaf>>2)+offset;
+        if(size_t(i)>=q->order.size())return false;
+        const int k=q->order[size_t(i)];
         if(k>=0){const Solid& s=q->solid[size_t(k)];if((s.kind==Box||s.kind>=Arch)&&misses(s,r,from,far))return false;double t;P m;return meet(s,vec(r.o),vec(r.d),from,far,t,m);}
         const Copy& e=q->copy[size_t(-1-k)];const P o=vec(r.o)-e.at,d=vec(r.d);r={{o.dot(e.u)/e.sx,o.dot(e.v)/e.sy,o.dot(e.w)/e.sz,0},{d.dot(e.u)/e.sx,d.dot(e.v)/e.sy,d.dot(e.w)/e.sz,0}};q=&f.part[size_t(e.part)];}
     return false;}
