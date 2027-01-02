@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """benchmark/test.py   tries the rules of the keeper and of the queue, without a VM. It takes seconds and ends with an error if one does not hold."""
-import ast, collections, hashlib, importlib.util, inspect, os, re, sys, tempfile, time
+import ast, collections, hashlib, importlib.util, inspect, os, re, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ['CPUW_BENCH'] = HOME = tempfile.mkdtemp()
@@ -412,4 +412,53 @@ worker.update(Player=Player, KEEP=HOME, cpu='', started=type('Yes', (), {'result
 assert worker['do']({'job': 'j', 'data': 'd', 'pictures': 30, 'runs': [{'n': 0, 'language': l, 'program': l, 'track': 't', 'towns': ['a']} for l in ('cpp', 'odin')]})
 assert flown == [('cpp', 2), ('odin', 2), ('cpp', 1), ('odin', 1)], flown
 assert [(t['run']['language'], 'error' in t['numbers'], bool(t['numbers']['beside'])) for t in told] == [('cpp', False, True), ('odin', False, True)], 'both say that they flew alone'
+
+# The objects of C++: two VMs share what is missing, all arrive, and nobody stays behind
+mini = f'{HOME}/mini'
+for d in ('benchmark', 'game/scene', 'game/places', 'bin', 'out/objects', 'out/work'):
+    os.makedirs(f'{mini}/{d}')
+shutil.copy(f'{HERE}/share.py', f'{mini}/benchmark')
+for path, text in {'benchmark/player.cpp': '', 'game/places/places.json': '{"places": [{"name": "town"}, {"name": "ship"}], "controls": []}', 'rattle': '', 'bin/dpkg-query': '#!/bin/sh\n', 'game/build.py': '''
+import json, os, shutil, subprocess, tempfile, time
+GAME = os.path.dirname(os.path.abspath(__file__)); OUT = os.path.dirname(GAME) + '/out'; RATTLE = OUT; JOBS = 2
+load = lambda path: json.load(open(f'{GAME}/{path}'))
+tree = lambda folder: {}
+run = lambda cmd, d: subprocess.run(cmd, cwd=d, check=True)
+def step(name): return {}, [name], lambda d: run(['sh', '-c', 'sleep 1; [ -e ../../../../bad ] && exit 1; echo ' + name + ' > out.o'], d)
+steps = lambda: {n: step(n) for n in ('town', 'ship', 'cable', 'deal')}
+player = lambda: step('player')
+def make_object(name, command, files, make, inputs=()):
+    with tempfile.TemporaryDirectory(dir=f'{OUT}/work') as d:
+        make(d)
+        shutil.move(f'{d}/out.o', f'{OUT}/objects/{name}')
+    return name
+''', 'build.py': '''
+import concurrent.futures as cf, sys
+sys.path.insert(0, 'benchmark')
+import share
+with share.Shared():
+    s = share.steps()
+    with cf.ThreadPoolExecutor(9) as pool:
+        print(sorted([pool.submit(share.game.make_object, 'scene-sky', [['sh', '-c', 'echo sky > out.o'], ''], {}, None).result(), *pool.map(lambda n: share.game.make_object(n, *s[n][1:2], *s[n][:1], s[n][2]), s)]))
+'''}.items():
+    os.makedirs(f'{mini}/out/stage2', exist_ok=True)
+    with open(f'{mini}/' + ('out/stage2/rattle' if path == 'rattle' else path), 'w') as f:
+        f.write(text)
+os.chmod(f'{mini}/bin/dpkg-query', 0o755)
+there = {**os.environ, 'PATH': f"{mini}/bin:{os.environ['PATH']}"}
+
+
+def share():
+    helps = subprocess.Popen([sys.executable, 'benchmark/share.py'], cwd=mini, env=there)
+    made = subprocess.run([sys.executable, 'build.py'], cwd=mini, env=there, capture_output=True, text=True, timeout=60)
+    assert helps.wait(20) == -9, made
+    return made
+
+
+made = share()
+assert made.stdout == "['cable', 'player', 'scene-sky', 'ship', 'town']\n", made
+assert all(open(f'{mini}/out/objects/{n}').read() == n.removeprefix('scene-') + '\n' for n in ('cable', 'player', 'scene-sky', 'ship', 'town')) and not os.path.exists(f'{mini}/out/meet')
+open(f'{mini}/bad', 'w').close()
+made = share()
+assert made.returncode and 'returned non-zero' in made.stderr, 'an object that does not compile ends the build'
 print('all rules hold')

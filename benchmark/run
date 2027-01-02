@@ -167,6 +167,22 @@ def stop(vm, language, but=''):
     boat('ssh', vm, f'read c p s < bench/{language}.builds && [ "$c $p" != {shlex.quote(but)} ] && pkill -KILL -s $s; true')
 
 
+def languages_of(private):
+    """All but C++ that have a build VM."""
+    return sorted(l for l in {d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()} - {'cpp'} if f'BENCH_BUILD_VM_{l.upper()}' in private)
+
+
+def share(private, language, commit, meet):
+    """The build VM of a language compiles for C++ too while it has nothing to build itself, see share.py. Its next build waits until that is over."""
+    vm = private[f'BENCH_BUILD_VM_{language.upper()}']
+    try:
+        send(private, vm, commit, ['game'], 'bench/at/cpp')
+        send(private, vm, git('rev-parse', 'HEAD').strip(), ['benchmark'], 'bench/at/cpp')
+        boat('ssh', vm, f'{meet} flock -n -s bench/{language}.lock python3 bench/at/cpp/benchmark/share.py; true')
+    except RuntimeError as e:
+        print(f'The VM of {language} does not help C++: {str(e)[-300:]}', flush=True)
+
+
 def program(private, language, commit, at_port='-'):
     """Builds a language's program for a version of the game, with benchmark/ and ports/ of main, and puts it on the queue's VM. Each language has a build VM of its own, so none waits for another."""
     STAGE[language] = 'the build before'
@@ -175,10 +191,15 @@ def program(private, language, commit, at_port='-'):
         stop(vm, language, f'{commit} {at_port}')  # what a keeper before this one began for a version that does not matter any more
     boat('ssh', vm, f'mkdir -p bench && flock bench/{language}.lock true')  # a build that a keeper before this one began still reads its source
     free, STAGE[language] = time.time(), 'its source'
+    meet = ''
+    if language == 'cpp':
+        meet = f"BENCH_MEET='user@[{address(private['BENCH_VM'])}]:bench/objects'"
+        for name in languages_of(private):
+            threading.Thread(target=share, args=(private, name, commit, meet), daemon=True).start()
     send(private, vm, commit, ['game'], at)
     send(private, vm, git('rev-parse', 'HEAD').strip(), ['benchmark', 'ports'], at)
     sent, STAGE[language] = time.time(), 'C++' if language == 'cpp' else 'its build'
-    made = json.loads(boat('ssh', vm, f'echo {commit} {at_port} $$ > bench/{language}.builds; python3 {at}/benchmark/line.py make /home/user/{at} {language}; r=$?; rm -f bench/{language}.builds; exit $r').strip().splitlines()[-1])
+    made = json.loads(boat('ssh', vm, f'echo {commit} {at_port} $$ > bench/{language}.builds; {meet} python3 {at}/benchmark/line.py make /home/user/{at} {language}; r=$?; rm -f bench/{language}.builds; exit $r').strip().splitlines()[-1])
     line(private, 'library', language, made['library'])
     sha = made['program']
     built, STAGE[language] = time.time(), 'the way to the queue'
@@ -222,7 +243,7 @@ class Releases:
     def __init__(self):
         self.jobs, self.told, self.bad, self.checked, self.sent, self.refused = {}, {}, {}, 0, None, None  # jobs: threads by name; bad: {what did not build: why}
         self.trying = False  # whether the check that is being prepared is a trial
-        self.said, self.asking = 0, None  # when the log told last what a check waits for; the version whose check is being prepared
+        self.said, self.asking, self.queued = 0, None, None  # when the log told last what a check waits for; the version whose check is being prepared; the last one whose check is in the queue, which `checks` of the same turn may not know yet
         self.had = []  # the last HAD versions that players had, the newest first
         self.trouble = {}  # what failed when it was last tried: it stands in the alarm
         self.building = {}  # {language: the version that its program is being built for}
@@ -306,14 +327,14 @@ class Releases:
         trials = {l[6:-4] for l in lines if l.startswith('trial ')}  # checks for an agent, of commits that are not meant for players: they come last, and no language is built for them
         for file, at in sorted(files.items(), key=lambda f: (f[0].partition('.')[0] in trials, -int(f[1]))):  # the newest first
             commit, _, kind = file.partition('.')
-            if kind == 'ask' and commit not in known and f'{commit}.json' not in files:
+            if kind == 'ask' and commit not in known and commit != self.queued and f'{commit}.json' not in files:
                 if why := self.bad.get((commit, int(at), live, commit in trials)):
                     self.answer(private, commit, 'json', {'commit': commit, 'passed': False, 'flown': 0, 'died': [], 'asked': int(at), 'answered': time.time(), 'why': why[-1500:]})
                 elif not self.begin('check', self.check, private, commit, int(at), live, commit in trials) and self.trying and commit not in trials:
                     self.ended.add('cpp')  # a trial is being built, and this one is for players
                     stop(private['BENCH_CHECK_VM'], 'cpp')
                 break
-        languages = sorted(l for l in {d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()} - {'cpp'} if f'BENCH_BUILD_VM_{l.upper()}' in private)
+        languages = languages_of(private)
         for c in checks:
             if f"{c['commit']}.ask" in files:
                 self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {**{k: c[k] for k in ('commit', 'passed', 'flown', 'of', 'died', 'once', 'notes', 'cost', 'against', 'asked', 'answered')}, 'languages': {l: self.built.get(f"{l} {c['commit']}", [None])[0] for l in languages}, **(c['pictures'] or {})}, files)
@@ -408,6 +429,7 @@ class Releases:
         if not trial:
             self.jobs['maps'].join()
         line(private, 'check', commit=commit, committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), program=sha, maps=maps(private, commit), asked=asked, more=more, against=against, trial=trial)
+        self.queued = commit
         print(f'{commit} is built and queued, {time.time() - asked:.0f} s after it was asked for', flush=True)
         if not trial:
             self.begin('image', self.image, private, sha)

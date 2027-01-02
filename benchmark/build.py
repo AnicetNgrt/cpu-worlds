@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """build.py OUT   links the game's own objects, as game/build.py makes them for the players, with player.cpp instead of the
 worker's way in. OUT gets the program and the settings that players have."""
-import concurrent.futures as cf, glob, json, os, shutil, sys, threading
+import concurrent.futures as cf, glob, os, shutil, sys, threading
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, f'{TOP}/game')
-import build as game
+import build as game, share
 
 
 def count(file, of):
@@ -30,14 +30,12 @@ def main(out):
     os.makedirs(out, exist_ok=True)
     for d in ('objects', 'work'):
         os.makedirs(f'{game.OUT}/{d}', exist_ok=True)
-    s = {n: v for n, v in game.steps().items() if n not in ('entry', 'draw')}
-    s['player'] = game.player()
-    count(f'{out}.made', len(s) + 1 + len(glob.glob(f'{TOP}/game/scene/parts/*.cpp')))
-    jobs = min(os.cpu_count(), int(os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 2.5e9))
-    with cf.ThreadPoolExecutor(jobs) as pool:
-        objects = {name: path for name, path, _ in pool.map(lambda n: game.build(n, s[n]), sorted(s, key=lambda n: n not in ('scene', 'core')))}
-    t = game.load('places/places.json')
-    game.link(objects, [p['name'] for p in t['places']] + ['places-' + c['source'][:-4] for c in t['controls']], 'player', 'player')
+    s = share.steps()
+    with share.Shared():
+        count(f'{out}.made', len(s) + 1 + len(glob.glob(f'{TOP}/game/scene/parts/*.cpp')))
+        with cf.ThreadPoolExecutor(len(s)) as pool:
+            objects = {name: path for name, path, _ in pool.map(lambda n: game.build(n, s[n]), s)}
+    game.link(objects, share.order(), 'player', 'player')
     shutil.move(f'{game.OUT}/player', f'{out}/player')
     shutil.copy(f'{TOP}/game/settings/worker.json', out)
 

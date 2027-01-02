@@ -18,6 +18,7 @@ Nobody hands anything in. `benchmark/run keep` does all of this by itself, see [
 | `test.py` | Tries the rules of `run` and `line.py` without a VM: when a language is built and joins, how checks share the VMs, which VMs go back. Seconds |
 | `worker.py` | Runs on every benchmark VM. Takes runs until none are left, then switches the VM off. It says every 5 seconds that it lives, also while it only reads its disk |
 | `build.py` | Links the game's own objects with `player.cpp` instead of the worker's network side |
+| `share.py` | The build VMs of the languages compile for a check too while they have nothing to build. The list of missing objects and the finished ones lie on the queue's VM, and the program is the same to the byte |
 | `player.cpp` | Gets the renderer ready once, then flies flight after flight |
 | `flights/` | Makes the cameras of the flights, see [below](#how-the-flights-are-made) |
 
