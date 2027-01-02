@@ -26,12 +26,16 @@ inline double rimWatts(double angle){const double q=149597870700./(1.33*69570000
 inline thread_local bool rimBounce=false;      // the ray to the sun starts on a wall that throws light back, not on what the eye sees
 inline bool rimStale(){return rimTurning&&(rimMade-rimSun).size()>0;}
 struct RimCity;inline const RimCity* rimTown=nullptr;      // the city of this picture, for light that comes over from the far wall
-struct RimCity final:Form {
+struct RimCity final: ::peri::civ::fixture::FixedForm<Form,RimCity,civ::Oval,civ::Cylinder> {
     FarLand over;
     enum Mat {Wall=300,Trim,Deck,Cast,Metal,Shine,Front,Pane_,Dust,Paint,Silver,Hall,Track,Spoil,Suit,Cloth,Skin,Floor,Beacon,Ember,Wood,Gloss,Case,Tile,Frost,Leaf,Face,Rail,Stop,Go,ShineW,EmberW,FrostW,Ballast,OreCar,Iron,Banded,Slat,Plate};static bool lamp(int m){return m==Shine||m==Ember||m==Frost||m==Stop||m==Go||wallLamp(m);}
     // the lamps in a hood on a wall: they shine down and away from the wall (the local z of the lamp body), so nothing behind the wall asks for them
     static bool wallLamp(int m){return m==ShineW||m==EmberW||m==FrostW;}static int onWall(int m){static const bool on=[]{const char* q=getenv("PERI_CIV_RIMWALL");return q&&*q=='1';}();return !on?m:m==Shine?ShineW:m==Ember?EmberW:m==Frost?FrostW:m;}static int plain(int m){return m==ShineW?Shine:m==EmberW?Ember:m==FrostW?Frost:m;}static constexpr double wallEdge=.28,wallFull=.85;static P wallAim(P out){return P{0,-.9,0}+out*.436;}static P signalHue(bool stop){const P q=City::hue(City::Warm);const double y=.2126*q.x+.7152*q.y+.0722*q.z;return (stop?P{3.1,.42,.14}:P{.22,1.18,.62})*y;}static P frostHue(){const P q=City::hue(City::Warm);const double y=.2126*q.x+.7152*q.y+.0722*q.z;return P{.90,1.01,1.20}*y;}static P hueOf(int k){return k==1?emberHue():k==2?frostHue():k>2?signalHue(k==3):City::hue(City::Warm);}static P emberHue(){const P q=City::hue(City::Warm);return {q.x*1.18,q.y*.84,q.z*.46};}
     static constexpr double Bay=6,Storey=4.2;
+    static ::peri::civ::fixture::Emission emission(int m){
+        return {lamp(m)?peri::civ::lampvalue::listGlow(2500.f):
+            m==Beacon?peri::civ::lampvalue::listGlow(6000.f):0.,m==Beacon};
+    }
     // ---- the land under the city, sampled once
     struct Land {static constexpr int N=241,M=281;static constexpr double Cell=20,X0=-2400,Z0=-1000;std::vector<float> h;double ca=1,sa=0;
         void take(const moon::Site& s,double spin){ca=std::cos(spin);sa=std::sin(spin);h.resize(size_t(N)*M);std::vector<std::thread> t;for(int w=0;w<8;++w)t.emplace_back([&,w]{for(int k=w;k<M;k+=8){double y=1e300;for(int i=0;i<N;++i){const double x=X0+i*Cell,z=Z0+k*Cell;y=s.foot(x*ca+z*sa,z*ca-x*sa,y,true);h[size_t(k)*N+size_t(i)]=float(y);}}});for(auto& q:t)q.join();}
@@ -595,6 +599,7 @@ int pick(Dice& d,bool ground,bool work){const double q=d.of(0,1);if(ground)retur
         for(int i=0;i<5;++i){const double x=-900+430.*i+d.of(-90,90);double z=cz;while(z<4200&&land(x,z)>floorY+60)z+=20;z+=d.of(120,420);const double y=land(x,z);b.drum(x,z,y-8,y+1.6,46,46,Cast);b.drum(x,z,y+1.6,y+1.75,44,44,Deck);b.ring(x,z,y+1.75,y+1.8,31,31,1.4,Paint);for(int k=0;k<9;++k)light(b,{x+43*std::cos(k*.698),y+1.7,z+43*std::sin(k*.698)});if(i%2==0){set(b,hall[size_t(i)],{x+90,y+.5,z-30},.4*i);b.box(x+55,x+125,y-8,y+.5,z-60,z-20,Cast);}}
         const auto lamps_=[&]{lampIn.clear();for(const auto& q:f.part){bool l=false;for(const Solid& s:q.solid)l|=lamp(s.mat);for(const Copy& c:q.copy)l|=lampIn[size_t(c.part)]!=0;lampIn.push_back(l);}};
         loom.compile(laces);root=f.add(b.take());panes=g.add(glass.take());netRoot=net.add(knit.take());treadRoot=treads.add(tread.take());Forest::bare=was;lamps_();spread();{Build n;for(size_t i=0;i<gang.size();++i)person(n,gang[i][4]==4?"suitclimb":gang[i][4]==5?"suitpush":gang[i][4]==6?"suitsit":gang[i][4]==1?"suitrail":gang[i][4]==2||(gang[i][4]==0&&i%4==1)?"suitcarry":"suit",gang[i][0],gang[i][1],gang[i][2],gang[i][3]);}
+        indexSources();
         // each mirror serves one place on an open street edge to which its beam finds a free way through the finished city and over the ground; none is served twice while others are left
         given.assign(masts.size(),0);slide.assign(masts.size(),P{0,0,0});for(size_t k=0;k<spots.size();++k){std::vector<std::pair<double,size_t>> near;for(size_t i=0;i<masts.size();++i)if(!given[i])near.push_back({(masts[i].at-spots[k]).size(),i});std::sort(near.begin(),near.end());int n=0;for(const auto& q:near){if(n==3)break;const size_t i=q.second;const P m=spots[k]+P{0,3,0},w=masts[i].at-m;const double r=w.size();bool clear=true;for(double u=.03;u<.98&&clear;u+=.01){const P p=m+w*u;clear=land(p.x,p.z)<p.y-1;}if(!clear)continue;aims[i]=m;given[i]=1;++n;}std::fprintf(stderr,"rim-city PATCH %zu at %.0f %.0f %.0f: %d mirrors\n",k,spots[k].x,spots[k].y,spots[k].z,n);}
         {std::vector<int> served(pieces.size()*3,0);int free=0,ground=0;for(size_t i=0;i<masts.size();++i){if(given[i])continue;const P a=masts[i].at;std::vector<std::pair<double,int>> order;for(int j=0;j<int(pieces.size())*3;++j){const Piece& q=pieces[size_t(j/3)];const P m=q.A+P{q.L*(.2+.3*(j%3))*std::cos(q.yaw),0,-q.L*(.2+.3*(j%3))*std::sin(q.yaw)};order.push_back({std::abs(m.x-a.x)+(m-a).size()*.3+served[size_t(j)]*5000+rnd(j,int(i),91)*900,j});}std::sort(order.begin(),order.end());
@@ -703,7 +708,23 @@ int pick(Dice& d,bool ground,bool work){const double q=d.of(0,1);if(ground)retur
         {static const bool who_=getenv("RIM_LAMPWHO")!=nullptr;if(who_&&h.mat==OreCar&&pixel<.05){static std::atomic<unsigned> no{0};if(no++%4000==0){std::vector<Bulb> all;bulbs(root,e,40,all);const P from=e+n*.01;for(const Bulb& q:all){const P go=q.c-from;const double L=go.size(),lean=n.dot(go)/L,give=q.area*std::max(0.,lean)*q.beam(go*(-1/L))/(L*L+.01);if(give<2e-5)continue;civ::Found b;b.t=L-.05;const bool shut=f.trace(root,from,go*(1/L),1e-3,b,false);
             std::fprintf(stderr,"LAMPWHO %u at %.2f %.2f %.2f lamp %.2f %.2f %.2f off %.2f area %.4f hue %d give %.6f %s %.2f mat %d kind %d half %.3f %.3f %.3f\n",no.load(),e.x,e.y,e.z,q.c.x,q.c.y,q.c.z,L,q.area,q.hue,give,shut?"cut":"free",shut?L-b.t:0.,shut?b.mat:0,shut&&b.what?int(b.what->kind):-1,shut&&b.what?b.what->h.x:0.,shut&&b.what?b.what->h.y:0.,shut&&b.what?b.what->h.z:0.);}}}}      // RIM_LAMPWHO=1, trials only: which lamps reach the wagons and what cuts them
         P c{.4,.4,.4};double rough=.88,metal=0,relief=0,swept=0;const double u=h.local.x*h.ln.z-h.local.z*h.ln.x;
-        switch(h.mat){
+        const double emitted=emission(h.mat).value;
+        out.luminous=emitted>0.;
+        if(h.mat==Beacon){
+            c={.3,.05,.03};out.glow={emitted,emitted*.06,emitted*.02};
+        }else if(out.luminous){
+            const int kind_=plain(h.mat);
+            c={.55,.55,.55};rough=.3;
+            const P hue=kind_==Ember?emberHue():kind_==Frost?frostHue():h.mat==Stop||h.mat==Go?signalHue(h.mat==Stop)*.035:City::hue(City::Warm);
+            const P q=h.local-s.c;
+            const double x[3]={q.dot(s.u),q.dot(s.v),q.dot(s.w)};
+            const double m[3]={std::abs(h.ln.dot(s.u)),std::abs(h.ln.dot(s.v)),std::abs(h.ln.dot(s.w))};
+            const double r[3]={s.h.x,s.h.y,s.h.z};
+            double value=emitted;
+            for(int i=0;i<3;++i)if(m[i]<.5)
+                value*=::peri::civ::fixture::frosted(x[i],r[i],w,r[i]>=r[0]&&r[i]>=r[1]&&r[i]>=r[2]);
+            out.glow=hue*value;
+        }else switch(h.mat){
         case Wall:{c=stoneAt(house);const double r=std::floor(h.local.y/.6),b=std::floor((u+.75*(int(r)&1))/1.5);if(steep<.6){const double j=std::max(joint(h.local.y,.6,.008),joint(u+.75*(int(r)&1),1.5,.008));const double q=rnd(int(r)+int(house)*13,int(b),73);c=c*(1+.20*see(.6)*(q-.5));if(q>.93){const P o_=stone(house*7u+(q>.965?3u:11u));c=c*(1-.8*see(.6))+o_*(.8*see(.6));}c=c*(1-.38*j);
                 const double tall=s.reach().y,below=s.c.y+tall-h.local.y,over_=h.local.y-(s.c.y-tall);
                 if(s.kind==civ::Box&&see(.3)>0){for(int g=0;g<2;++g){const double wide_=g?.61:.23,i=std::floor(u/wide_+.37*g),r0=rnd(int(i)+int(key&1023)*5,g,151);if(r0<(g?.34:.30)){const double l_=(g?1.7:.5)*(.35+r0*3.2),at_=u/wide_+.37*g-i-.5-.16*n3(u,h.local.y*.6,g*7,.5,152);c=c*(1-(g?.34:.48)*std::exp(-below/l_)*std::clamp(1.4-std::abs(at_)*(3.2+1.5*below/l_),0.,1.)*see(wide_));}}      // run-off under the coping
@@ -755,10 +776,7 @@ int pick(Dice& d,bool ground,bool work){const double q=d.of(0,1);if(ground)retur
             const double bare=std::clamp(std::clamp(1-edge/.014,0.,1.)*(.7+.6*n3(e.x,e.y,e.z,.05,61))+std::clamp(2.2*n3(e.x,e.y*.5,e.z,.09,62)-1.45,0.,1.),0.,1.)*see(.02);if(h.mat==Case)c=c*(1-.30*joint(h.local.y,.22,.012));c=c*(1-bare)+P{.27,.265,.26}*bare;rough=.36+.2*bare;metal=.55*bare;relief=.008;break;}      // enamelled steel, bare at the edges where hands and boots pass
         case Tile:{static constexpr double glaze[5][3]={{.055,.115,.095},{.27,.165,.055},{.075,.115,.165},{.185,.062,.045},{.33,.30,.235}};const int st=int(rnd(int(std::floor(s.c.x/60)),int(std::floor(s.c.y/40)),47)*4.99);const double r=std::floor(h.local.y/.18),b=std::floor(u/.18);const double q=rnd(int(r)*131+int(b),int(key&255),48);c=P{glaze[st][0],glaze[st][1],glaze[st][2]}*(.75+.5*q*see(.18)+.25*(1-see(.18)));if(q>.985)c=P{.30,.28,.24};const double j=std::max(joint(h.local.y,.18,.005),joint(u,.18,.005));c=c*(1-j)+P{.24,.225,.20}*j;rough=.33+.5*j;relief=.012;break;}      // glazed tiles, one colour to a street
         case Metal:c={.29,.285,.275};rough=.42;metal=.65;relief=.02;break;
-        case Shine:case Ember:case Frost:case Stop:case Go:case ShineW:case EmberW:case FrostW:{const int kind_=plain(h.mat);c={.55,.55,.55};const double k=peri::civ::lampvalue::listGlow(2500.f);const P hue=kind_==Ember?emberHue():kind_==Frost?frostHue():h.mat==Stop||h.mat==Go?signalHue(h.mat==Stop)*.035:City::hue(City::Warm);
-            const P q=h.local-s.c;const double x[3]={q.dot(s.u),q.dot(s.v),q.dot(s.w)},m[3]={std::abs(h.ln.dot(s.u)),std::abs(h.ln.dot(s.v)),std::abs(h.ln.dot(s.w))},r[3]={s.h.x,s.h.y,s.h.z};double f=1;for(int a=0;a<3;++a)if(m[a]<.5){const double z=std::clamp(std::abs(x[a])/std::max(r[a],1e-4),0.,1.);const bool along=r[a]>=r[0]&&r[a]>=r[1]&&r[a]>=r[2];f*=along?1-.9*std::pow(z,7):.012+.988*std::exp(-5.5*z*z);}      // a tube behind milky glass: bright along its middle, dim at the rim and the ends
-            const double fine=see(.03);out.glow=hue*(k*(fine*f+(1-fine)*.45));rough=.3;break;}
-        case Beacon:c={.3,.05,.03};{const double k=peri::civ::lampvalue::listGlow(6000.f);out.glow={k,k*.06,k*.02};}break;
+
         case Front:case Hall:c={.10,.105,.11};rough=.4;out.windows=windows(h,s,h.mat==Hall?house:key,w,d,n);break;
         case Leaf:{const unsigned id=unsigned(int(std::floor(s.c.x*41))*73+int(std::floor(s.c.y*37))*19+int(std::floor(s.c.z*43)))*2654435761u;static constexpr double q[4][3]={{.075,.145,.045},{.10,.17,.06},{.055,.105,.05},{.17,.16,.05}};const int k=int(rnd(int(id),1,45)*3.3);c=P{q[k][0],q[k][1],q[k][2]}*(.75+.5*rnd(int(id),2,45));const P x=h.local-s.c;const double rib=std::exp(-std::pow(x.dot(s.w)/std::max(.002,s.h.z*.09),2))*see(.012);c=c*(1+.55*rib);rough=.62;relief=.03;break;}      // crops of the beds
         case Dust:{c={.27,.245,.215};const double bare=std::clamp((.80-n.y)*1.7+1.1*n3(e.x,e.y*.22,e.z,1.7,161)+.6*n3(e.x,e.y*.3,e.z,.45,162)-.25,0.,1.)*see(.5);c=c*(1-bare)+P{.145,.135,.13}*bare;c=c*(1+.16*see(.05)*n3(e.x,e.y,e.z,.06,163));rough=.95;relief=.5*(1-.6*bare);break;}      // where it slid off, the shell under it shows

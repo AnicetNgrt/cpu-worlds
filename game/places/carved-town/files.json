@@ -181,6 +181,7 @@
 "src-pel/civ-bedform.hpp": "scene/render/civ-bedform.hpp",
 "src-pel/civ-bedground.hpp": "scene/render/civ-bedground.hpp",
 "src-pel/civ-bedtree.hpp": "places/lights/host-src/civ-bedtree.hpp",
+"src-pel/civ-fixture.hpp": "scene/render/civ-fixture.hpp",
 "src-pel/civ-city.cpp": "places/carved-town/src-pel/civ-city.cpp",
 "src-pel/civ-solid.hpp": "scene/render/civ-solid.hpp",
 "src-pel/civ-city.hpp": "places/town-15466/tree/render/civ-city.hpp",

@@ -13,6 +13,7 @@
 #include "civ-footprint.hpp"
 #include "civ-radiance.hpp"
 #include "civ-city.hpp"
+#include "civ-fixture.hpp"
 #include "civ-rays.hpp"
 #include "house_at.hpp"
 #if __has_include("mark.hpp")                                      // from ready-4b on: the kit takes the plan's own chart and says what it built
@@ -85,6 +86,7 @@ struct Posed {                                                  // one form as i
 };
 // All forms of a picture with a tree over their boxes, so that a hundred of them cost a ray little.
 struct Crowd {
+    size_t staticLights=0;
     struct Node {P lo,hi;int a,b;};                                    // b<0: forms a..a-b, else the two nodes a and b
     std::vector<float> burning;std::vector<Posed> all;std::vector<Node> node;std::vector<LampSpot> light;std::vector<int> airy;      // light: every lamp that is on in this picture; airy: forms that glow in the air
     void add(Posed q){all.push_back(std::move(q));}
@@ -179,11 +181,13 @@ struct Place {
     // Colour and strength of a lamp by kind (large hoods in the street are alike, small ones at houses differ) and age (old ones up to a quarter weaker and redder).
     // Smooth in the planet's own coordinates: the same lamp has the same colour in every picture, wherever that picture's middle lies.
     P tint(P local,double size,double flame=0)const{      // flame 1: oil or gas, warm yellow; 2: the mouth of a furnace. s[5] of the body says it
-        const P q=origin+outside(local);const auto wave=[&](double a,double b,double c,double long_){return .5+.5*std::sin((q.x*a+q.y*b+q.z*c)/long_);};
-        const double kind=.5*wave(.61,.33,.72,1.9)+.5*wave(-.42,.81,.41,3.1),age=wave(.27,-.55,.79,2.3);const P a=flame>1.5?P{1,.36,.07}:flame>0?P{1,.60,.20}:size>.13?P{1,.69,.39}:P{1,.60,.29},b=flame>1.5?P{1,.42,.09}:flame>0?P{1,.67,.26}:size>.13?P{1,.75,.46}:P{1,.82,.64};
+        const P q=origin+outside(local);
+        const double kind=.5*peri::civ::fixture::coat.sample(q)+.5*peri::civ::fixture::paint.sample(q),
+                     age=peri::civ::fixture::wear.sample(q);const P a=flame>1.5?P{1,.36,.07}:flame>0?P{1,.60,.20}:size>.13?P{1,.69,.39}:P{1,.60,.29},b=flame>1.5?P{1,.42,.09}:flame>0?P{1,.67,.26}:size>.13?P{1,.75,.46}:P{1,.82,.64};
         P c=a+(b-a)*kind;c={c.x,c.y*(1-.06*age),c.z*(1-.14*age)};return c*((1-.25*age)/(.2126*c.x+.7152*c.y+.0722*c.z));
     }
-    void lampsOf(int which,P at,P u,P v,P w,int deep=0){                 // every glowing body of the kit, wherever it hangs
+    peri::civ::fixture::Tree fixtures;
+    void lampsOf(int which,P at,P u,P v,P w){                 // every glowing body of the kit, wherever it hangs
         const Part& q=kit.lib.f.part[size_t(which)];
         if(DaySky::lampsBelow()>0)for(const Solid& s:q.solid)if((s.mat==Workpane||s.mat==Shopfront)&&s.s[3]>0&&(int(s.s[4])-1==Rooms::Craft||int(s.s[4])-1==Rooms::Tea||int(s.s[4])-1>=Rooms::Uses)&&s.h.z<s.h.x){
             const auto turn=[&](P e){return u*e.x+v*e.y+w*e.z;};const double k=std::cbrt(u.size()*v.size()*w.size());shops.push_back({at+turn(s.c),turn(s.w).unit()*-1.,4*s.h.x*s.h.y*k*k,s.h.x*k,&s,nullptr,{}});}
@@ -200,7 +204,7 @@ struct Place {
                 l.aim[0]=float(down.x);l.aim[1]=float(down.y);l.aim[2]=float(down.z);l.edge=0;l.full=1;l.reach=12;lamps.push_back(l);steady.push_back(s.s[7]>0);if(s.s[7]>0)within.push_back(l);
             }
         }
-        if(deep<12)for(const Copy& c:q.copy){const auto turn=[&](P e){return u*e.x+v*e.y+w*e.z;};lampsOf(c.part,at+turn(c.at),turn(c.u*c.sx),turn(c.v*c.sy),turn(c.w*c.sz),deep+1);}
+        for(const Copy& c:q.copy){const auto turn=[&](P e){return u*e.x+v*e.y+w*e.z;};lampsOf(c.part,at+turn(c.at),turn(c.u*c.sx),turn(c.v*c.sy),turn(c.w*c.sz));}
     }
     // A street lamp: post or wall bracket, arm, hood, and the glowing body under it.
     static void streetLamp(Build& b,P foot,P to,double high,bool post){
@@ -359,6 +363,7 @@ struct Place {
         if(!hollows.empty())std::fprintf(stderr,"PERI_CIV: %zu hollows in the rock\n",hollows.all.size());
         for(const Post& q:posts)streetLamp(all,q.at,q.to,q.high,q.post);
         root=kit.lib.f.add(all.take());shut.make(kit,root);lampsOf(root,{0,0,0},{1,0,0},{0,1,0},{0,0,1});box=kit.lib.f.part[root].box;
+        fixtures.compile(kit.lib.f,root,Lamp);
         std::fprintf(stderr,"PERI_CIV: %d houses, %.0f bodies shown, %zu lamps, %zu of them street lamps, box %.1f %.1f %.1f to %.1f %.1f %.1f\n",houses,kit.lib.f.shown(root),lamps.size(),posts.size(),box.lo.x,box.lo.y,box.lo.z,box.hi.x,box.hi.y,box.hi.z);
         double bytes=0;for(const Part& q:kit.lib.f.part)bytes+=double(q.solid.size()*sizeof(Solid)+q.copy.size()*sizeof(Copy)+q.two.size()*sizeof(Part::Node)+q.wide.size()*sizeof(Part::Wide)+q.order.size()*4);
         std::fprintf(stderr,"PERI_CIV: %zu stored parts, %.1f MB, of these %.1f MB for the town's %zu copies; made in %.2f s\n",kit.lib.f.part.size(),bytes/1e6,kit.lib.f.part[root].copy.size()*sizeof(Copy)/1e6,kit.lib.f.part[root].copy.size(),std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count());
@@ -585,7 +590,7 @@ static void aheadParts(){
                     if(DaySky::lampsBelow()>0&&p.daySky.ready()){const bool night=q.sun[0].y<.05&&q.sun[1].y<.02;const double s[2][3]={{q.sun[0].x,q.sun[0].y,q.sun[0].z},{q.sun[1].x,q.sun[1].y,q.sun[1].z}};const float a[3]={0,0,0};(void)a;const double hour=shopHour(p,q.sun[0]);int lit=0;
                         for(const auto& e:p.shops){const double k=night?1:p.daySky.burns(e.at.x,e.at.y,e.at.z,s);if(k<=.002)continue;const P g=rooms().look(e.seen,1000,hour).glow*(e.area*k/250);if(g.x+g.y+g.z<=1e-5)continue;const P o=e.at+e.out*.45;LampSpot l{{float(o.x),float(o.y),float(o.z)},{float(g.x),float(g.y),float(g.z)},float(std::sqrt(e.area)*.5)};
                             l.aim[0]=float(e.out.x);l.aim[1]=float(e.out.y);l.aim[2]=float(e.out.z);l.edge=0;l.full=1;l.reach=14;fresh->light.push_back(l);++lit;}
-                        static std::atomic<int> said{0};if(said++<12)std::fprintf(stderr,"PERI_CIV: lamps burn in %d shops, local time %.1f h\n",lit,hour);}}glowing(*fresh);q.kept=std::move(fresh);q.when=w.time;},there});      // the suns as in dark() above
+                        static std::atomic<int> said{0};if(said++<12)std::fprintf(stderr,"PERI_CIV: lamps burn in %d shops, local time %.1f h\n",lit,hour);}}fresh->staticLights=fresh->light.size();glowing(*fresh);q.kept=std::move(fresh);q.when=w.time;},there});      // the suns as in dark() above
         const auto kept=[](const Where&){return !meansOn()||storing().done.load(std::memory_order_acquire);};
         peri::civ::ahead::add({"means of materials",0,[kept](const Where& w)->size_t{if(!kept(w)&&civ::meansfile::load(storing(),civ::meansfile::agedOf<wall::Means>(0),PERI_CIV_MEANS_SOURCE))storing().done.store(true,std::memory_order_release);return kept(w)?0:size_t(Stored::walls+Stored::ways+Stored::metals);},
             [](const Where&,size_t n){Stored& s=storing();int i=int(n);if(i<Stored::walls){s.onWall.make(i,weather);return;}i-=Stored::walls;if(i<Stored::ways)s.onWay.make(i,weather);else s.onMetal.make(i-Stored::ways,weather);},
@@ -941,7 +946,8 @@ static P glowGround(const View& v,const Form& g,P at,P flat,double foot){
     const P kept=glowMixed(placeKey(v)^0x5b1d6f7c3a2e9481ull,at.x,at.z,foot,[&](double x,double z){P q=at,m=flat;g.ground(x,z,q,m);View still=v;if(still.forms->firm)still.forms=still.forms->firm;return fromBelow(still,q,m);},[&]{return fromBelow(v,at,flat);});
     return live>0?kept*(1-live)+fromBelow(v,at,flat)*live:kept;
 }
-unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
+template<bool emissionOnly>
+static unsigned traceFixture(const View& v,const Rays& r_,int lanes,Hits& out){
     if(v.limit.misses(r_,lanes))return 0;
     unsigned all=0;const Forest& f=v.at.kit.lib.f;Rays bare;if(v.test&2){bare=r_;for(int i=0;i<lanes;++i)if(bare.far[i]>.05f)bare.far[i]=1e6f;}const Rays& r=v.test&2?bare:r_;      // test 2: as if the engine's land were not there
     const peri::civ::SkyStore* store=v.kept?v.kept->store.get():nullptr;unsigned later=0;alignas(64) float at[3][most]{},up[3][most]{},away_[most]{};
@@ -970,6 +976,8 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
                 if(px_>=0){const double wide=d.dot(v.ahead)/v.scale;if(std::abs(r.pixel[i]-wide)<1e-3*wide)return meetEyed(v,px_,py_,d,far,wide,form);}
                 return meet(v,v.eye,d,.02,far,r.pixel[i],form);};
             if(!v.forms->empty()&&met()){own=found=true;lift=0;if(form.t<r.far[i])hall=nullptr;h.t=form.t;h.n=form.flat;}}
+        if constexpr(emissionOnly)
+            if(!found||(own?!peri::civ::fixture::radiant(form):h.mat!=Lamp))continue;
         if(!found)continue;
         double closed=0;                                            // the seam between two pieces of a way is no slot: what lies in it is lit as if level with the paving
         const double t=h.t,px=t*r.pixel[i]/std::max(.15,std::abs(h.n.dot(d)));Surface s;wall::Cause cause;way::Ground paved;bool onWay=false,thin=false;const Solid* plate=nullptr;P spot;Drape veil;Piece piece;
@@ -1018,6 +1026,10 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
                 const P e=h.local-h.what->c;const double x=e.dot(h.what->u)/h.what->h.x,y=e.dot(h.what->v)/h.what->h.y,r=std::min(1.,std::hypot(x,y+.25)/1.15),k=std::pow(1-r,1.4);const P g=form.glow;form.glow={g.x*(.30+1.3*k),g.y*(.12+1.25*k),g.z*(.05+1.1*k)};}
             s.colour={.6,.6,.6};s.metal=0;}      // the body that gives the light
         put(out.flat,v.at.outside(flat));put(out.normal,v.at.outside(n));put(out.colour,s.colour);put(out.glow,own?form.glow:P{0,0,0});
+        if constexpr(emissionOnly){
+            if(own&&peri::civ::fixture::lit(out,i)){out.t[i]=float(t);all|=1u<<i;}
+            continue;
+        }
         out.t[i]=float(t);out.rough[i]=!own&&h.mat==Snow&&snowMark()?1.5f:float(s.rough);out.metal[i]=float(s.metal);out.height[i]=float(p.y+v.at.zero);
         out.lift[i]=float(lift+(v.test&1?.5:0));                      // test 1: the land's own shadow asked for half a metre higher
         if(!(lift>0))if(const float k=own?-0.f:civ::piece::mark(h.what,cause.under,v.at.hollows.depth(p));std::signbit(k))out.lift[i]=k;      // people, vehicles, boats; what the weather asks of this piece: takeOld in places.cpp hands it on
@@ -1070,6 +1082,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
             const bool net=!own&&(onWay?h.ln.unit().size()>0&&(h.what->kind==Box||h.what->kind==Loft):broad(h));const P g=only==3||(only&&own)||(only==2&&!net)?P{0,0,0}:net?glowKept(v,v.eye+d*t,flat,t*r.pixel[i]):own&&form.still?glowGround(v,*form.still,v.eye+d*t,flat,t*r.pixel[i]):fromBelow(v,v.eye+d*t,flat);const double m=1-s.metal;out.glow[0][i]+=float(s.colour.x*m*g.x);out.glow[1][i]+=float(s.colour.y*m*g.y);out.glow[2][i]+=float(s.colour.z*m*g.z);}
         all|=1u<<i;
     }
+    if constexpr(emissionOnly)return all;
     if(later){
         alignas(64) float sky[most]{},round[3][most]{},back[2][3][most]{};const float *P_[3]={at[0],at[1],at[2]},*N_[3]={up[0],up[1],up[2]};float *A[3]={round[0],round[1],round[2]},*B[2][3]={{back[0][0],back[0][1],back[0][2]},{back[1][0],back[1][1],back[1][2]}};
 #ifdef CIV_HITS_TOWARD
@@ -1129,6 +1142,18 @@ unsigned nearest(const Probe& q,int count,float t[],float normal[3][most],int ma
         const P n=h.n.dot(d)>0?h.n*-1.:h.n;bits|=1u<<i;t[i]=float(h.t);normal[0][i]=float(n.x);normal[1][i]=float(n.y);normal[2][i]=float(n.z);material[i]=h.mat;
     }
     return bits;
+}
+unsigned trace(const View& v,const Rays& r,int lanes,Hits& out){
+    return traceFixture<false>(v,r,lanes,out);
+}
+unsigned traceEmission(const View& v,const Rays& r,int lanes,Hits& out){
+    return traceFixture<true>(v,r,lanes,out);
+}
+int emitterBounds(const View& v,void* context,void(*const& visit)(void*,const double*)){
+    const auto& crowd=*v.forms;
+    const bool possible=dark(v)||!crowd.burning.empty();
+    return peri::civ::fixture::publish<P>(v.at.fixtures,v.at.kit.lib.f,Oval,Cylinder,
+        crowd.staticLights,context,visit,[&](const Solid& s){return possible||s.s[7]>0;});
 }
 int lamps(const View& v,const LampSpot*& first){first=v.forms->light.data();return int(v.forms->light.size());}
 bool air(const View& v,const Rays& r,int lanes,float add[3][most]){

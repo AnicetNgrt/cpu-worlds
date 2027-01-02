@@ -11,6 +11,7 @@
 //   PERI_CIV_OPEN=n  rays for the visible share of the sky, usual 6     PERI_CIV_SUN=n  rays across the main sun's disc, usual 4
 //   PERI_CIV_PROBE=f appends where the engine's land was hit (metres from the planet's centre), to compare heights
 #include "civ-city.hpp"
+#include "civ-fixture.hpp"
 #include "civ-rays.hpp"
 #include "house_at.hpp"
 #if __has_include("mark.hpp")                                      // from ready-4b on: the kit takes the plan's own chart and says what it built
@@ -265,11 +266,13 @@ struct Place {
         if(strong.empty())return 1;for(int i=-1;i<2;++i)for(int j=-1;j<2;++j){const auto c=strong.find(meter(q.x+i,q.z+j));if(c==strong.end())continue;for(const auto& s:c->second)if(std::abs(s[0]-q.x)<.45&&std::abs(s[2]-q.z)<.45&&q.y<s[1]+.1&&q.y>s[1]-1.2)return s[3];}return 1;}
     P tint(P local,double size)const{return tint_(local,size)*strength(local);}
     P tint_(P local,double size)const{
-        const P q=origin+outside(local);const auto wave=[&](double a,double b,double c,double long_){return .5+.5*std::sin((q.x*a+q.y*b+q.z*c)/long_);};
-        const double kind=.5*wave(.61,.33,.72,1.9)+.5*wave(-.42,.81,.41,3.1),age=wave(.27,-.55,.79,2.3);const P a=size>.13?P{1,.69,.39}:P{1,.60,.29},b=size>.13?P{1,.75,.46}:P{1,.82,.64};
+        const P q=origin+outside(local);
+        const double kind=.5*peri::civ::fixture::coat.sample(q)+.5*peri::civ::fixture::paint.sample(q),
+                     age=peri::civ::fixture::wear.sample(q);const P a=size>.13?P{1,.69,.39}:P{1,.60,.29},b=size>.13?P{1,.75,.46}:P{1,.82,.64};
         P c=a+(b-a)*kind;c={c.x,c.y*(1-.06*age),c.z*(1-.14*age)};return c*((1-.25*age)/(.2126*c.x+.7152*c.y+.0722*c.z));
     }
-    void lampsOf(int which,P at,P u,P v,P w,int deep=0){                 // every glowing body of the kit, wherever it hangs
+    peri::civ::fixture::Tree fixtures;
+    void lampsOf(int which,P at,P u,P v,P w){                 // every glowing body of the kit, wherever it hangs
         const Part& q=kit.lib.f.part[size_t(which)];
         for(const Solid& s:q.solid)if(s.mat==Lamp){
             const double k=std::cbrt(u.size()*v.size()*w.size()),a=s.h.x*k,b=s.h.y*k,c=s.h.z*k;
@@ -287,7 +290,7 @@ struct Place {
                 l.aim[0]=float(down.x);l.aim[1]=float(down.y);l.aim[2]=float(down.z);l.edge=0;l.full=1;l.reach=12;lamps.push_back(l);
             }
         }
-        if(deep<12)for(const Copy& c:q.copy){const auto turn=[&](P e){return u*e.x+v*e.y+w*e.z;};lampsOf(c.part,at+turn(c.at),turn(c.u*c.sx),turn(c.v*c.sy),turn(c.w*c.sz),deep+1);}
+        for(const Copy& c:q.copy){const auto turn=[&](P e){return u*e.x+v*e.y+w*e.z;};lampsOf(c.part,at+turn(c.at),turn(c.u*c.sx),turn(c.v*c.sy),turn(c.w*c.sz));}
     }
     // A street lamp: post or wall bracket, arm, hood, and the glowing body under it.
     // Lumens of a hood lamp of size r at the brightness `shining`: 4 pi * shining * area / 4 with area = 10.17 r r for its body.
@@ -582,6 +585,7 @@ struct Place {
         for(const Post& q:posts){streetLamp(all,q.at,q.to,q.high,q.post,q.lumens);strengthen(q.at,q.to,q.high,q.lumens);}
         if(const char* n=std::getenv("PERI_CIV_MYBEDS")){std::FILE* o=std::fopen(n,"w");if(!o)stop(std::string("cannot write ")+n);for(const auto& q:all.beds)std::fprintf(o,"%.4f %.4f %.4f %.6f %.6f %.6f %.6f %.6f %.6f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %d %d\n",q.at.x,q.at.y,q.at.z,q.u.x,q.u.y,q.u.z,q.w.x,q.w.y,q.w.z,q.hx,q.hz,double(q.soil),double(q.headroom),double(q.side),double(q.water),double(q.care),int(q.hangs),int(q.climbs));std::fclose(o);}
         if(civ::Fleet::on())fleet.room(kit.lib.f,all);root=kit.lib.f.add(all.take());if(civ::Fleet::on())fleet.settle(kit.lib.f,{root});lampsOf(root,{0,0,0},{1,0,0},{0,1,0},{0,0,1});if(ShopFronts::on()){std::vector<P> where;for(const LampSpot& l:lamps)where.push_back({l.at[0],l.at[1],l.at[2]});shopList.find(kit,root,{0,0,0},{1,0,0},{0,1,0},{0,0,1});shopList.lamps(where);if(wares::on())warePlan.make(shopList.all,int(shops::lane()));size_t in=0;for(int i:shopList.ofLamp)in+=i>=0;std::fprintf(stderr,"PERI_CIV: %zu shops with hours of their own, %zu of them empty, %zu lamps in them\n",shopList.all.size(),shopList.dusty.size(),in);}box=kit.lib.f.part[root].box;{std::vector<Copy> g;glass::gather<HouseKit,P,Copy>(kit,root,{0,0,0},{1,0,0},{0,1,0},{0,0,1},g);if(!g.empty()){Build b;b.copies=std::move(g);const size_t n=b.copies.size();const int panes_=kit.lib.f.add(b.take());if(number("PERI_CIV_PANES",0)!=0)this->clear=panes_;else clear=panes_;std::fprintf(stderr,"PERI_CIV: clear glass before the rooms of %zu blocks\n",n);}}
+        fixtures.compile(kit.lib.f,root,Lamp);
         std::fprintf(stderr,"PERI_CIV: %d houses, %.0f bodies shown, %zu lamps, %zu of them street lamps, box %.1f %.1f %.1f to %.1f %.1f %.1f\n",houses,kit.lib.f.shown(root),lamps.size(),posts.size(),box.lo.x,box.lo.y,box.lo.z,box.hi.x,box.hi.y,box.hi.z);
         double bytes=0;for(const Part& q:kit.lib.f.part)bytes+=double(q.solid.size()*sizeof(Solid)+q.copy.size()*sizeof(Copy)+q.two.size()*sizeof(Part::Node)+q.wide.size()*sizeof(Part::Wide)+q.order.size()*4);
         std::fprintf(stderr,"PERI_CIV: %zu stored parts, %.1f MB, of these %.1f MB for the town's %zu copies; made in %.2f s\n",kit.lib.f.part.size(),bytes/1e6,kit.lib.f.part[root].copy.size()*sizeof(Copy)/1e6,kit.lib.f.part[root].copy.size(),std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count());
@@ -1097,7 +1101,8 @@ __attribute__((noinline)) static Gathered evenedBody(const View& v,P d,P p,P fla
     }
     if(!(all>0))return gather(v,p,flat,place);const double u=1/all;sum.seen*=u;sum.around=sum.around*u;sum.aroundLand=sum.aroundLand*u;sum.toward=sum.toward*u;for(int q=0;q<2;++q)sum.back[q]=sum.back[q]*u;return sum;
 }
-unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
+template<bool emissionOnly>
+static unsigned traceFixture(const View& v,const Rays& r_,int lanes,Hits& out){
     if(!r_.moved&&v.limit.misses(r_,lanes))return 0;
     unsigned all=0;const Forest& f=v.at.kit.lib.f;Rays bare;if(v.test&2){bare=r_;for(int i=0;i<lanes;++i)if(bare.far[i]>.05f)bare.far[i]=1e6f;}const Rays& r=v.test&2?bare:r_;      // test 2: as if the engine's land were not there
     const peri::civ::SkyStore* store=v.kept?v.kept->store.get():nullptr;unsigned later=0;alignas(64) float at[3][most]{},up[3][most]{},away_[most]{};
@@ -1138,6 +1143,8 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         }
         if(brink.bent){h.t+=brink.go;h.local=brink.local;}
         bool air=false;if(!found&&v.at.clear>=0){Found g;g.t=std::min(double(r.far[i]),1e5);if(f.trace(v.at.clear,v.eye,d,.02,g)){h=g;found=air=true;lift=0;hall=nullptr;}}      // rooms: a pane with only sky or land behind it
+        if constexpr(emissionOnly)
+            if(!found||(own?!peri::civ::fixture::radiant(form):h.mat!=Lamp))continue;
         if(!found)continue;
         double closed=0;                                            // the seam between two pieces of a way is no slot: what lies in it is lit as if level with the paving
         const double t=h.t,px=t*r.pixel[i]/std::max(.15,std::abs(h.n.dot(d)));Surface s;wall::Cause cause;way::Ground paved;track::Track soil;soil.kind=0;double seenSoil=0,asked=0,shift=0;bool onWay=false,thin=false,laid=false;sett::Lane lane;P onWall{0,0,0};wall::Lay lay;double openSky=1;const square::Square* ground=nullptr;double gx=0,gz=0,worn=0;const Solid* plate=nullptr;P spot;Drape veil;Piece piece;P tint{1,1,1};
@@ -1211,10 +1218,14 @@ if(!paved.stairs&&plate==h.what){const Solid& q=*h.what;const bool end=std::abs(
         const P p=v.eye+d*t+flat*brink.below,from=p+flat*(.004+closed+1e-9*t);                      // the hit is 64 bit: no more lift with distance, or contact shadows vanish in binoculars
         const auto put=[&](float (&to)[3][most],P q){to[0][i]=float(q.x);to[1][i]=float(q.y);to[2][i]=float(q.z);};
         if(!own&&!pane)if(const double dust=v.at.shopList.dusty.empty()?0:.85*v.at.shopList.dustAt(p,n)){s.colour=s.colour*(1-dust)+P{.33,.31,.28}*dust;s.rough=s.rough+(.95-s.rough)*dust;s.metal=s.metal*(1-dust);}
-        if(!own&&h.mat==Lamp&&((h.what&&h.what->kind==Cylinder)?true:!ShopFronts::on()?dark(v):dark(v)?v.at.shopList.burnsAt(p,v.hour):v.at.shopList.byDay(p,v.hour))){own=true;form.glow=v.at.tint(p,h.what?std::max({h.what->h.x,h.what->h.y,h.what->h.z}):0)*((h.what&&h.what->kind==Cylinder?double(peri::civ::lampvalue::tubeBrightness(float(peri::civ::lampvalue::workTube*(2*h.what->h.y/1.2)),float(h.what->h.x),float(2*h.what->h.y))):bodyUp(v,p)*Place::shining)*M_PI/250);if(pointing()&&v.kept&&h.what&&(pointing()==3||v.at.small->ready))form.glow=form.glow*bodyShare(std::max({h.what->h.x,h.what->h.y,h.what->h.z}),t,r.pixel[i]);s.colour={.6,.6,.6};s.metal=0;}      // the body that gives the light
+        if(!own&&h.mat==Lamp&&((h.what&&h.what->kind==Cylinder)?true:!ShopFronts::on()?dark(v):dark(v)?v.at.shopList.burnsAt(p,v.hour):v.at.shopList.byDay(p,v.hour))){own=true;form.glow=v.at.tint(p,h.what?std::max({h.what->h.x,h.what->h.y,h.what->h.z}):0)*((h.what&&h.what->kind==Cylinder?double(peri::civ::lampvalue::tubeBrightness(float(peri::civ::lampvalue::workTube*(2*h.what->h.y/1.2)),float(h.what->h.x),float(2*h.what->h.y))):bodyUp(v,p)*Place::shining)*M_PI/250);s.colour={.6,.6,.6};s.metal=0;}      // the body that gives the light
         if(glassT>0){const int how_=glassMirror();const double k=how_==0?glass::through(glassN.dot(d)):how_==3?0.:1-glassBoth(glassN.dot(d));s.colour=s.colour*k;form.glow=form.glow*k;}
         if(!own&&h.slit>0)s.colour=s.colour*(1-.78*double(h.slit));      // joints: a gap is not black, .78 measured at the gorge tower at noon
         put(out.flat,v.at.outside(flat));put(out.normal,v.at.outside(n));put(out.colour,s.colour);put(out.glow,own?form.glow:P{0,0,0});
+        if constexpr(emissionOnly){
+            if(own&&peri::civ::fixture::lit(out,i)){out.t[i]=float(t);all|=1u<<i;}
+            continue;
+        }
         if(!(out.bare[i]>0))out.bare[i]=own?-0.f:civ::piece::mark(h.what,cause.under,v.at.hollows.depth(p));      // see civ-city.hpp: people, vehicles, boats; what the weather asks of this piece
         out.t[i]=float(t);out.rough[i]=float(s.rough);out.metal[i]=float(s.metal);out.height[i]=float(p.y+v.at.zero);
         out.lift[i]=float(lift+(v.test&1?.5:0));                      // test 1: the land's own shadow asked for half a metre higher
@@ -1285,6 +1296,7 @@ if(!paved.stairs&&plate==h.what){const Solid& q=*h.what;const bool end=std::abs(
             put(out.around,sky_.around);put(out.aroundLand,sky_.aroundLand);for(int k=0;k<2;++k)put(out.bounce[k],sky_.back[k]);}
         all|=1u<<i;
     }
+    if constexpr(emissionOnly)return all;
     if(later){
         alignas(64) float sky[most]{},round[3][most]{},back[2][3][most]{};const float *P_[3]={at[0],at[1],at[2]},*N_[3]={up[0],up[1],up[2]};float *A[3]={round[0],round[1],round[2]},*B[2][3]={{back[0][0],back[0][1],back[0][2]},{back[1][0],back[1][1],back[1][2]}};
 #ifdef CIV_HITS_TOWARD
@@ -1350,6 +1362,18 @@ unsigned nearest(const Probe& q,int count,float t[],float normal[3][most],int ma
     return bits;
 }
 float openTo(const View& v,const double a[3],const double b[3]){const P o{a[0],a[1],a[2]},e=P{b[0],b[1],b[2]}-o;const double far=e.size();if(far<.002)return 1;Found h;h.t=far;return v.at.trace(o,e*(1/far),1e-3,h,true)?0.f:1.f;}
+unsigned trace(const View& v,const Rays& r,int lanes,Hits& out){
+    return traceFixture<false>(v,r,lanes,out);
+}
+unsigned traceEmission(const View& v,const Rays& r,int lanes,Hits& out){
+    return traceFixture<true>(v,r,lanes,out);
+}
+int emitterBounds(const View& v,void* context,void(*const& visit)(void*,const double*)){
+    const auto& crowd=*v.forms;
+    const bool possible=dark(v)||ShopFronts::on();
+    return peri::civ::fixture::publish<P>(v.at.fixtures,v.at.kit.lib.f,Oval,Cylinder,
+        crowd.bulbs,context,visit,[&](const Solid& s){return possible||s.kind==Cylinder;});
+}
 int lamps(const View& v,const LampSpot*& first){first=v.forms->light.data();return int(v.forms->light.size());}
 #define CIV_POINT_DUSK 1
 #include "civ-points-draw.hpp"

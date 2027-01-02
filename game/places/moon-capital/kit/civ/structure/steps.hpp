@@ -17,7 +17,9 @@
 #include "bodies.hpp"
 #include "skin.hpp"
 namespace civ {
-struct Copy {int part=0;P at,u,v,w;double sx=1,sy=1,sz=1;unsigned seed=0;int dress=0;unsigned house=0,name=0;};       // name: as in Solid, 0 = from its place in the part; dress: set of materials, civ.hpp Copy::variant
+struct Copy {int part=0;P at,u,v,w;double sx=1,sy=1,sz=1;unsigned seed=0;int dress=0;unsigned house=0,name=0;
+    unsigned owner(unsigned parent)const{return (parent^seed)*2654435761u+name;}
+};       // name: as in Solid, 0 = from its place in the part; dress: set of materials, civ.hpp Copy::variant
 // One stored house, many faces: the same walls in another material. 1 gorge stone, 2 ochre, 3 rose, 4 pale, 5 sage plaster, 6 brick; for the late town 7 brick, 8 concrete, 9 glazed tile.
 // 100+i: a house of set i. 160+i: what stands under it, in the stone or brick of its ground floor. 98, 99: inside a house only, a thing on the ground floor or on a later storey.
 struct WallSet {int low,wall,up;};
@@ -304,7 +306,7 @@ struct Forest {
                 if(k>=0){double t;P m;const Solid& s=q.solid[k];double to=h.t;if(!any){long long u;std::memcpy(&u,&to,8);++u;std::memcpy(&to,&u,8);}if(meet(s,o,d,from,to,t,m)&&(t<h.t||any||(t==h.t&&wins(s,h,&me)))&&passes(in_node,slot,o,slope,0,from,had)){me.was=i;h.t=t;h.n=m;h.mat=s.mat;h.house=0;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+s.name;h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any)return true;}}
                 else{
                     const Copy& e=q.copy[-1-k];const P r=o-e.at;const double was=h.t;
-                    if(!passes(in_node,slot,o,slope,0,from,had))continue;if(trace(e.part,{r.dot(e.u)/e.sx,r.dot(e.v)/e.sy,r.dot(e.w)/e.sz},{d.dot(e.u)/e.sx,d.dot(e.v)/e.sy,d.dot(e.w)/e.sz},from,h,any,(key^e.seed)*2654435761u+e.name,&me)&&h.t<=was){me.was=i;
+                    if(!passes(in_node,slot,o,slope,0,from,had))continue;if(trace(e.part,{r.dot(e.u)/e.sx,r.dot(e.v)/e.sy,r.dot(e.w)/e.sz},{d.dot(e.u)/e.sx,d.dot(e.v)/e.sy,d.dot(e.w)/e.sz},from,h,any,e.owner(key),&me)&&h.t<=was){me.was=i;
                         for(P& a:h.ax)a=e.u*a.x+e.v*a.y+e.w*a.z;
                         h.n=(e.u*(h.n.x/e.sx)+e.v*(h.n.y/e.sy)+e.w*(h.n.z/e.sz)).unit();if(e.dress)h.mat=dressed(e.dress,h.mat);if(e.house)h.house=e.house;found=true;if(any)return true;
                     }
@@ -340,7 +342,7 @@ struct Forest {
                 if(k>=0){double t;P m;const Solid& s=q.solid[k];if(meet(s,o,d,from,h.t,t,m)){h.t=t;h.n=m;h.mat=s.mat;h.house=0;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+s.name;h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any)return true;}}
                 else{
                     const Copy& e=q.copy[-1-k];const P r=o-e.at;const double was=h.t;
-                    if(trace(e.part,{r.dot(e.u)/e.sx,r.dot(e.v)/e.sy,r.dot(e.w)/e.sz},{d.dot(e.u)/e.sx,d.dot(e.v)/e.sy,d.dot(e.w)/e.sz},from,h,any,(key^e.seed)*2654435761u+e.name)&&h.t<=was){
+                    if(trace(e.part,{r.dot(e.u)/e.sx,r.dot(e.v)/e.sy,r.dot(e.w)/e.sz},{d.dot(e.u)/e.sx,d.dot(e.v)/e.sy,d.dot(e.w)/e.sz},from,h,any,e.owner(key))&&h.t<=was){
                         for(P& a:h.ax)a=e.u*a.x+e.v*a.y+e.w*a.z;
                         h.n=(e.u*(h.n.x/e.sx)+e.v*(h.n.y/e.sy)+e.w*(h.n.z/e.sz)).unit();if(e.dress)h.mat=dressed(e.dress,h.mat);if(e.house)h.house=e.house;found=true;if(any)return true;
                     }

@@ -163,6 +163,7 @@
 "tree/render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",
 "tree/render/civ-bedtree.hpp": "places/lights/host-src/civ-bedtree.hpp",
 "tree/render/civ-carts.hpp": "places/hamlet/tree/render/civ-carts.hpp",
+"tree/render/civ-fixture.hpp": "scene/render/civ-fixture.hpp",
 "tree/render/civ-city.cpp": "places/hamlet/tree/render/civ-city.cpp",
 "tree/render/civ-city.hpp": "places/cloud-ring/tree/render/civ-city.hpp",
 "tree/render/civ-clock.hpp": "scene/render/civ-clock.hpp",

@@ -131,6 +131,7 @@
 "tree/render/civ-bedform.hpp": "scene/render/civ-bedform.hpp",
 "tree/render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",
 "tree/render/civ-bedtree.hpp": "places/lights/host-src/civ-bedtree.hpp",
+"tree/render/civ-fixture.hpp": "scene/render/civ-fixture.hpp",
 "tree/render/civ-city.cpp": "places/rim-city/tree/render/civ-city.cpp",
 "tree/render/civ-solid.hpp": "scene/render/civ-solid.hpp",
 "tree/render/civ-city.hpp": "places/cloud-ring/tree/render/civ-city.hpp",

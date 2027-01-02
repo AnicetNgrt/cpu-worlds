@@ -81,7 +81,17 @@ struct WalkTown final:Form {
         }
     };
     // ---- what stands still: the bodies in their own axes, the ground of the round, the tracks
+    static double occupancy(unsigned owner){
+        const int room=int(owner&0x7fffffff);
+        const double use=rnd(room,4,33);
+        return use<.34?0:use<.5?.35:.8+.5*rnd(room,5,33);
+    }
+    static double radiation(int m,double occupied=1.){
+        return m==LampW?peri::civ::lampvalue::listCandela(6000.f):
+            m==LampR?occupied*peri::civ::lampvalue::listCandela(2600.f):0.;
+    }
     struct Town {
+        ::peri::civ::fixture::Tree sources;
         Forest f,g;int thighs[5],shins[5],hull=-1,panes=-1,thigh=-1,shin=-1,foot=-1,barrel=-1,rod=-1,wheel=-1,boom=-1,camp[3]={-1,-1,-1},crust=-1,truck=-1,clod[3]={-1,-1,-1};std::vector<float> road[2];std::vector<FormLamp> lamps;struct Post {P at;double yaw;int kind;};std::vector<Post> posts;
         static constexpr int Turns=720;double mean[Turns]{};                                            // the ground under the town, smoothed over its length, round the round
         // two belts of ground that the feet have trodden, in rings: across in steps of 2 m, along in steps of 2 m on the middle ring
@@ -291,7 +301,9 @@ for(int k=0;k<5;++k){const double r=d.of(.28,.95),y=low*4.2-5-k*2.3,x=s*(Hip-8-k
             std::fprintf(stderr,"walk-town PERSON %s %.3f %.3f %.3f %.4f %d\n",i%3==1?"suitcarry":"suit",q.x,T.belt[1].at(q)-.02,q.z,look,7001+13*(k*13+i));}}
     }
     static std::shared_ptr<const Town> town(unsigned seed){static std::mutex lock;static std::map<unsigned,std::shared_ptr<const Town>> kept;const std::lock_guard<std::mutex> hold_(lock);auto& q=kept[seed];if(q)return q;const auto t0=std::chrono::steady_clock::now();const bool was=Forest::bare;Forest::bare=false;auto T=std::make_shared<Town>();const WalkSite& at=walkSites[seed%(sizeof(walkSites)/sizeof(walkSites[0]))];
-        ground(*T,moon::Site(at.lat,at.lon,at.zero));limbs(*T);hull(*T,seed);Forest::bare=was;size_t n=0;for(const auto& p:T->f.part)n+=p.solid.size()+p.copy.size();const auto& e=T->f.part[size_t(T->hull)].box;std::fprintf(stderr,"walk-town built in %.1f s, %zu things, hull %.0f %.0f %.0f to %.0f %.0f %.0f\n",std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count(),n,e.lo.x,e.lo.y,e.lo.z,e.hi.x,e.hi.y,e.hi.z);
+        ground(*T,moon::Site(at.lat,at.lon,at.zero));limbs(*T);hull(*T,seed);
+        T->sources.compileIf(T->f,-1,[](const Solid& s){return radiation(s.mat)>0.;});
+        Forest::bare=was;size_t n=0;for(const auto& p:T->f.part)n+=p.solid.size()+p.copy.size();const auto& e=T->f.part[size_t(T->hull)].box;std::fprintf(stderr,"walk-town built in %.1f s, %zu things, hull %.0f %.0f %.0f to %.0f %.0f %.0f\n",std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count(),n,e.lo.x,e.lo.y,e.lo.z,e.hi.x,e.hi.y,e.hi.z);
         // SEAT_TREE=FILE: all that stands still (belts, lumps, survey posts) as one tree in the axes of place.txt, for the walls that places/seat/seat writes. The walking machine itself is not in it
         if(const char* file=std::getenv("SEAT_TREE")){Forest w;std::map<int,int> known;const std::function<int(int)> take=[&](int p){if(const auto it=known.find(p);it!=known.end())return it->second;auto part=T->f.part[size_t(p)];for(auto& c:part.copy)c.part=take(c.part);w.part.push_back(std::move(part));return known[p]=int(w.part.size())-1;};
             Build floor_;for(const Solid& q:slabs())floor_.all.push_back(q);const int belts=w.add(floor_.take());Build top;top.place(belts,{0,0,0},0);top.place(take(T->crust),{0,0,0},0);for(const auto& q:T->posts)top.place(take(T->camp[q.kind]),q.at,q.yaw);const int whole=w.add(top.take());
@@ -358,8 +370,18 @@ for(int k=0;k<5;++k){const double r=d.of(.28,.95),y=low*4.2-5-k*2.3,x=s*(Hip-8-k
     }
     bool trace(P o,P d,double from,double far,double pixel,FormHit& out)const override{civ::Found h;h.t=far;int which=-1;double t1=far;tree.walk(o,d,from,t1,[&](int i,double& z){const Stands& q=all[size_t(i)];if(t->f.trace(q.part,q.in(o-q.at),q.in(d),from,h)){which=i;z=h.t;}return false;});
         double best=which>=0?h.t:far;int on=-1;t->pieces.walk(o,d,from,best,[&](int i,double& z){double g;if(beltHit(i,o,d,from,z,g)){z=g;on=i;}return false;});if(on>=0){track(o,d,best,pixel,t->belt[t->piece[size_t(on)].belt],out);return true;}if(which<0)return false;surface(o,d,pixel,h,all[size_t(which)],out);
-        if(pixel<.05){civ::Found p;p.t=out.t;if(t->g.trace(t->panes,body.in(o-body.at),body.in(d),from,p)){out.pane=true;out.paneT=p.t;out.paneN=body.out(p.n);if(out.paneN.dot(d)>0)out.paneN=out.paneN*-1;out.colour=out.colour*.88;out.glow=out.glow*.88;}}return true;}
+        {civ::Found p;p.t=out.t;if(t->g.trace(t->panes,body.in(o-body.at),body.in(d),from,p)){out.pane=true;out.paneT=p.t;out.paneN=body.out(p.n);if(out.paneN.dot(d)>0)out.paneN=out.paneN*-1;out.colour=out.colour*.88;out.glow=out.glow*.88;}}return true;}
     bool blocks(P o,P d,double from,double far,double)const override{double z=far;if(tree.walk(o,d,from,z,[&](int i,double&){const Stands& q=all[size_t(i)];civ::Found h;h.t=far;return t->f.trace(q.part,q.in(o-q.at),q.in(d),from,h,true);}))return true;z=far;return t->pieces.walk(o,d,from,z,[&](int i,double&){double g;return beltHit(i,o,d,std::max(from,.05),far,g);});}
+    bool emitterBounds(const Emitters& to)const override{
+        bool complete=true;
+        const auto lamp=[](int mat,unsigned owner){
+            return ::peri::civ::fixture::Emission{radiation(mat,occupancy(owner)),mat==LampW};
+        };
+        for(const auto& q:all)
+            complete&=to.child(q.at,q.u,q.v,q.w).projectInstances(t->sources,t->f,q.part,
+                civ::Oval,civ::Cylinder,lamp,[](unsigned owner,const auto& c){return c.owner(owner);});
+        return complete;
+    }
     void lamps(P eye,std::vector<FormLamp>& out)const override{const P e=body.in(eye-body.at);for(FormLamp l:t->lamps){if((l.at-e).size()>900)continue;l.at=body.at+body.out(l.at-P{0,.6,0});l.aim=body.out(l.aim);l.power=RimCity::hueOf(2)*peri::civ::lampvalue::listCandela(9000.f);l.reach=420;out.push_back(l);}
         for(const auto& q:t->posts){const P r=P{std::cos(q.yaw),0,-std::sin(q.yaw)}*2.7+P{std::sin(q.yaw),0,std::cos(q.yaw)}*2.6,at=q.at+r+P{0,4.55,0};if((at-eye).size()>300)continue;if(std::sin(q.yaw*91+t0_*5)>-.35){FormLamp w;w.at=q.at+P{std::cos(q.yaw),0,-std::sin(q.yaw)}*11.9+P{std::sin(q.yaw),0,std::cos(q.yaw)}*1.1+P{0,1.3,0};w.aim=P{std::cos(q.yaw),.1,-std::sin(q.yaw)}.unit()*-1;w.edge=0;w.full=.3;w.size=.05;w.reach=26;w.power=RimCity::hueOf(2)*(peri::civ::lampvalue::listCandela(2600.f)*(.55+.45*std::sin(t0_*37+q.yaw*9)));out.push_back(w);}FormLamp l;l.at=at;l.aim={0,-1,0};l.edge=.12;l.full=.7;l.size=.18;l.reach=40;l.power=RimCity::hueOf(1)*peri::civ::lampvalue::listCandela(700.f);out.push_back(l);}}
     void printed(P e,double w,int bi,P& m,P& c)const{const double step=2*M_PI/Steps,ang=std::atan2(e.x,e.z);const auto see=[&](double a){return std::clamp(a/(3*w)-.6,0.,1.);};
@@ -405,7 +427,9 @@ for(int k=0;k<5;++k){const double r=d.of(.28,.95),y=low*4.2-5-k*2.3,x=s*(Hip-8-k
         {const double g_=o.y+d.y*h.t-(body.at.y-HipUp);if(st.id<400)lies=std::max(lies,std::clamp(1.5-(g_+2.5*mid+1.5*big)/7.,0.,1.)*(.80+.12*fine));}
         lies=std::clamp(lies,0.,1.);if(h.mat>=RoomWall&&h.mat<=LampR)lies=0;c=c*(1-lies)+dust*(lies*(1+.1*fine));rough=rough*(1-lies)+.95*lies;metal*=1-lies;out.colour={std::clamp(c.x,.012,.85),std::clamp(c.y,.012,.85),std::clamp(c.z,.012,.85)};out.rough=rough;out.metal=metal;
         // own rooms: the lamp under each ceiling lights its room; which rooms burn is a matter of the room and the hour
-        if(h.mat==RoomWall||h.mat==RoomFloor||h.mat==RoomThing||h.mat==LampR){const int id=int(h.owner&0x7fffffff);const double use=rnd(id,4,33);const double on=use<.34?0:use<.5?.35:.8+.5*rnd(id,5,33);const int hue=rnd(id,6,33)<.62?1:rnd(id,7,33)<.7?0:2;if(on>0){if(h.mat==LampR)out.glow=RimCity::hueOf(hue)*(on*peri::civ::lampvalue::listCandela(2600.f));else{const P to=P{0,3.76,2.55}-q;const double l=to.size(),lean=std::max(0.,h.ln.dot(to)/l);const double k=on*peri::civ::lampvalue::listCandela(float(lean>0?520*lean/(l*l+.3)+9:std::abs(q.x)<2.83&&q.y>.2&&q.y<3.96&&q.z>.5&&q.z<6.81?9:0));const P v=RimCity::hueOf(hue)*k;out.glow={v.x*out.colour.x,v.y*out.colour.y,v.z*out.colour.z};}out.thrown=true;}}
-        if(h.mat==LampW)out.glow=RimCity::hueOf(2)*peri::civ::lampvalue::listCandela(6000.f);}
+        const double emitted=radiation(h.mat,h.mat==LampR?occupancy(h.owner):1.);
+        out.luminous=emitted>0.;
+        if(h.mat==RoomWall||h.mat==RoomFloor||h.mat==RoomThing||h.mat==LampR){const int id=int(h.owner&0x7fffffff);const double on=occupancy(h.owner);const int hue=rnd(id,6,33)<.62?1:rnd(id,7,33)<.7?0:2;if(on>0){if(h.mat==LampR)out.glow=RimCity::hueOf(hue)*emitted;else{const P to=P{0,3.76,2.55}-q;const double l=to.size(),lean=std::max(0.,h.ln.dot(to)/l);const double k=on*peri::civ::lampvalue::listCandela(float(lean>0?520*lean/(l*l+.3)+9:std::abs(q.x)<2.83&&q.y>.2&&q.y<3.96&&q.z>.5&&q.z<6.81?9:0));const P v=RimCity::hueOf(hue)*k;out.glow={v.x*out.colour.x,v.y*out.colour.y,v.z*out.colour.z};}out.thrown=true;}}
+        if(h.mat==LampW)out.glow=RimCity::hueOf(2)*emitted;}
 };
 }}

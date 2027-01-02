@@ -12,6 +12,7 @@
 #include "civ-footprint.hpp"
 #include "civ-radiance.hpp"
 #include "civ-city.hpp"
+#include "civ-fixture.hpp"
 #include "civ-points.hpp"
 #include "civ-rays.hpp"
 #include "house_at.hpp"
@@ -89,6 +90,7 @@ struct Posed {                                                  // one form as i
 };
 // All forms of a picture with a tree over their boxes, so that a hundred of them cost a ray little.
 struct Crowd {
+    size_t staticLights=0;
     struct Node {P lo,hi;int a,b;};                                    // b<0: forms a..a-b, else the two nodes a and b
     std::vector<Posed> all;std::vector<Node> node;std::vector<LampSpot> light;std::vector<int> airy;      // light: every lamp that is on in this picture; airy: forms that glow in the air
     void add(Posed q){all.push_back(std::move(q));}
@@ -165,8 +167,9 @@ struct Place {
     static P colourOf(int use){static constexpr double c[8][3]={{1,.69,.39},{1,.64,.31},{1,.70,.41},{1,.93,.84},{1,.17,.10},{1,.52,.08},{.22,1,.42},{.22,.50,1}};const double* q=c[use];const double y=.2126*q[0]+.7152*q[1]+.0722*q[2];return {q[0]/y,q[1]/y,q[2]/y};}
     P tint(P local,double size,int use=0)const{
         if(use)return colourOf(use)*.875;
-        const P q=origin+outside(local);const auto wave=[&](double a,double b,double c,double long_){return .5+.5*std::sin((q.x*a+q.y*b+q.z*c)/long_);};
-        const double kind=.5*wave(.61,.33,.72,1.9)+.5*wave(-.42,.81,.41,3.1),age=wave(.27,-.55,.79,2.3);const P a=size>.13?P{1,.69,.39}:P{1,.60,.29},b=size>.13?P{1,.75,.46}:P{1,.82,.64};
+        const P q=origin+outside(local);
+        const double kind=.5*peri::civ::fixture::coat.sample(q)+.5*peri::civ::fixture::paint.sample(q),
+                     age=peri::civ::fixture::wear.sample(q);const P a=size>.13?P{1,.69,.39}:P{1,.60,.29},b=size>.13?P{1,.75,.46}:P{1,.82,.64};
         P c=a+(b-a)*kind;c={c.x,c.y*(1-.06*age),c.z*(1-.14*age)};return c*((1-.25*age)/(.2126*c.x+.7152*c.y+.0722*c.z));
     }
     // Every bed within `reach` metres of the shore square, in the axes of place.txt: x y z  ux uz  half length, half width  soil headroom water care. x y z: middle of the soil surface; u: the longer axis.
@@ -183,7 +186,14 @@ struct Place {
         const auto& all=kit.lib.f.part;lit.assign(all.size(),0);
         for(bool more=true;more;){more=false;for(size_t i=0;i<all.size();++i)if(!lit[i]){bool on=false;for(const Solid& s:all[i].solid)if(s.mat==Lamp){on=true;break;}if(!on)for(const Copy& c:all[i].copy)if(lit[size_t(c.part)]){on=true;break;}if(on){lit[i]=1;more=true;}}}
     }
-    void lampsOf(int which,P at,P u,P v,P w,int deep=0){                 // every glowing body of the kit, wherever it hangs
+    peri::civ::fixture::Tree fixtures;
+    peri::civ::fixture::Tree::Ownership reduced;
+    bool integrated(const civ::farglow::Path& path)const{
+        if(!path.n)return false;
+        const auto& s=path.s[0];
+        return reduced.contains(s.part,kit.lib.f.part[size_t(s.part)].order[size_t(s.place)]);
+    }
+    void lampsOf(int which,P at,P u,P v,P w){                 // every glowing body of the kit, wherever it hangs
         const Part& q=kit.lib.f.part[size_t(which)];
         for(const Solid& s:q.solid)if(s.mat==Lamp){
             const double k=std::cbrt(u.size()*v.size()*w.size()),a=s.h.x*k,b=s.h.y*k,c=s.h.z*k;
@@ -198,7 +208,7 @@ struct Place {
                 l.aim[0]=float(down.x);l.aim[1]=float(down.y);l.aim[2]=float(down.z);l.edge=0;l.full=1;l.reach=12;lamps.push_back(l);
             }
         }
-        if(deep<12)for(const Copy& c:q.copy)if(lit[size_t(c.part)]){const auto turn=[&](P e){return u*e.x+v*e.y+w*e.z;};if(seaCity&&!reaches(kit.lib.f.part[size_t(c.part)].box,at+turn(c.at),turn(c.u*c.sx),turn(c.v*c.sy),turn(c.w*c.sz)))continue;lampsOf(c.part,at+turn(c.at),turn(c.u*c.sx),turn(c.v*c.sy),turn(c.w*c.sz),deep+1);}
+        for(const Copy& c:q.copy)if(lit[size_t(c.part)]){const auto turn=[&](P e){return u*e.x+v*e.y+w*e.z;};if(seaCity&&!reaches(kit.lib.f.part[size_t(c.part)].box,at+turn(c.at),turn(c.u*c.sx),turn(c.v*c.sy),turn(c.w*c.sz)))continue;lampsOf(c.part,at+turn(c.at),turn(c.u*c.sx),turn(c.v*c.sy),turn(c.w*c.sz));}
     }
     int twig(int a,int b){                                          // light agent: halves along the longest side, down to single lamps; order in `bulbs` follows the tree
         const int at=int(twigs.size());twigs.push_back({});P lo=bulbs[size_t(a)].at,hi=lo;for(int i=a;i<b;++i){const P q=bulbs[size_t(i)].at;lo={std::min(lo.x,q.x),std::min(lo.y,q.y),std::min(lo.z,q.z)};hi={std::max(hi.x,q.x),std::max(hi.y,q.y),std::max(hi.z,q.z)};}
@@ -392,6 +402,7 @@ struct Place {
         kit.lib.f.compile(root);
         const double t1=since();shut.make(kit,root);const double t2=since();markLamps();const double t3=since();lampsOf(root,{0,0,0},{1,0,0},{0,1,0},{0,0,1});if(!bulbs.empty()&&!seaCity)twig(0,int(bulbs.size()));const double t4=since();if(seaPart>=0&&number("PERI_CIV_THIN",0)){auto bars=std::make_shared<ThinBars>(kit.lib.f.part[size_t(seaPart)].solid);std::fprintf(stderr,"PERI_CIV: %zu pieces of round bar that keep their line from afar\n",bars->bar.size());thin=std::move(bars);}box=kit.lib.f.part[root].box;
         std::fprintf(stderr,"PERI_CIV made in steps: before the root %.2f s, root added %.2f, closed houses %.2f, lamp marks %.2f, lamps %.2f\n",t0,t1-t0,t2-t1,t3-t2,t4-t3);
+        fixtures.compile(kit.lib.f,root,Lamp);
         std::fprintf(stderr,"PERI_CIV: %d houses, %.0f bodies shown, %zu lamps, %zu of them street lamps, box %.1f %.1f %.1f to %.1f %.1f %.1f\n",houses,kit.lib.f.shown(root),lamps.size(),posts.size(),box.lo.x,box.lo.y,box.lo.z,box.hi.x,box.hi.y,box.hi.z);
         double bytes=double(kit.lib.f.indexBytes());for(const Part& q:kit.lib.f.part)bytes+=double(q.solid.size()*sizeof(Solid)+q.copy.size()*sizeof(Copy)+q.two.size()*sizeof(Part::Node)+q.wide.size()*sizeof(Part::Wide)+q.order.size()*4);
         std::fprintf(stderr,"PERI_CIV: %zu stored parts, %.1f MB, of these %.1f MB for the town's %zu copies; made in %.2f s\n",kit.lib.f.part.size(),bytes/1e6,kit.lib.f.part[root].copy.size()*sizeof(Copy)/1e6,kit.lib.f.part[root].copy.size(),std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count());
@@ -591,7 +602,7 @@ static void aheadParts(){
         peri::civ::ahead::add({"forms",0,[there](const Where& w)->size_t{if(there(w))return 0;posing().made.assign(place().wishes.size(),nullptr);return std::max<size_t>(1,place().wishes.size());},
             [](const Where& w,size_t i){if(i<place().wishes.size()){const Wish& q=place().wishes[i];posing().made[i]=q.make(q.seed,w.time);}},
             [](const Where& w){Posing& q=posing();const Place& p=place();auto fresh=std::make_shared<Crowd>();for(size_t i=0;i<q.made.size();++i)if(q.made[i])fresh->add({std::move(q.made[i]),p.wishes[i].at,std::cos(p.wishes[i].spin),std::sin(p.wishes[i].spin)});if(p.thin)fresh->add({p.thin,{0,0,0},1,0});fresh->close();
-                if(q.sun[0].y<duskAt(.05)&&q.sun[1].y<duskAt(.02)&&number("PERI_CIV_LAMPS",1))fresh->light=p.lamps;glowing(*fresh);q.kept=std::move(fresh);q.when=w.time;},there});      // the suns as in dark() above
+                if(q.sun[0].y<duskAt(.05)&&q.sun[1].y<duskAt(.02)&&number("PERI_CIV_LAMPS",1))fresh->light=p.lamps;fresh->staticLights=fresh->light.size();glowing(*fresh);q.kept=std::move(fresh);q.when=w.time;},there});      // the suns as in dark() above
         const auto kept=[](const Where&){return !meansOn()||storing().done.load(std::memory_order_acquire);};
         peri::civ::ahead::add({"means of materials",0,[kept](const Where& w)->size_t{return kept(w)?0:size_t(Stored::walls+Stored::ways+Stored::metals);},
             [](const Where&,size_t n){Shelf::it().make(int(n));},
@@ -958,7 +969,8 @@ static P shineIn(const View& v,P o,P d,double far,double pixel,double run){
     const P e=nearLight(v.at,q,p+flat*.004,flat,false);return {c.x*e.x,c.y*e.y,c.z*e.z};}();
     return near_*(1-k)+afar;
 }
-unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
+template<bool emissionOnly>
+static unsigned traceFixture(const View& v,const Rays& r_,int lanes,Hits& out){
     if(v.limit.misses(r_,lanes))return 0;
     unsigned all=0;const Forest& f=v.at.kit.lib.f;Rays bare;if(v.test&2){bare=r_;for(int i=0;i<lanes;++i)if(bare.far[i]>.05f)bare.far[i]=1e6f;}const Rays& r=v.test&2?bare:r_;      // test 2: as if the engine's land were not there
     const peri::civ::SkyStore* store=v.kept?v.kept->store.get():nullptr;unsigned later=0;alignas(64) float at[3][most]{},up[3][most]{},away_[most]{};
@@ -977,11 +989,11 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
                     double leave=r.far[i];static const bool walk=number("PERI_CIV_CUTWALK",0)!=0;
                     if(walk)for(const double end=r.far[i]+(under?600:60);leave<end;){const P q=v.eye+d*leave;const double on=v.at.cutOn(q.x,q.z,d.x,d.z);if(on<0)break;const double sure=leave+on;do leave+=under?std::max(.2,.01*leave):.2;while(leave<end&&leave<sure);}
                     else while(leave<r.far[i]+(under?600:60)){const P q=v.eye+d*leave;if(v.at.cut(q.x,q.z)>1e8)break;leave+=under?std::max(.2,.01*leave):.2;}
-                    Found g;g.t=leave+.6;if(f.trace(v.at.root,v.eye,d,std::max(.02,r.far[i]-.05),g)){h=g;found=true;lift=std::max(0.,p.y-(v.eye+d*g.t).y);}
+                    Found g;g.path=h.path;g.t=leave+.6;if(f.trace(v.at.root,v.eye,d,std::max(.02,r.far[i]-.05),g)){h=g;found=true;lift=std::max(0.,p.y-(v.eye+d*g.t).y);}
                 }
             }
             if(!v.at.hollows.empty()&&!found&&r.far[i]<1e9f)if((hall=v.at.hollows.at(v.eye+d*double(r.far[i])))){      // the land here is the mouth of a hall: look on into it
-                Found g;g.t=longest();const bool rock=v.at.hollows.rock(v.eye,d,double(r.far[i]),g,true);Found b;b.t=rock?g.t:double(r.far[i])+hall->front+hall->deep;
+                Found g;g.t=longest();const bool rock=v.at.hollows.rock(v.eye,d,double(r.far[i]),g,true);Found b;b.path=h.path;b.t=rock?g.t:double(r.far[i])+hall->front+hall->deep;
                 if(f.trace(v.at.root,v.eye,d,std::max(.02,r.far[i]-.05),b)){h=b;found=true;}else if(rock){h=g;found=true;}else hall=nullptr;
             }
             const auto met=[&]{const double far=found?h.t:under?0.:double(r.far[i]);
@@ -990,6 +1002,32 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
                 return meet(v,v.eye,d,.02,far,r.pixel[i],form);};
             if(!v.forms->empty()&&met()){own=found=true;lift=0;if(form.t<r.far[i])hall=nullptr;h.t=form.t;h.n=form.flat;}}
         if(!found)continue;
+        if constexpr(emissionOnly){
+            // Visibility, moving occupancy and glass come from the normal
+            // intersection path above. Material unrelated to emission is
+            // not observed by this query.
+            P power{};
+            if(own){
+                if(!peri::civ::fixture::radiant(form))continue;
+                power=form.glow;
+            }else{
+                if(h.mat!=Lamp||!dark(v))continue;
+                const P on=v.eye+d*h.t;
+                const double size=h.what?std::max({h.what->h.x,h.what->h.y,h.what->h.z}):0.;
+                double share=1.;
+                if(glow_&&h.what&&v.at.integrated(way_)){
+                    using peri::civ::fixture::Reach;
+                    share=1.-Reach::combined(Reach::width(d,v.ahead,v.scale,h.t));
+                    if(!(share>0.))continue;
+                    const Quarter q=quarterOf(v,way_);
+                    if(q.part>=0&&(on-Place::seaEye).size()>=Place::seaLamps&&!lampBurns(v,q,on))continue;
+                }
+                power=v.at.tint(on,size,h.what?Place::useOf(*h.what):0)*(Place::shining*M_PI/250*share);
+            }
+            out.glow[0][i]=float(power.x);out.glow[1][i]=float(power.y);out.glow[2][i]=float(power.z);
+            if(peri::civ::fixture::lit(out,i)){out.t[i]=float(h.t);all|=1u<<i;}
+            continue;
+        }
         double closed=0;                                            // the seam between two pieces of a way is no slot: what lies in it is lit as if level with the paving
         const double t=h.t,px=t*r.pixel[i]/std::max(.15,std::abs(h.n.dot(d)));Surface s;wall::Cause cause;way::Ground paved;bool onWay=false,thin=false;const Solid* plate=nullptr;P spot,seaGlow{0,0,0};Drape veil;Piece piece;
         P flat=h.n;if(flat.dot(d)>0)flat=flat*-1.;
@@ -1029,7 +1067,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         const P p=v.eye+d*t,from=p+flat*(.004+closed+1e-9*t);                      // the hit is 64 bit: no more lift with distance, or contact shadows vanish in binoculars
         const auto put=[&](float (&to)[3][most],P q){to[0][i]=float(q.x);to[1][i]=float(q.y);to[2][i]=float(q.z);};
         if(!own&&h.mat==Lamp&&dark(v)){own=true;form.glow=v.at.tint(p,h.what?std::max({h.what->h.x,h.what->h.y,h.what->h.z}):0,h.what?Place::useOf(*h.what):0)*(Place::shining*M_PI/250);s.colour={.6,.6,.6};s.metal=0;
-            if(pointing()&&v.kept&&h.what)form.glow=form.glow*bodyShare(std::max({h.what->h.x,h.what->h.y,h.what->h.z}),t,r.pixel[i]);}      // the body that gives the light
+            }      // the body that gives the light
         put(out.flat,v.at.outside(flat));put(out.normal,v.at.outside(n));put(out.colour,s.colour);put(out.glow,own?form.glow:seaGlow);
         out.t[i]=float(t);out.rough[i]=float(s.rough);out.metal[i]=float(s.metal);out.height[i]=float(p.y+v.at.zero);
         out.lift[i]=float(lift+(v.test&1?.5:0));                      // test 1: the land's own shadow asked for half a metre higher
@@ -1044,8 +1082,10 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         }
         if(body){if(glow_&&(p-v.eye).size()*r.pixel[i]<4){Quarter q;q.at={0,0,0};q.u={1,0,0};q.v={0,1,0};q.w={0,0,1};const P e=nearLight(v,q,p+flat*.004,n);
             const double add[3]={s.colour.x*e.x*(1-s.metal),s.colour.y*e.y*(1-s.metal),s.colour.z*e.z*(1-s.metal)};for(int c=0;c<3;++c)out.glow[c][i]+=float(add[c]);}}
-        else if(glow_&&h.what&&(!own||h.mat==Lamp)&&way_.n&&!(h.mat==Lamp&&std::max({h.what->h.x,h.what->h.y,h.what->h.z})>Place::smallLamp)){      // from .7 m a pixel on, softly, so that single windows stay to be seen: the light of the group in place of the single hit
-            const double width=t*r.pixel[i];double k=std::clamp(std::log(width/.7)/std::log(3/.7),0.,1.);k=k*k*(3-2*k);static const bool none=number("PERI_CIV_FARGLOW",0)==3;      // 3, only for measuring: small lamps and windows black
+        else if(glow_&&h.what&&(!own||h.mat==Lamp)&&way_.n&&(h.mat!=Lamp||v.at.integrated(way_))){      // from .7 m a pixel on, softly, so that single windows stay to be seen: the light of the group in place of the single hit
+            using peri::civ::fixture::Reach;
+            const double width=std::max(t*r.pixel[i],Reach::width(d,v.ahead,v.scale,t));
+            const double k=Reach::combined(width);static const bool none=number("PERI_CIV_FARGLOW",0)==3;      // 3, only for measuring: small lamps and windows black
             const Quarter q=quarterOf(v,way_);const auto covered=[&](double wide,bool thrown_=true){return v.at.glows.at(way_,p,d,wide,NearLamps::meanShare,NearLamps::meanShare,[&](unsigned c,int part){return v.at.nearLamps->share(c,part);},[&](unsigned key,double panes){return livelyOf(v,key,panes);},thrown_);};
             if(GlowSum* const sums=GlowSum::on()){GlowSum::Row w;const auto white=[](P c){return .2126*c.x+.7152*c.y+.0722*c.z;};const double own_=white({out.glow[0][i],out.glow[1][i],out.glow[2][i]});
                 if(h.mat==Lamp)w.one[0]=own_*(q.part<0||lampBurns(v,q,p)?1:0.);else if(pane)w.one[1]=own_;else if(q.part>=0){const P e=nearLight(v,q,p+flat*.004,flat);w.one[2]=white({s.colour.x*e.x,s.colour.y*e.y,s.colour.z*e.z})*(1-s.metal);}
@@ -1113,6 +1153,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         }
         all|=1u<<i;
     }
+    if constexpr(emissionOnly)return all;
     if(later){
         alignas(64) float sky[most]{},round[3][most]{},back[2][3][most]{};const float *P_[3]={at[0],at[1],at[2]},*N_[3]={up[0],up[1],up[2]};float *A[3]={round[0],round[1],round[2]},*B[2][3]={{back[0][0],back[0][1],back[0][2]},{back[1][0],back[1][1],back[1][2]}};
 #ifdef CIV_HITS_TOWARD
@@ -1173,6 +1214,35 @@ unsigned nearest(const Probe& q,int count,float t[],float normal[3][most],int ma
     }
     return bits;
 }
+unsigned trace(const View& v,const Rays& r,int lanes,Hits& out){
+    return traceFixture<false>(v,r,lanes,out);
+}
+unsigned traceEmission(const View& v,const Rays& r,int lanes,Hits& out){
+    return traceFixture<true>(v,r,lanes,out);
+}
+int emitterBounds(const View& v,void* context,void(*const& visit)(void*,const double*)){
+    const auto& crowd=*v.forms;
+    if(!dark(v))return int(crowd.staticLights);
+    using peri::civ::fixture::Reach;
+    const auto& reduced=v.at.reduced;
+    constexpr unsigned maxDepth=civ::farglow::Path::most;
+    const auto visible=[&](P centre,P a,P b,P c,bool grouped){
+        return Reach::possible(centre-v.eye,a,b,c,v.ahead,v.right,v.over,v.scale,v.w,v.h,
+                               grouped);
+    };
+    const bool ready=v.at.fixtures.visitThrough(v.at.kit.lib.f,v.at.root,P{},P{1,0,0},P{0,1,0},P{0,0,1},
+        [&](const Solid& s,P p,P a,P b,P c,unsigned depth,int id,int i){
+            if(!visible(p,a,b,c,depth<=maxDepth&&reduced.contains(id,i)))return;
+            const double hull[]{p.x,p.y,p.z,a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z,
+                s.kind==Oval?1.:s.kind==Cylinder?2.:0.,peri::civ::fixture::pitch(),0.};
+            visit(context,hull);
+        },[](unsigned depth,const Copy&){return depth+1;},
+        [&](const Part& q,P at,P u,P v_,P w,int id,unsigned depth){
+            const auto& box=q.box;const P m=(box.lo+box.hi)*.5,h=(box.hi-box.lo)*.5;
+            return visible(at+u*m.x+v_*m.y+w*m.z,u*h.x,v_*h.y,w*h.z,reduced.whole(id,depth,maxDepth));
+        });
+    return ready?int(crowd.staticLights):0;
+}
 int lamps(const View& v,const LampSpot*& first){first=v.forms->light.data();return int(v.forms->light.size());}
 struct SeaDots;static void seaList(const View& v,Dots& q);static float seaSeen(const View& v,const Dots::Dot& q);
 static void dotsOf(const View& v){
@@ -1226,6 +1296,9 @@ static float seenShare(const View& v,const Dots::Dot& q){
 #include "lamp-weights.hpp"
 void Place::glowing_(Place& p){
     LampWeights w(p);const auto began=std::chrono::steady_clock::now();const Forest& f=p.kit.lib.f;civ::farglow::Tree& g=p.glows;
+    p.reduced=p.fixtures.ownership(f,[&](int part,int i){
+        return w.all.count(LampWeights::name(part,i))!=0;
+    });
     g.build(f,p.root,[](const Solid& s){return s.mat==Pane||s.mat==Shopfront||s.mat==Workpane;},[&](int part,int k,double (&to)[6],double (&rb)[2]){const Solid& s=f.part[size_t(part)].solid[size_t(k)];if(s.mat!=Lamp)return;w.of(part,k,to);const int use=Place::useOf(s);const P c=use?Place::colourOf(use):P{1.355,.939,.56};rb[0]=c.x;rb[1]=c.z;});p.nearLamps=std::make_shared<NearLamps>(std::move(w.near_));if(const char* e_=std::getenv("PERI_CIV_BESIDE");!e_||*e_!='0')p.beside=std::make_shared<Beside>(p);
     {const auto start_=std::chrono::steady_clock::now();const auto cpu=[]{timespec t;clock_gettime(CLOCK_PROCESS_CPUTIME_ID,&t);return t.tv_sec+t.tv_nsec*1e-9;};const double c0=cpu();const char* file=std::getenv("PERI_CIV_GLOWS");const int asked=int(number("PERI_CIV_GLOWRAYS",6));const uint64_t key=file?g.check(0,NearLamps::meanShare):0;const bool kept=file&&g.load(file,key,p.root);if(file)std::fprintf(glowLog(),"PERI_CIV_FARGLOW: %s: %s\n",file,kept?"read, nothing to measure":"missing or made for another town, measuring");const long long rays=kept?0:g.measure(p.root,asked,2,4,int(std::clamp(std::thread::hardware_concurrency(),1u,4u)),[&](P o,P d,civ::farglow::Path& path,civ::farglow::Tree::Real& real){static_assert(sizeof(Found)<=sizeof(real.more)&&std::is_trivially_copyable_v<Found>);Found h;h.t=2e4;h.path=&path;if(!f.trace(p.root,o,d,0,h))return false;h.path=nullptr;std::memcpy(real.more,&h,sizeof h);real.at=o+d*h.t;real.n=h.n.dot(d)>0?h.n*-1.:h.n;real.path=path;if(h.mat==Lamp&&h.what&&std::max({h.what->h.x,h.what->h.y,h.what->h.z})<=Place::smallLamp)real.lamp=1;if(h.mat==Pane||h.mat==Shopfront||h.mat==Workpane){static const P mean_=windowLight(21);const Inside in_=rooms().look(h,.3,21);if(in_.glass){const double c_=1-(.08+.92*std::pow(1-std::min(1.,std::abs(h.n.unit().dot(d))),5));real.glass=(.2126*in_.glow.x+.7152*in_.glow.y+.0722*in_.glow.z)*c_*M_PI/250/(.2126*mean_.x+.7152*mean_.y+.0722*mean_.z);}}return true;},
         [&](civ::farglow::Tree::Real& real){Found h;std::memcpy(&h,real.more,sizeof h);if(h.mat==Pane||h.mat==Shopfront||h.mat==Workpane||h.mat==Lamp)return;const Quarter q=quarterOf(p,real.path);if(q.part<0||(!p.beside&&p.nearLamps->set[size_t(q.part)].lamp.empty()))return;const P e=nearLight(p,q,real.at+real.n*.004,real.n,false);if(!(e.y>0))return;

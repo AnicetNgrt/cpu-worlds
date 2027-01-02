@@ -102,7 +102,9 @@
     "prepare",
     "lampShade",
     "lightOnly",
-    "lightSize"
+    "lightSize",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -137,7 +139,9 @@
     "blocked",
     "lampsAt",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -169,7 +173,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -192,7 +198,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ],
    "paired": {
     "public": [
@@ -213,7 +221,9 @@
      "_ZN7civcity3v117distantERK6CameraPKfS5_ff",
      "_ZN7civcity3v117nearestERKNS0_5ProbeEiPfPA16_fPi",
      "_ZN7civcity3v117prepareERK6CameraPKfS5_ff",
-     "_ZN7civcity3v119lampShadeERKNS0_4ViewERKNS0_5ProbeEfiPKfiPf"
+     "_ZN7civcity3v119lampShadeERKNS0_4ViewERKNS0_5ProbeEfiPKfiPf",
+     "_ZN7civcity3v1113emitterBoundsERKNS0_4ViewEPvRKPFvS4_PKdE",
+     "_ZN7civcity3v1113traceEmissionERKNS0_4ViewERKNS0_4RaysEiRNS0_4HitsE"
     ],
     "rename": [
      [
@@ -319,6 +329,14 @@
      [
       "exit",
       "civ3_exit"
+     ],
+     [
+      "_ZN7civcity3v1113emitterBoundsERKNS0_4ViewEPvRKPFvS4_PKdE",
+      "civ3_emitterBounds"
+     ],
+     [
+      "_ZN7civcity3v1113traceEmissionERKNS0_4ViewERKNS0_4RaysEiRNS0_4HitsE",
+      "civ3_traceEmission"
      ]
     ],
     "keep": [
@@ -336,7 +354,9 @@
      "civ3_blocked",
      "civ3_distant",
      "civ3_prepare",
-     "civ3_lampShade"
+     "civ3_lampShade",
+     "civ3_emitterBounds",
+     "civ3_traceEmission"
     ],
     "halves": {
      "plain": [
@@ -483,7 +503,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -518,7 +540,9 @@
     "blocked",
     "lampsAt",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -551,7 +575,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -616,7 +642,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -639,7 +667,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ],
    "paired": {
     "public": [
@@ -660,7 +690,9 @@
      "_ZN7civcity3v117distantERK6CameraPKfS5_ff",
      "_ZN7civcity3v117nearestERKNS0_5ProbeEiPfPA16_fPi",
      "_ZN7civcity3v117prepareERK6CameraPKfS5_ff",
-     "_ZN7civcity3v119lampShadeERKNS0_4ViewERKNS0_5ProbeEfiPKfiPf"
+     "_ZN7civcity3v119lampShadeERKNS0_4ViewERKNS0_5ProbeEfiPKfiPf",
+     "_ZN7civcity3v1113emitterBoundsERKNS0_4ViewEPvRKPFvS4_PKdE",
+     "_ZN7civcity3v1113traceEmissionERKNS0_4ViewERKNS0_4RaysEiRNS0_4HitsE"
     ],
     "rename": [
      [
@@ -766,6 +798,14 @@
      [
       "exit",
       "civ10_exit"
+     ],
+     [
+      "_ZN7civcity3v1113emitterBoundsERKNS0_4ViewEPvRKPFvS4_PKdE",
+      "civ10_emitterBounds"
+     ],
+     [
+      "_ZN7civcity3v1113traceEmissionERKNS0_4ViewERKNS0_4RaysEiRNS0_4HitsE",
+      "civ10_traceEmission"
      ]
     ],
     "keep": [
@@ -783,7 +823,9 @@
      "civ10_blocked",
      "civ10_distant",
      "civ10_prepare",
-     "civ10_lampShade"
+     "civ10_lampShade",
+     "civ10_emitterBounds",
+     "civ10_traceEmission"
     ],
     "halves": {
      "plain": [
@@ -840,7 +882,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ],
    "flags": [
     "-std=c++17",
@@ -882,7 +926,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ],
    "build_root": "tree/render"
   },
@@ -915,7 +961,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ],
    "flags": [
     "-std=c++17",
@@ -957,7 +1005,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -998,7 +1048,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1039,7 +1091,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1080,7 +1134,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1121,7 +1177,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1156,7 +1214,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1189,7 +1249,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1220,7 +1282,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1251,7 +1315,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1283,7 +1349,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1314,7 +1382,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1345,7 +1415,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1380,7 +1452,9 @@
     "blocked",
     "lampsAt",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1415,7 +1489,9 @@
     "blocked",
     "lampsAt",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1445,7 +1521,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1476,7 +1554,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1507,7 +1587,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1537,7 +1619,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1569,7 +1653,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1603,7 +1689,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1638,7 +1726,9 @@
     "blocked",
     "lampsAt",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1673,7 +1763,9 @@
     "blocked",
     "lampsAt",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1707,7 +1799,9 @@
     "blocked",
     "distant",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1738,7 +1832,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ],
    "generator": {
     "out": "bench.out",
@@ -1785,7 +1881,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1816,7 +1914,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1847,7 +1947,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   },
   {
@@ -1878,7 +1980,9 @@
     "shadow",
     "blocked",
     "prepare",
-    "lampShade"
+    "lampShade",
+    "emitterBounds",
+    "traceEmission"
    ]
   }
  ]

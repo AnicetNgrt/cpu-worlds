@@ -62,7 +62,7 @@ All& all(){
             // Keep separately authored light-only regions as self-contained
             // sources when no surface programme supplies that place.
             bool modeled=false;
-            if(!(p.from>0))for(size_t i=0;i<real;++i){
+            for(size_t i=0;i<real;++i){
                 const auto& q=a->place[i];
                 if(q.name==p.name&&q.body==p.body){modeled=true;break;}
             }
@@ -79,7 +79,14 @@ bool own(const char* n){for(const char* q:{"PERI_CIV_PLACE","PERI_CIV_EXTRA","PE
 // Cost and safety are decided once for all places: here the environment wins over a place's own file.
 const char* const common[]={"PERI_CIV_STORE","PERI_CIV_SUNLIST","PERI_CIV_OPEN","PERI_CIV_SUN","PERI_CIV_MORE","PERI_CIV_LAMPRAY","PERI_CIV_LAMPKEEP","PERI_CIV_LAMPTEST","PERI_CIV_CHECK","PERI_CIV_TURN","PERI_CIV_EVEN","PERI_CIV_LAMPAIM","PERI_CIV_LAMPRULE","PERI_CIV_CLEAR","PERI_CIV_FAR"};
 bool ruled(const char* n){for(const char* q:common)if(!std::strcmp(n,q))return true;return false;}
-const char* look(const Place& p,const char* n){const All& a=all();if(!a.listed)return ::getenv(n);
+const char* look(const Place& p,const char* n){const All& a=all();
+    // A modeled fixture owns its angular footprint through its tracer.
+    // The old dot path both faded that body and added its own halo.
+    // Standalone light-only regions still have their original source.
+    if(p.copy>=0&&p.light.empty()&&civCopies[p.copy].emitterBounds&&
+       civCopies[p.copy].traceEmission&&(!std::strcmp(n,"PERI_CIV_POINTS")||
+       !std::strcmp(n,"PERI_CIV_POINTVIEW")||!std::strcmp(n,"PERI_CIV_LAMPPOINTS")))return "0";
+    if(!a.listed)return ::getenv(n);
     if(allWorlds()&&!std::strcmp(n,"PERI_CIV_REACH"))return "1e10";      // the size in the picture decides, never metres
     if(several()&&!std::strcmp(n,"PERI_CIV_REACH")){const auto i=p.set.find(n);return i!=p.set.end()&&std::atof(i->second.c_str())>5e5?i->second.c_str():"500000";}
     if(ruled(n))if(const char* e=(::getenv)(n)){
@@ -981,16 +988,29 @@ bool middle(const View& v,double (&o)[3]){return all().place[size_t(v.place)].li
 bool stands(const View& v,const double a[3],const double d[3],double far,double* at){double t=far,n[3];bool holds;const auto ask=(bool(*)(const double*,const double*,double,double&,double*,bool&))civCopies[all().place[size_t(v.place)].copy].touch;if(!ask||!ask(a,d,far,t,n,holds))return false;if(at)*at=t;return true;}
 bool sourceOnly(const View& v){
     const auto& c=of(v);
-    return c.version==11&&c.traceEmission;
+    return (c.version==11||c.version==9)&&c.traceEmission&&
+           all().place[size_t(v.place)].light.empty();
 }
 unsigned traceEmission(const View& v,const Rays& r,int lanes,Hits& h){
     const auto& c=of(v);
-    if(c.version!=11||!c.traceEmission)return trace(v,r,lanes,h);
+    if(!sourceOnly(v))return trace(v,r,lanes,h);
+    if(c.version==9){
+        // The narrow old ABI has no translated ray origin. Match traceAll.
+        if(r.moved)return 0;
+        civold::Hits old{};
+        const auto bits=((unsigned(*)(const void*,const Rays&,int,civold::Hits&))c.traceEmission)(in(v),r,lanes,old);
+        if(bits){
+            static_assert(sizeof h.glow==sizeof old.glow&&sizeof h.t==sizeof old.t);
+            std::memcpy(h.t,old.t,sizeof h.t);
+            std::memcpy(h.glow,old.glow,sizeof h.glow);
+        }
+        return exposed(v,lanes,h,bits);
+    }
     const auto bits=((unsigned(*)(const void*,const Rays&,int,Hits&))c.traceEmission)(in(v),r,lanes,h);
     return exposed(v,lanes,h,bits);
 }
 int emitterBounds(const View& v,void* context,EmitterVisit visit){
-    if(darkness()&1)return 0;
+    if((darkness()&1)||!all().place[size_t(v.place)].light.empty())return 0;
     if(const auto f=of(v).emitterBounds)
         // A reference to the callback is an ordinary object reference,
         // including through the erased interface used by language ports.

@@ -113,6 +113,7 @@
 "tree/render/civ-ahead.hpp": "places/ice-city/tree/render/civ-ahead.hpp",
 "tree/render/civ-airtable.hpp": "places/wreck/tree/render/civ-airtable.hpp",
 "tree/render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",
+"tree/render/civ-fixture.hpp": "scene/render/civ-fixture.hpp",
 "tree/render/civ-city.cpp": "places/sulphur/tree/render/civ-city.cpp",
 "tree/render/civ-city.hpp": "places/ice-city/tree/render/civ-city.hpp",
 "tree/render/civ-clock.hpp": "scene/render/civ-clock.hpp",

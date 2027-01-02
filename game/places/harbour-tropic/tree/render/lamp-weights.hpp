@@ -7,14 +7,14 @@ struct LampWeights {
     std::unordered_map<uint64_t,Lamp6> all;
     static uint64_t name(int part,int k){return uint64_t(unsigned(part))<<32|unsigned(k);}
     static double disc(const Solid& s){return s.kind==Oval?std::pow((std::pow(s.h.x*s.h.y,1.6)+std::pow(s.h.x*s.h.z,1.6)+std::pow(s.h.y*s.h.z,1.6))/3,1/1.6)*M_PI:2*(s.h.x*s.h.y+s.h.x*s.h.z+s.h.y*s.h.z);}      // a quarter of its surface: the disc it shows on the mean
-    void gather(const Place& p,int top,int which,P at,P u,P v,P w,int deep=0){
+    void gather(const Place& p,int top,int which,P at,P u,P v,P w){
         const Part& q=p.kit.lib.f.part[size_t(which)];const double k=std::cbrt(u.size()*v.size()*w.size());
         static const bool rooms_=number("PERI_CIV_ROOMLIGHT",1)!=0;for(size_t i=0;i<q.solid.size();++i){const Solid& s=q.solid[i];if(rooms_&&(s.mat==Pane||s.mat==Shopfront||s.mat==Workpane)&&4*s.h.x*s.h.y*s.h.z/std::min({s.h.x,s.h.y,s.h.z})*k*k>.7){const double thin_=std::min({s.h.x,s.h.y,s.h.z}),wide_=4*s.h.x*s.h.y*s.h.z/thin_*k*k;const P o_=thin_==s.h.z?s.w:thin_==s.h.x?s.u:s.v,n_=(u*o_.x+v*o_.y+w*o_.z).unit(),c_=at+u*s.c.x+v*s.c.y+w*s.c.z;near_.set[size_t(top)].pane.push_back({float(c_.x),float(c_.y),float(c_.z),float(n_.x),float(n_.y),float(n_.z),float(wide_)});continue;}if(s.mat!=Lamp||std::max({s.h.x,s.h.y,s.h.z})>Place::smallLamp)continue;const double a=s.h.x*k,b=s.h.y*k,c=s.h.z*k;Lamp6& l=all[name(which,int(i))];const Spot e{at+u*s.c.x+v*s.c.y+w*s.c.z,s.kind==Oval?std::max({a,b,c}):std::sqrt(a*a+b*b+c*c)};
             if(s.s[6]==1)near_.awake[size_t(top)]=1;near_.set[size_t(top)].lamp.push_back({float(e.at.x),float(e.at.y),float(e.at.z),float(e.r),float(disc(s)*k*k),Place::useOf(s)});
             {const double big=std::max({a,b,c}),mid=a+b+c-big-std::min({a,b,c});if(big>3*mid){const P o_=big==a?s.u:big==b?s.v:s.w;const P d_=(u*o_.x+v*o_.y+w*o_.z).unit()*big;NearLamps::One& n_=near_.set[size_t(top)].lamp.back();n_.ax=float(d_.x);n_.ay=float(d_.y);n_.az=float(d_.z);n_.thin=float(mid);}
               else if(s.kind==Oval&&s.h.x==s.h.z&&std::abs(s.h.x-.85*s.h.y)<1e-6){const P d_=(u*s.v.x+v*s.v.y+w*s.v.z).unit();NearLamps::One& n_=near_.set[size_t(top)].lamp.back();n_.ax=float(d_.x);n_.ay=float(d_.y);n_.az=float(d_.z);n_.thin=-1;}}      // under a hood (Houses2::hood); ax ay az: its axis, up
             ++l.seen;if(l.spot.size()<48){l.spot.push_back(e);l.of.push_back(top);}else{const size_t j=size_t(skin::rnd(int(l.seen),int(i),45)*l.seen);if(j<48){l.spot[j]=e;l.of[j]=top;}}}      // an even choice of all places
-        if(deep<12)for(const Copy& c:q.copy)if(p.lit[size_t(c.part)]){const auto turn=[&](P e){return u*e.x+v*e.y+w*e.z;};gather(p,top,c.part,at+turn(c.at),turn(c.u*c.sx),turn(c.v*c.sy),turn(c.w*c.sz),deep+1);}
+        for(const Copy& c:q.copy)if(p.lit[size_t(c.part)]){const auto turn=[&](P e){return u*e.x+v*e.y+w*e.z;};gather(p,top,c.part,at+turn(c.at),turn(c.u*c.sx),turn(c.v*c.sy),turn(c.w*c.sz));}
     }
     explicit LampWeights(const Place& p){
         const auto began=std::chrono::steady_clock::now();const Forest& f=p.kit.lib.f;std::vector<int> open{p.root},tops;std::vector<char> known(f.part.size(),0);

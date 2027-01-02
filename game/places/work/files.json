@@ -187,6 +187,7 @@
 "render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",
 "render/civ-bedtree.hpp": "places/lights/host-src/civ-bedtree.hpp",
 "render/civ-carts.hpp": "places/work/render/civ-carts.hpp",
+"render/civ-fixture.hpp": "scene/render/civ-fixture.hpp",
 "render/civ-city.cpp": "places/work/render/civ-city.cpp",
 "render/civ-solid.hpp": "scene/render/civ-solid.hpp",
 "render/civ-city.hpp": "places/gorge/city/render/civ-city.hpp",

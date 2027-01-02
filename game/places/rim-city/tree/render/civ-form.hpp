@@ -5,12 +5,14 @@
 // You give surface properties, never light. Light, both suns, sky, haze, film and shadows in both directions come from outside.
 // All functions are const and are called from several threads at once: no statics that change, no caches without a lock.
 #include "solid.hpp"
+#include "civ-fixture.hpp"
 #include "civ-farwindows.hpp"
 #include <memory>
 #include <vector>
 namespace civcity {
 using civ::P;
 struct FormHit {
+    bool luminous=true; // Legacy forms report aggregate light. Indexed forms identify emitting hits.
     const P* suns=nullptr;double groupLit[2]={1,1},groupShare=0,groupReach=0;                         // civ/far: asked with the suns in the form's own axes; how much of the group of bodies a pixel covers lies in the sun, and how far from the hit the ray to the sun starts so that it meets only what stands outside the group
     double t=1e30;                                             // distance along the unit direction
     P flat{0,1,0},normal{0,1,0};                                // true outward normal; fine one with folds and grain. Unit length
@@ -35,6 +37,10 @@ struct FormLamp {P at,power,aim{0,-1,0};double size=.1,edge=-1,full=-.99,reach=6
 struct Form {
     P lo,hi;                                                   // box around everything trace() can hit
     virtual ~Form()=default;
+    using Emitters=::peri::civ::fixture::Placement<P>;
+    // Return true for a complete stream. Other forms keep their existing
+    // lamp support unless they have no lamp near this eye.
+    virtual bool emitterBounds(const Emitters&)const{return false;}
     // Nearest surface with from < t < far. pixel: width of one pixel per metre, so t*pixel is what a pixel covers there:
     // leave out, or better average, whatever is finer. o may lie inside the box or behind it. False: nothing hit, out untouched.
     virtual bool trace(P o,P d,double from,double far,double pixel,FormHit& out)const=0;
