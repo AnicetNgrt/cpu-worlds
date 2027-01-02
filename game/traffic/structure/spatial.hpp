@@ -1,5 +1,7 @@
 #pragma once
-// Included inside namespace civ after Forest.
+// Include inside namespace civ after Forest. A long street needs an index
+// over placed shapes. Repeated groups share their own exact local trees.
+// The wide part of the index stores bounds and original paths, no materials.
 #ifdef __AVX2__
 #if defined(__clang__)
 #pragma clang attribute push(__attribute__((target("avx512f,avx512bw,avx512vl,avx512dq"))),apply_to=function)
@@ -22,7 +24,9 @@ struct Spatial {
         }
     };
     struct Path {int parent,which,index;};
-    struct Object {int path,solid;};
+    struct Object {int path,solid;}; // -1 traces the whole part at this path
+    template<class T,class=void> struct Crew:std::false_type {};
+    template<class T> struct Crew<T,std::void_t<decltype(T::crew)>>:std::true_type {};
     struct Bounds {
         float a[3]{1e30f,1e30f,1e30f},b[3]{-1e30f,-1e30f,-1e30f};
         void take(const Bounds& q){
@@ -43,8 +47,28 @@ struct Spatial {
     std::vector<Wide16> nodes;
     std::vector<Outline> tmp; // only during construction
     int base,entry=-1;
-    bool valid=true;
+    bool relative=false,valid=true;
+    // One million references bounds the temporary sort as well as the
+    // resident index. A forest that exceeds it keeps its existing traversal.
+    static constexpr size_t maxItems=1u<<20;
+    static constexpr int moduleLimit=4096;
+    std::vector<int> weight;
+    // Saturated counts need no expansion of a deeply repeated building.
+    int count(const Forest& f,int id,int level){
+        if(level>31||id<0||size_t(id)>=f.part.size()){valid=false;return 0;}
+        auto& n=weight[size_t(id)];
+        if(n>=0)return n;
+        const auto& q=f.part[size_t(id)];
+        n=int(std::min<size_t>(q.solid.size(),moduleLimit+1));
+        for(auto& c:q.copy){
+            if(n>moduleLimit)break;
+            n+=count(f,c.part,level+1);
+        }
+        n=std::min(n,moduleLimit+1);
+        return n;
+    }
     void insert(int path,int index,P t,P u,P v,P w){
+        if(!valid||tmp.size()>=maxItems){valid=false;return;}
         const auto ax=[](P q){return P{std::abs(q.x),std::abs(q.y),std::abs(q.z)};};
         const P h=ax(u)+ax(v)+ax(w);
         const P lo=t-h,hi=t+h;
@@ -55,18 +79,28 @@ struct Spatial {
         tmp.push_back({box,{path,index}});
     }
     void list(const Forest& f,int parent,int id,int child,int level,const Transform& m){
-        if(!valid || level>31 || id<0 || size_t(id)>=f.part.size() || f.part[id].gone){valid=false;return;}
+        if(!valid || level>31 || id<0 || size_t(id)>=f.part.size()){valid=false;return;}
+        if(f.part[id].order.empty())return;
+        if(paths.size()>=maxItems){valid=false;return;}
         const int path=int(paths.size());
         paths.push_back({parent,id,child});
         const Part& part=f.part[id];
-        for(size_t i=0;i<part.solid.size();++i){
+        // Open the top two levels to find nearby objects across copy
+        // boundaries. Below that, stop at a reusable local tree.
+        if(level>1&&count(f,id,level)<=moduleLimit){
+            const auto& b=part.box;
+            const P t=m.t+m.line((b.hi+b.lo)*.5),h=(b.hi-b.lo)*.5;
+            insert(path,-1,t,m.u*h.x,m.v*h.y,m.w*h.z);
+            return;
+        }
+        for(size_t i=0;valid&&i<part.solid.size();++i){
             const auto& s=part.solid[i];
             const P t=m.t+m.line(s.c),u=m.line(s.u)*s.h.x,v=m.line(s.v)*s.h.y,w=m.line(s.w)*s.h.z;
             // Partition a full elliptical band along quadrant arcs.
             if(s.kind==Arch&&std::max(s.h.x,s.h.y)>16&&s.s[2]>0&&s.s[3]>0&&s.s[2]<=s.s[6]&&s.s[3]<=s.s[7]&&s.s[0]==s.s[4]&&s.s[1]==s.s[5]){
                 // Inner and outer arcs share a centre. In one quadrant
                 // both normalized coordinates are bounded by endpoints.
-                const int N=4*std::clamp(int(std::max(s.h.x,s.h.y)/5.),4,256);
+                const int N=4*int(std::clamp(std::max(s.h.x,s.h.y)/5.,4.,256.));
                 for(int j=0;j<N;++j){
                     double x=1.,y=1.,X=-1.,Y=-1.;
                     for(double h:{j*6.283185307179586/N,(j+1)*6.283185307179586/N})
@@ -79,16 +113,17 @@ struct Spatial {
                     insert(path,int(i),t+u*(.5*(X+x))+v*(.5*(Y+y)),u*(.5*(X-x)),v*(.5*(Y-y)),w);
                 }
             }else if(s.kind==Box&&std::max({s.h.x,s.h.y,s.h.z})>18&&std::min({s.h.x,s.h.y,s.h.z})<14){
-                const int a=1+int(s.h.x/18.),b=1+int(s.h.y/18.),c=1+int(s.h.z/18.);
+                const auto slices=[](double length){return 1+int(std::min(63.,length/18.));};
+                const int a=slices(s.h.x),b=slices(s.h.y),c=slices(s.h.z);
                 const P h=u*(1./a),k=v*(1./b),l=w*(1./c);
                 for(int x=0;x<a;++x)for(int y=0;y<b;++y)for(int z=0;z<c;++z)
                     insert(path,int(i),t+h*(2*x+1-a)+k*(2*y+1-b)+l*(2*z+1-c),h,k,l);
             }else if(s.kind==Cylinder&&v.size()>24&&u.size()<1&&w.size()<1){
-                const int n=std::min(128,1+int(v.size()/10.));
+                const int n=1+int(std::min(127.,v.size()/10.));
                 for(int j=0;j<n;++j)insert(path,int(i),t+v*((2.*j+1-n)/n),u,v*(1./n),w);
             }else insert(path,int(i),t,u,v,w);
         }
-        for(size_t i=0;i<part.copy.size();++i){
+        for(size_t i=0;valid&&i<part.copy.size();++i){
             const Copy& c=part.copy[i];list(f,path,c.part,int(i),level+1,m.child(c));
         }
     }
@@ -167,10 +202,16 @@ struct Spatial {
         return index;
     }
     explicit Spatial(const Forest& f,int id):base(id){
-        // Keep the entire root transform outside the index. Cities can be placed
-        // far from the origin. A float box in planet coordinates would lose detail.
-        paths.push_back({-1,id,-1});
-        list(f,0,f.part[id].copy.front().part,0,1,{{0,0,0},{1,0,0},{0,1,0},{0,0,1}});
+        // If a single transform places the whole forest, keep it outside
+        // the index. A float box in planet coordinates would lose detail.
+        weight.assign(f.part.size(),-1);
+        const Transform identity{{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
+        relative=f.part[id].solid.empty()&&f.part[id].copy.size()==1;
+        if(relative){
+            paths.push_back({-1,id,-1});
+            list(f,0,f.part[id].copy.front().part,0,1,identity);
+        }else list(f,-1,id,-1,0,identity);
+        std::vector<int>().swap(weight);
         if(!valid||tmp.size()<2)return;
         Arm a{0,int(tmp.size()),{}};
         for(const auto& it:tmp)a.box.take(it.box);
@@ -184,14 +225,16 @@ struct Spatial {
         return nodes.capacity()*sizeof(Wide16)+refs.capacity()*sizeof(Object)+paths.capacity()*sizeof(Path);
     }
 
-    bool shoot(const Forest& f,const Ray& r,Found& h)const{
+    template<class Contact> bool shoot(const Forest& f,const Ray& r,Contact& h)const{
         // Equal depths can belong to distinct copies. Only the original order of
         // the part hierarchy decides those ties, so go back to it in that case.
         const auto recover=[&](){const int id=h.id;h=Found{};h.t=r.far;h.id=id;return f.traceBase(r.part,r.o,r.d,r.from,h,r.any,r.key);};
-        const auto& loc=f.part[base].copy[0];
-        const P rel=r.o-loc.at;
-        auto proj=[&](P x){return P{x.dot(loc.u)/loc.sx,x.dot(loc.v)/loc.sy,x.dot(loc.w)/loc.sz};};
-        const P o=proj(rel),d=proj(r.d);
+        P o=r.o,d=r.d;
+        if(relative){
+            const auto& loc=f.part[base].copy[0];
+            const auto proj=[&](P x){return P{x.dot(loc.u)/loc.sx,x.dot(loc.v)/loc.sy,x.dot(loc.w)/loc.sz};};
+            o=proj(o-loc.at);d=proj(d);
+        }
         const double od[3]={o.x,o.y,o.z},dd[3]={d.x,d.y,d.z};
         __m512 on[3],of[3],in[3];int near_[3];
         for(int k=0;k<3;++k){
@@ -237,35 +280,53 @@ struct Spatial {
                 cached=idx.path;count=0;
                 for(int b=cached;paths[b].parent!=-1;b=paths[b].parent){if(count>=31)return recover();route[count++]=b;}
                 unsigned k=r.key;keys[count]=k;
-                s=o;v=d;k=(k^loc.seed)*2654435761u+loc.name;keys[count-1]=k;for(int i=count-1;i-->0;){
+                s=r.o;v=r.d;
+                for(int i=count;i-->0;){
                     const auto x=paths[route[i]];const Copy& e=f.part[paths[x.parent].which].copy[x.index];const P r0=s-e.at;
                     s={r0.dot(e.u)/e.sx,r0.dot(e.v)/e.sy,r0.dot(e.w)/e.sz};v={v.dot(e.u)/e.sx,v.dot(e.v)/e.sy,v.dot(e.w)/e.sz};
                     k=(k^e.seed)*2654435761u+e.name;keys[i]=k;
                 }
             }
-            const Solid& obj=f.part[paths[idx.path].which].solid[idx.solid];
-            double t;P m;
-            double far=h.t;if(!r.any){uint64_t u;std::memcpy(&u,&far,8);++u;std::memcpy(&far,&u,8);}
-            if(!meet(obj,s,v,r.from,far,t,m))continue;
-            if(r.any)return true; // callers of an occlusion query read only the boolean
-            if(t==h.t){
-                if(winning!=cached||h.what!=&obj)return recover();
-                continue;
+            // Admit an equal distance to detect ties across paths and
+            // recheck those rays in the original binary order.
+            double far=h.t;
+            if(!r.any){uint64_t u;std::memcpy(&u,&far,8);++u;std::memcpy(&far,&u,8);}
+            if(idx.solid<0){
+                // The visitor returns in the saved coordinate frame, with
+                // the same copy key it would have inherited in the forest.
+                Found probe;probe.t=far;probe.id=h.id;
+                if(!f.traceBase(paths[cached].which,s,v,r.from,probe,r.any,keys[0]))continue;
+                if(r.any)return true;
+                if(probe.t==h.t)return recover();
+                if(probe.t>=h.t)continue;
+                h=probe;winning=cached;
+            }else{
+                const Solid& obj=f.part[paths[cached].which].solid[idx.solid];
+                double t;P m;
+                if(!meet(obj,s,v,r.from,far,t,m))continue;
+                if(r.any)return true;
+                if(t==h.t){
+                    if(winning!=cached||h.what!=&obj)return recover();
+                    continue;
+                }
+                if(t>=h.t)continue;
+                winning=cached;
+                unsigned key=keys[0];
+                h.t=t;h.n=m;h.mat=obj.mat;h.house=0;h.size=std::max({obj.h.x,obj.h.y,obj.h.z});
+                h.key=obj.mat==Sheet||obj.mat==Ashlar||obj.mat==Lime?key:key*31u+obj.name;
+                h.local=s+v*t;h.what=&obj;h.ld=v;h.owner=key;h.ln=m;
+                if constexpr(Crew<Contact>::value)h.crew=0;
+                h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};
             }
-            if(t>=h.t)continue;
-            winning=cached;
-            unsigned key=keys[0];
-            h.t=t;h.n=m;h.mat=obj.mat;h.house=0;h.size=std::max({obj.h.x,obj.h.y,obj.h.z});
-            h.key=obj.mat==Sheet||obj.mat==Ashlar||obj.mat==Lime?key:key*31u+obj.name;
-            h.local=s+v*t;h.what=&obj;h.ld=v;h.owner=key;h.crew=0;h.ln=m;
-            h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};
             for(int i=0;i<count;++i){
                 const auto x=paths[route[i]];const Part& q=f.part[paths[x.parent].which];const auto& e=q.copy[x.index];
                 for(P& a:h.ax)a=e.u*a.x+e.v*a.y+e.w*a.z;
                 h.n=(e.u*(h.n.x/e.sx)+e.v*(h.n.y/e.sy)+e.w*(h.n.z/e.sz)).unit();
                 if(e.dress)h.mat=dressed(e.dress,h.mat);
                 if(e.house)h.house=e.house;
-                if(keys[i+1]!=1&&q.copy.size()<=128&&h.owner==keys[i])h.crew=keys[i+1];
+                if constexpr(Crew<Contact>::value){
+                    if(keys[i+1]!=1&&q.copy.size()<=128&&h.owner==keys[i])h.crew=keys[i+1];
+                }
             }
             h.hit=found=true;
             far_=float(h.t)*1.0000002f;
@@ -281,8 +342,9 @@ struct Spatial {
 #endif
 
 inline void Forest::compile(int which){
-    const Part& q=part.at(which);
-    if(q.copy.size()!=1||!q.solid.empty()||q.wide.empty()||q.gone)return;
+    compiled=-1;
+    spatial.reset();
+    if(which<0||part.at(size_t(which)).order.empty())return;
     if(!__builtin_cpu_supports("avx512f")||!__builtin_cpu_supports("avx512bw")||
        !__builtin_cpu_supports("avx512vl")||!__builtin_cpu_supports("avx512dq"))return;
     auto ready=std::make_shared<Spatial>(*this,which);

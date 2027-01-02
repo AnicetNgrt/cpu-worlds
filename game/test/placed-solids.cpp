@@ -12,9 +12,11 @@
 #include <random>
 #include "steps.hpp"
 using namespace civ;
+template<class Hit> static auto crew(const Hit& h,int)->decltype(h.crew){return h.crew;}
+template<class Hit> static unsigned crew(const Hit&,long){return 0;}
 static bool same(P a,P b){return a.x==b.x&&a.y==b.y&&a.z==b.z;}
 static bool same(const Found& a,const Found& b){
-    return a.t==b.t&&a.what==b.what&&a.owner==b.owner&&a.crew==b.crew&&a.house==b.house&&
+    return a.t==b.t&&a.hit==b.hit&&a.id==b.id&&a.what==b.what&&a.owner==b.owner&&crew(a,0)==crew(b,0)&&a.house==b.house&&
            a.key==b.key&&a.mat==b.mat&&a.size==b.size&&same(a.local,b.local)&&same(a.n,b.n)&&
            same(a.ld,b.ld)&&same(a.ln,b.ln)&&same(a.ax[0],b.ax[0])&&same(a.ax[1],b.ax[1])&&same(a.ax[2],b.ax[2]);
 }
@@ -24,7 +26,7 @@ static Copy place(int index,P at,double spin,unsigned house){
     t.house=house;t.seed=house*711;t.dress=5;t.sx=.81;t.sy=1.19;t.sz=1.125;
     return t;
 }
-static Forest make(){
+static Forest make(int layout,P offset){
     Forest f;
     Part room;
     Solid frame{{0,24,0},{1,0,0},{0,1,0},{0,0,1},{48,24,1}};
@@ -35,19 +37,29 @@ static Forest make(){
     frame.mat=Brick;room.solid.push_back(frame); // equal distances
     frame.kind=Cylinder;frame.h={.85,38,.85};frame.c={0,38,-8};
     room.solid.push_back(frame);
+    Part plain;
+    plain.solid=room.solid;
     const int first=f.add(std::move(room));
     Part many;
     for(int i=-4;i<=4;++i)many.copy.push_back(place(first,{i*92.,0.,12.*i},.27*i,unsigned(5+i)));
     const int row=f.add(std::move(many));
     Part top;
-    top.copy.push_back(place(row,{0,0,0},.53,0));
+    if(layout==0){
+        top.copy.push_back(place(row,offset,.53,0));
+    }else{
+        top.solid=plain.solid;
+        if(layout==1){
+            top.copy.push_back(place(row,{45.,0,0},-.27,2));
+            top.copy.push_back(place(row,{-45.,0,0},.27,3));
+        }
+    }
     const int root=f.add(std::move(top));
     f.compile(root);
     return f;
 }
-int main(){
-    Forest f=make();
-    if(!f.indexBytes()){std::puts("Wide spatial kernel unavailable");return 77;}
+static void compare(int layout,P offset){
+    Forest f=make(layout,offset);
+    assert(f.indexBytes()>0);
     const int id=int(f.part.size())-1;
     std::mt19937 rng(1731);
     auto pick=[&](){return double(rng())/rng.max()-.5;};
@@ -59,7 +71,9 @@ int main(){
         if(k%11==0)d={1,0,0};
         if(k%13==0)d={0,0,1};
         if(k%17==0)d={-1.e-16,1,1.e-15};
+        o=o+offset;
         Found a,b;
+        a.id=b.id=k+1;
         a.t=b.t=(k%3)?1.e30:130.;
         bool x=f.traceBase(id,o,d,.001,a),y=f.trace(id,o,d,.001,b);
         assert(x==y&&(!x||same(a,b)));
@@ -67,10 +81,62 @@ int main(){
         Found c,e;
         c.t=e.t=k%2?a.t:245.;
         x=f.traceBase(id,o,d,.001,c,true);
+#ifdef __AVX2__
+        y=f.accelerate(id,o,d,.001,e,true,1);
+#else
         y=f.trace(id,o,d,.001,e,true);
+#endif
         assert(x==y);
         stops+=x;
     }
     assert(hits>1000&&stops>1000);
     std::printf("Matched 200000 contacts and 200000 shadow rays (%d hits, %d occluded)\n",hits,stops);
+    f.compile(-1);
+    assert(!f.indexBytes());
+}
+// Crossing a construction limit must abandon the whole index. Otherwise a
+// ray might miss a body visited after the builder stopped.
+static void fallback(){
+    Forest f;
+    Part room;
+    Solid tile{{0,0,0},{1,0,0},{0,1,0},{0,0,1},{1200,1,1200}};
+    tile.kind=Box;tile.mat=Brick;
+    room.solid.assign(257,tile); // 257 x 64 x 64 bounds are over the limit
+    tile.c={0,6,0};tile.h={1,1,1};tile.mat=Sheet;
+    room.solid.push_back(tile);
+    const int root=f.add(std::move(room));
+    f.compile(root);
+    assert(!f.indexBytes());
+    Found hit;
+    assert(f.trace(root,{0,10,0},{0,-1,0},.001,hit));
+    assert(hit.t==3&&hit.mat==Sheet);
+
+    Part leaf;
+    leaf.solid.push_back(tile);
+    int id=f.add(std::move(leaf));
+    for(int i=0;i<34;i++){
+        Part parent;
+        parent.copy.push_back({id,{0,0,0},{1,0,0},{0,1,0},{0,0,1}});
+        id=f.add(std::move(parent));
+    }
+    f.compile(id);
+    assert(!f.indexBytes());
+    Found deep;
+    assert(f.trace(id,{0,10,0},{0,-1,0},.001,deep));
+    assert(deep.t==3&&deep.mat==Sheet);
+}
+int main(){
+    fallback();
+#if defined(__AVX2__)
+    if(__builtin_cpu_supports("avx512f")&&__builtin_cpu_supports("avx512bw")&&
+       __builtin_cpu_supports("avx512vl")&&__builtin_cpu_supports("avx512dq")){
+        compare(0,{0,0,0});
+        compare(0,{1.e7,-3.e6,8.e6});
+        compare(1,{0,0,0});
+        compare(2,{0,0,0});
+        return 0;
+    }
+#endif
+    std::puts("Wide spatial kernel unavailable");
+    return 77;
 }

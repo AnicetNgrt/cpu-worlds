@@ -166,7 +166,7 @@ struct Place {
         Found g;g.t=h.t;if(!hollows.rock(o,d,from,g))return hit;h=g;return true;
     }
     bool occludes(P o,P d,double from,double far)const{
-        if(civ::branchpack::blocks(kit.lib.f.part,root,o,d,from,far))return true;
+        if(kit.lib.f.blocks(root,o,d,from,far))return true;
         if(hollows.empty())return false;
         Found h;h.t=far;
         return hollows.rock(o,d,from,h);
@@ -466,7 +466,9 @@ struct Place {
         hollows.plant();if(!hollows.empty())std::fprintf(stderr,"PERI_CIV: %zu hollows in the rock\n",hollows.all.size());
         for(const Post& q:posts)streetLamp(all,q.at,q.to,q.high,q.post,q.lumens);
         if(const char* n=std::getenv("PERI_CIV_MYBEDS")){std::FILE* o=std::fopen(n,"w");if(!o)stop(std::string("cannot write ")+n);for(const auto& q:all.beds)std::fprintf(o,"%.4f %.4f %.4f %.6f %.6f %.6f %.6f %.6f %.6f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %d %d\n",q.at.x,q.at.y,q.at.z,q.u.x,q.u.y,q.u.z,q.w.x,q.w.y,q.w.z,q.hx,q.hz,double(q.soil),double(q.headroom),double(q.side),double(q.water),double(q.care),int(q.hangs),int(q.climbs));std::fclose(o);}
-        if(civ::Fleet::on())fleet.room(kit.lib.f,all);root=kit.lib.f.add(all.take());if(civ::Fleet::on())fleet.settle(kit.lib.f,{root});lampsOf(root,{0,0,0},{1,0,0},{0,1,0},{0,0,1});if(ShopFronts::on()){std::vector<P> where;for(const LampSpot& l:lamps)where.push_back({l.at[0],l.at[1],l.at[2]});shopList.find(kit,root,{0,0,0},{1,0,0},{0,1,0},{0,0,1});shopList.lamps(where);if(wares::on())warePlan.make(shopList.all,int(shops::lane()));size_t in=0;for(int i:shopList.ofLamp)in+=i>=0;std::fprintf(stderr,"PERI_CIV: %zu shops with hours of their own, %zu of them empty, %zu lamps in them\n",shopList.all.size(),shopList.dusty.size(),in);}box=kit.lib.f.part[root].box;{std::vector<Copy> g;glass::gather<HouseKit,P,Copy>(kit,root,{0,0,0},{1,0,0},{0,1,0},{0,0,1},g);if(!g.empty()){Build b;b.copies=std::move(g);const size_t n=b.copies.size();clear=kit.lib.f.add(b.take());std::fprintf(stderr,"PERI_CIV: clear glass before the rooms of %zu blocks\n",n);}}
+        if(civ::Fleet::on())fleet.room(kit.lib.f,all);root=kit.lib.f.add(all.take());if(civ::Fleet::on())fleet.settle(kit.lib.f,{root});
+        kit.lib.f.compile(root);
+        lampsOf(root,{0,0,0},{1,0,0},{0,1,0},{0,0,1});if(ShopFronts::on()){std::vector<P> where;for(const LampSpot& l:lamps)where.push_back({l.at[0],l.at[1],l.at[2]});shopList.find(kit,root,{0,0,0},{1,0,0},{0,1,0},{0,0,1});shopList.lamps(where);if(wares::on())warePlan.make(shopList.all,int(shops::lane()));size_t in=0;for(int i:shopList.ofLamp)in+=i>=0;std::fprintf(stderr,"PERI_CIV: %zu shops with hours of their own, %zu of them empty, %zu lamps in them\n",shopList.all.size(),shopList.dusty.size(),in);}box=kit.lib.f.part[root].box;{std::vector<Copy> g;glass::gather<HouseKit,P,Copy>(kit,root,{0,0,0},{1,0,0},{0,1,0},{0,0,1},g);if(!g.empty()){Build b;b.copies=std::move(g);const size_t n=b.copies.size();clear=kit.lib.f.add(b.take());std::fprintf(stderr,"PERI_CIV: clear glass before the rooms of %zu blocks\n",n);}}
         std::fprintf(stderr,"PERI_CIV: %d houses, %.0f bodies shown, %zu lamps, %zu of them street lamps, box %.1f %.1f %.1f to %.1f %.1f %.1f\n",houses,kit.lib.f.shown(root),lamps.size(),posts.size(),box.lo.x,box.lo.y,box.lo.z,box.hi.x,box.hi.y,box.hi.z);
 #ifdef CIV_MY_FORMS_LENT
         my::Lent::done();
@@ -478,7 +480,9 @@ struct Place {
                 if(give){std::vector<Solid>().swap(q.solid);std::vector<Copy>().swap(q.copy);std::vector<Part::Node>().swap(q.node);q.levels.release();std::vector<int>().swap(q.order);}}
             if(give)malloc_trim(0);      // the many small pieces go back to the machine, not only to the heap
             std::fprintf(stderr,"PERI_CIV_UNUSED: %zu of %zu stored parts are used by nothing here, %.1f MB, %s\n",many,all.size(),idle/1e6,give?"given back":"kept");}
-        double bytes=0;for(const Part& q:kit.lib.f.part)bytes+=double(q.solid.size()*sizeof(Solid)+q.copy.size()*sizeof(Copy)+q.node.size()*sizeof(Part::Node)+q.order.size()*4);
+        double bytes=double(kit.lib.f.indexBytes());
+        for(const Part& q:kit.lib.f.part)bytes+=double(q.solid.size()*sizeof(Solid)+q.copy.size()*sizeof(Copy)+
+            q.node.size()*sizeof(Part::Node)+q.order.size()*sizeof(int)+q.levels.bytes());
         std::fprintf(stderr,"PERI_CIV: %zu stored parts, %.1f MB, of these %.1f MB for the town's %zu copies; made in %.2f s\n",kit.lib.f.part.size(),bytes/1e6,kit.lib.f.part[root].copy.size()*sizeof(Copy)/1e6,kit.lib.f.part[root].copy.size(),std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count());
     }
 };

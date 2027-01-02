@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <type_traits>
 // Scale in steps. Sizes tied to people are fixed in metres and only their number grows with a body:
 //   railing, step, door 1 m / storey, window, car 4 m / hall, tree, shuttle 20 m / district 100 m / gate 200 m and up.
 // Each step stands visibly inside the next. Repeated things are parts, placed as copies, up to five levels deep.

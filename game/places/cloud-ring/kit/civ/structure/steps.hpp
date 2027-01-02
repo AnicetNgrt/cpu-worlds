@@ -1,4 +1,7 @@
 #pragma once
+#include <memory>
+#include <type_traits>
+#include <cstring>
 #include "civ-levels.hpp"
 #include <algorithm>
 #include <atomic>
@@ -48,7 +51,14 @@ struct Part {
         return meet(solid[k],o,d,from,far,t,m);
     }
 };
+struct Spatial;
 struct Forest {
+    std::shared_ptr<const Spatial> spatial;
+    int compiled=-1;
+    void compile(int which);
+    size_t indexBytes()const;
+    bool accelerate(int which,P o,P d,double from,Found& h,bool any,unsigned key)const;
+
     std::vector<Part> part;static inline bool bare=false;               // bare: leave out the stand-in leaves; the beds stay for real plants
     int add(Part p){if(bare)p.solid.erase(std::remove_if(p.solid.begin(),p.solid.end(),[](const Solid& s){return s.mat==Leaf;}),p.solid.end());clearBeds(p);finish(p);part.push_back(std::move(p));return int(part.size())-1;}
     Box3 bounds(const Copy& c)const{
@@ -166,6 +176,21 @@ struct Forest {
     static int split(Part& p,const std::vector<Box3>& b,int a,int e,int depth=0){return Splitter(p,b).go(p.node,a,e,depth,-1);}      // for the whole list only: a=0, e=all. Threads are joined on return, children stand after their box
     // t stays the same number at every level, because the direction is scaled along with the ray.
     bool trace(int which,P o,P d,double from,Found& h,bool any=false,unsigned key=1)const{
+#ifdef __AVX2__
+        if(which==compiled&&!any&&!h.hit&&!h.what&&from>=0&&h.t>from)return accelerate(which,o,d,from,h,false,key);
+#endif
+        return traceBase(which,o,d,from,h,any,key);
+    }
+    bool blocks(int which,P o,P d,double from,double far)const{
+#ifdef __AVX2__
+        if(which==compiled&&from>=0&&far>from){
+            Found h;h.t=far;
+            return accelerate(which,o,d,from,h,true,1);
+        }
+#endif
+        return branchpack::blocks(part,which,o,d,from,far);
+    }
+    bool traceBase(int which,P o,P d,double from,Found& h,bool any=false,unsigned key=1)const{
         const Part& q=part[which];if(q.node.empty())return false;
         bool found=false;
         branchpack::walk(q.levels,q.node,o,d,from,h.t,[&](const Part::Node& c){
@@ -190,6 +215,8 @@ struct Forest {
     double stored(int which)const{return double(part[which].solid.size()+part[which].copy.size());}
     double shown(int which)const{double n=double(part[which].solid.size());for(const auto& c:part[which].copy)n+=shown(c.part);return n;}
 };
+#include "spatial.hpp"
+
 struct Build:Kit {                                             // a kit that also places copies
     std::vector<Copy> copies;std::vector<Bed> beds;
     static inline int grove=-1,shrubs=-1;                         // previews only: a sketch of plants on the beds, never stored or counted

@@ -96,6 +96,7 @@
 "kit/civ/structure/civ-slabs.hpp": "traffic/structure/civ-slabs.hpp",
 "kit/civ/structure/solid.hpp": "traffic/structure/solid.hpp",
 "kit/civ/structure/civ-levels.hpp": "scene/render/civ-levels.hpp",
+"kit/civ/structure/spatial.hpp": "traffic/structure/spatial.hpp",
 "kit/civ/structure/steps.hpp": "places/monostreet/kit/civ/structure/steps.hpp",
 "kit/civ/structure/sure.hpp": "traffic/structure/sure.hpp",
 "kit/civ/structure/terrace_front.hpp": "places/lights/kit-jd/civ/structure/terrace_front.hpp",
