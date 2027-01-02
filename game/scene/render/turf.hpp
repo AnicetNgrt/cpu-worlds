@@ -128,46 +128,6 @@ inline Fallen litterfall(const Frame& f,V p,V up,F span,F moisture){
 // together across a continuous patch. The fine-scale normal and tint use
 // derivatives from the same material lattice. The partial footprint term
 // compensates for upright stems crossing an oblique contact.
-// 1, or 0 where the plan of a town lets no wild plant root: a house's plot, the strip beside a way. Asked by the ground's own point, as the garden asks for its plants.
-inline bool turfGridEnabled(){
-    static const bool enabled=[]{
-        const char* value="1";
-        return value&&value[0]=='1'&&value[1]==0;
-    }();
-    return enabled;
-}
-inline F tilledScalar(const Frame& f,const Intersection& hit,V d){
-    static const bool on=[]{const char* q="1";return q&&*q=='1';}();
-    F kept(1.f);if(!on||!civ::growth().near(f.crust.xyz,2000.))return kept;
-    constexpr int lanes=int(sizeof(F)/4);const V p=d*(hit.t*1.e6f)+V(f.up)*f.clearance;
-    alignas(64) float x[lanes],y[lanes],z[lanes],k[lanes];std::memcpy(x,&p.x,sizeof x);std::memcpy(y,&p.y,sizeof y);std::memcpy(z,&p.z,sizeof z);
-    const double* e=f.crust.xyz;const double l=(planets[0][0]*1.e6+double(f.level))/std::sqrt(e[0]*e[0]+e[1]*e[1]+e[2]*e[2]);
-    for(int i=0;i<lanes;i++){double q[3]={e[0]*l+x[i],e[1]*l+y[i],e[2]*l+z[i]};const double r=std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]);for(double& v:q)v/=r;k[i]=civ::growth().occupied(q,r,.06,2.)?0.f:1.f;}
-    std::memcpy(&kept,k,sizeof k);return kept;
-}
-inline F tilled(const Frame& f,const Intersection& hit,V d){
-    if(!turfGridEnabled())return tilledScalar(f,hit,d);
-    static const bool on=[]{const char* q="1";return q&&*q=='1';}();
-    F kept(1.f);if(!on||!civ::growth().near(f.crust.xyz,2000.))return kept;
-    static thread_local auto sweep=std::make_unique<civ::Growth::TurfGrid>();
-    const auto& ground=civ::growth();
-    constexpr int lanes=int(sizeof(F)/4);const V p=d*(hit.t*1.e6f)+V(f.up)*f.clearance;
-    alignas(64) float x[lanes],y[lanes],z[lanes],k[lanes];std::memcpy(x,&p.x,sizeof x);std::memcpy(y,&p.y,sizeof y);std::memcpy(z,&p.z,sizeof z);
-    const double* e=f.crust.xyz;const double l=(planets[0][0]*1.e6+double(f.level))/std::sqrt(e[0]*e[0]+e[1]*e[1]+e[2]*e[2]);
-    // Widely spaced samples do not amortize the cell survey. The
-    // scalar and filtered routes apply the identical occupancy test.
-    const F interval=hit.t*(f.projection*1.e6f);
-    const bool coarse=!any(interval<.764f),fine=any(interval<.136f);
-    for(int i=0;i<lanes;i++){
-        double q[3]={e[0]*l+x[i],e[1]*l+y[i],e[2]*l+z[i]};
-        const double r=std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]);
-        for(double& v:q)v/=r;
-        const bool closed=coarse?ground.occupied(q,r,.06,2.):
-                           fine?sweep->test<1>(ground,q,r):sweep->test<2>(ground,q,r);
-        k[i]=closed?0.f:1.f;
-    }
-    std::memcpy(&kept,k,sizeof k);return kept;
-}
 // How far the ground under each ray belongs to a town: civ::Growth::settled(), as the seeds ask it. 0 on other worlds.
 inline F settled(int world,V up){
     F part(0.f);const auto& ground=civ::growth();if(world!=0||ground.empty())return part;
@@ -205,24 +165,48 @@ inline float strewn(const double* p,float pixel){
 }
 // How much of the green there is at the edge of kept ground (a house's plot, the strip beside a way): all of it from half a metre outside, tongues up to a metre
 // inside, instead of a line. Of a narrow and a wide edge the greener counts. Wild plants still root up to it, so single tufts stand in the strewn sand.
-template<class M>
-inline F tilledEdge(const Frame& f,const Intersection& hit,V d,F plot,M close){
-    static thread_local auto sweep=std::make_unique<civ::Growth::EdgeGrid>();const auto& ground=civ::growth();
-    if(!ground.near(f.crust.xyz,2000.))return plot;
-    constexpr int lanes=int(sizeof(F)/4);const V p=d*(hit.t*1.e6f)+V(f.up)*f.clearance;const F ask=sel(close,F(1.f),F(0.f)),wide=hit.t*(f.projection*1.e6f);
-    alignas(64) float x[lanes],y[lanes],z[lanes],k[lanes],a[lanes],w[lanes];std::memcpy(x,&p.x,sizeof x);std::memcpy(y,&p.y,sizeof y);std::memcpy(z,&p.z,sizeof z);std::memcpy(k,&plot,sizeof k);std::memcpy(a,&ask,sizeof a);std::memcpy(w,&wide,sizeof w);
-    const double* e=f.crust.xyz;const double l=(planets[0][0]*1.e6+double(f.level))/std::sqrt(e[0]*e[0]+e[1]*e[1]+e[2]*e[2]);
-    for(int i=0;i<lanes;i++)if(a[i]>0.f){
-        double q[3]={e[0]*l+x[i],e[1]*l+y[i],e[2]*l+z[i]};const double at[3]={q[0],q[1],q[2]},r=std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]);for(double& v:q)v/=r;
-        const double away=sweep->distance(ground,q,r);if(!(away<1.2))continue;      // open ground
-        const float gap=float(away),heap=strewn(at,w[i]);      // metres to the edge, below 0 inside
+// At short range use the same survey of building footprints for the
+// root mask and both soft borders. Distant lanes still ask for a mask.
+inline F tilled(const Frame& f,const Intersection& hit,V d,bool border=false){
+    const auto& ground=civ::growth();
+    if(!ground.near(f.crust.xyz,2000.))return F(1.f);
+    static thread_local auto sweep=std::make_unique<civ::Growth::SoilGrid>();
+    const F width=hit.t*(f.projection*1.e6f),near_=border?smooth(.60f,.30f,width):F(0.f);
+    const bool coarse=!any(width<.764f);
+    const bool fine=any(width<.136f);
+    constexpr int lanes=int(sizeof(F)/4);
+    const V p=d*(hit.t*1.e6f)+V(f.up)*f.clearance;
+    alignas(64) float x[lanes],y[lanes],z[lanes],k[lanes],a[lanes],w[lanes],softened[lanes];
+    std::memcpy(x,&p.x,sizeof x);std::memcpy(y,&p.y,sizeof y);std::memcpy(z,&p.z,sizeof z);
+    std::memcpy(a,&near_,sizeof a);std::memcpy(w,&width,sizeof w);
+    const double* e=f.crust.xyz;
+    const double l=(planets[0][0]*1.e6+double(f.level))/std::sqrt(e[0]*e[0]+e[1]*e[1]+e[2]*e[2]);
+    for(int i=0;i<lanes;i++){
+        const double at[3]={e[0]*l+x[i],e[1]*l+y[i],e[2]*l+z[i]};
+        const double r=std::sqrt(at[0]*at[0]+at[1]*at[1]+at[2]*at[2]),q[3]={at[0]/r,at[1]/r,at[2]/r};
+        if(!(a[i]>0.f)){
+            // Widely spaced points do not amortize a cell survey.
+            const bool closed=coarse?ground.occupied(q,r,.06,2.):
+                              fine?sweep->test<1>(ground,q,r):sweep->test<2>(ground,q,r);
+            softened[i]=k[i]=closed?0.f:1.f;
+            continue;
+        }
+        const double away=sweep->distance(ground,q,r);
+        const bool closed=sweep->closedAt(ground,q,r,away);
+        k[i]=closed?0.f:1.f;
+        if(away>=.5){softened[i]=1.f;continue;}
+        if(away<=-.97){softened[i]=0.f;continue;}
+        const float gap=float(away),heap=strewn(at,w[i]);
         const auto green=[&](float reach,float soft){
-            const float mid=std::clamp((gap-.12f)/reach,-1.f,1.f);if(!(mid>-1.f&&mid<1.f))return mid>0.f?1.f:0.f;      // the heaps have no weight here
-            const float s=std::clamp(.5f+(gap-.12f)/soft+.75f*(1.f-mid*mid)*heap,0.f,1.f);return s*s*(3.f-2.f*s);
+            const float mid=std::clamp((gap-.12f)/reach,-1.f,1.f);
+            if(!(mid>-1.f&&mid<1.f))return mid>0.f?1.f:0.f;
+            const float s=std::clamp(.5f+(gap-.12f)/soft+.75f*(1.f-mid*mid)*heap,0.f,1.f);
+            return s*s*(3.f-2.f*s);
         };
-        k[i]=std::max(green(1.08f,1.7f),away<.5?green(.38f,.6f):k[i]);
+        softened[i]=std::max(green(1.08f,1.7f),green(.38f,.6f));
     }
-    F open;std::memcpy(&open,k,sizeof open);return open;
+    F root,soft;std::memcpy(&root,k,sizeof k);std::memcpy(&soft,softened,sizeof softened);
+    return border?mix(root,soft,near_):root;
 }
 inline V surface(const Frame& f,const Intersection& hit,V d,V ng,V ground,F h,F pixel,F footprint,
                  F visibility,F terminator,F diffuse,F growth,F slope,F dry,const terrestrial::Column& column,seedbedLight::Patch* skin=nullptr,

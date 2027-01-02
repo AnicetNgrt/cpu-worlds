@@ -567,149 +567,149 @@ public:
             most=std::min(most,out);
         }
     }
-    // distance() for the soil rays of a picture, up to 1.2 m. A cell of one metre keeps the areas that can lie so near to any of
-    // its points; the others of its lot never lower the answer. Deeper inside than .97 m the answer may be any number below -.97.
-    struct EdgeGrid {
-        static constexpr double most=1.2,tall=2.,deep=.97;
-        static constexpr int count=1024,room=28;
-        struct alignas(64) Tile {
+    // Each 32 m lot often covers hundreds of faces from several floors.
+    // Share a shortlist between adjacent soil cells. All three pitches
+    // divide a lot exactly, including at negative world coordinates.
+    struct Footprints {
+        static constexpr double most=1.2,tall=2.,deep=.97,grass=.06;
+        enum Contact { outside,partial,inside };
+        // Project the whole cell onto each edge normal. Enlarge it a
+        // little so rounding at a boundary only adds candidates. The
+        // outer limit keeps potential contacts. The inner limit lets
+        // the caller accept the entire cell without any point tests.
+        static Contact classify(const Floor& f,D3 centre,double half,double outer,double inner){
+            if(f.lawn)return outside;
+            const auto extent=[&](D3 n){return (half+1.e-6)*(std::abs(n.x)+std::abs(n.y)+std::abs(n.z))+1.e-7;};
+            const D3 d=centre-f.o;
+            const double h=dot(d,f.n),rise=extent(f.n);
+            if(h+rise<f.low-tall||h-rise>f.high+.5)return outside;
+            bool full=h-rise>=f.low-tall&&h+rise<=f.high+.5;
+            const double a=dot(d,f.u),b=dot(d,f.v);
+            if(f.radius>0){
+                const double x=extent(f.u),y=extent(f.v),project=std::sqrt(x*x+y*y);
+                const double gap=std::sqrt(a*a+b*b)-f.radius;
+                if(gap-project>outer)return outside;
+                if(gap+project>=inner)full=false;
+            }else for(int i=0;i<f.count;++i){
+                const auto* u=f.side[i];const auto* v=f.side[(i+1)%f.count];
+                const double x=v[0]-u[0],y=v[1]-u[1],l=std::sqrt(x*x+y*y);
+                if(l<1.e-6)continue;
+                const double gap=y*(a-u[0])-x*(b-u[1]),out=extent(f.u*y-f.v*x);
+                if(gap-out>l*(outer+1.e-6))return outside;
+                if(gap+out>=l*inner)full=false;
+            }
+            return full?inside:partial;
+        }
+        static uint32_t hash(int x,int y,int z){
+            const uint32_t h=uint32_t(x)*0xac564b05u+uint32_t(y)*0x6ba74be5u+uint32_t(z)*0xb2449d4bu;
+            return h^(h>>16);
+        }
+        template<int room> struct Tile {
             int32_t x=0,y=0,z=0;
-            bool used=false,sunk=false;
+            uint8_t scale=0;
+            bool full=false;
             uint16_t entries=0;
             uint32_t list[room];
+            bool at(int i,int j,int k,int pitch)const{return scale==pitch&&x==i&&y==j&&z==k;}
+            void reset(int i,int j,int k,int pitch){
+                x=i;y=j;z=k;scale=uint8_t(pitch);entries=0;full=false;
+            }
+            void add(uint32_t id){
+                if(entries<room)list[entries]=id;
+                if(entries<=room)++entries;
+            }
         };
-        static_assert(sizeof(Tile)==128);
-        std::array<Tile,count> cache{};
+        struct Candidates {
+            const uint32_t* list;
+            size_t count;
+            const uint32_t* begin()const{return list;}
+            const uint32_t* end()const{return count?list+count:list;}
+        };
+        static constexpr int limit=64;
+        Tile<limit> cache[128]{};
+        Candidates nearby(const Growth& host,D3 p){
+            constexpr int pitch=4;
+            static_assert(cell==32.);
+            const int x=int(std::floor(p.x/pitch)),y=int(std::floor(p.y/pitch)),z=int(std::floor(p.z/pitch));
+            auto& e=cache[hash(x,y,z)&127];
+            if(e.at(x,y,z,pitch)&&e.entries<=limit)return {e.list,e.entries};
+            const auto group=host.grid.find(cellOf(p));
+            if(!e.at(x,y,z,pitch)){
+                e.reset(x,y,z,pitch);
+                if(group==host.grid.end())return {nullptr,0};
+                const D3 centre{(x+.5)*pitch,(y+.5)*pitch,(z+.5)*pitch};
+                for(uint32_t id:group->second){
+                    if(classify(host.floors[id],centre,2.,most,-deep)==outside)continue;
+                    e.add(id);
+                    if(e.entries>limit)break;
+                }
+                if(e.entries<=limit)return {e.list,e.entries};
+            }
+            // An unusually crowded block uses the complete lot.
+            return {group->second.data(),group->second.size()};
+        }
+        template<int room> void fill(Tile<room>& e,const Growth& host,D3 p,double outer,double inner){
+            const double pitch=e.scale;
+            const D3 centre{(e.x+.5)*pitch,(e.y+.5)*pitch,(e.z+.5)*pitch};
+            for(uint32_t id:nearby(host,p)){
+                const Contact how=classify(host.floors[id],centre,.5*pitch,outer,inner);
+                if(how==inside){e.full=true;break;}
+                if(how==partial)e.add(id);
+            }
+        }
+    };
+    // Soil rays need an exact signed distance up to 1.2 m. Deeper
+    // than .97 m inside a floor both vegetation borders have ended.
+    struct SoilGrid:Footprints {
+        static constexpr int edgeRoom=28,count=1024;
+        static_assert(sizeof(Tile<edgeRoom>)==128);
+        alignas(64) Tile<edgeRoom> edges[count]{};
         double distance(const Growth& host,const double* dir,double radius){
             if(!host.ready()||!(radius>0.&&radius<4.e7))return host.distance(dir,radius,most,tall);
             if(!host.near(dir,most))return most;
             const D3 p=D3{dir[0],dir[1],dir[2]}*radius;
             const int x=int(std::floor(p.x)),y=int(std::floor(p.y)),z=int(std::floor(p.z));
-            const uint32_t hash=uint32_t(x)*0xac564b05u+uint32_t(y)*0x6ba74be5u+uint32_t(z)*0xb2449d4bu;
-            auto& e=cache[(hash^(hash>>16))&(count-1)];
-            if(!e.used||e.x!=x||e.y!=y||e.z!=z){
-                e.used=true;e.sunk=false;e.x=x;e.y=y;e.z=z;e.entries=0;
-                const auto group=host.grid.find(key(lot(p.x),lot(p.y),lot(p.z)));
-                if(group!=host.grid.end()){
-                    const D3 centre{x+.5,y+.5,z+.5};
-                    // The support of the cell, a little more than exact, as in TurfGrid.
-                    const auto extent=[](D3 n){return .500001*(std::abs(n.x)+std::abs(n.y)+std::abs(n.z))+.0000001;};
-                    for(uint32_t id:group->second){
-                        const Floor& f=host.floors[id];if(f.lawn)continue;
-                        const D3 d=centre-f.o;
-                        const double h=dot(d,f.n),rise=extent(f.n);
-                        if(h+rise<f.low-tall||h-rise>f.high+.5)continue;
-                        bool sunk=h-rise>=f.low-tall&&h+rise<=f.high+.5,beyond=false;
-                        const double a=dot(d,f.u),b=dot(d,f.v);
-                        if(f.radius>0){
-                            const double project=std::sqrt(extent(f.u)*extent(f.u)+extent(f.v)*extent(f.v)),far=std::sqrt(a*a+b*b)-f.radius;
-                            beyond=far-project>most;
-                            if(far+project>-deep)sunk=false;
-                        }else for(int i=0;i<f.count;++i){
-                            const auto* u=f.side[i];const auto* v=f.side[(i+1)%f.count];
-                            const double sx=v[0]-u[0],sy=v[1]-u[1],l=std::sqrt(sx*sx+sy*sy);
-                            if(l<1.e-6)continue;
-                            const double gap=(sy*(a-u[0])-sx*(b-u[1]))/l,out=extent(f.u*sy-f.v*sx)/l;
-                            if(gap-out>most+1.e-6){beyond=true;break;}
-                            if(gap+out>-deep)sunk=false;
-                        }
-                        if(beyond)continue;
-                        if(sunk){e.sunk=true;break;}
-                        if(e.entries<room)e.list[e.entries]=id;
-                        if(e.entries<=room)++e.entries;
-                    }
-                }
+            auto& e=edges[hash(x,y,z)&(count-1)];
+            if(!e.at(x,y,z,1)){
+                e.reset(x,y,z,1);
+                fill(e,host,p,most,-deep);
             }
-            if(e.sunk)return -1.;
-            if(e.entries>room)return host.distance(dir,radius,most,tall);
+            if(e.full)return -1.;
+            if(e.entries>edgeRoom)return host.distance(dir,radius,most,tall);
             double near=most;
             for(int i=0;i<e.entries&&near>-deep;i++)nearer(host.floors[e.list[i]],p,tall,near);
             return near;
         }
-    };
-    // Retain full scalar contact near a plot boundary. Each soil ray
-    // uses the same fixed growth test, with a 6 cm horizontal reserve.
-    // These cells divide the 32 m lot exactly, including at negative
-    // coordinates. Only redetermine the candidate floors on crossing a
-    // cell boundary. The published planting registry stays immutable.
-    struct TurfGrid {
-        struct alignas(64) Tile {
-            int32_t x=0,y=0,z=0;
-            uint8_t scale=0;
-            bool inside=false;
-            uint16_t entries=0;
-            uint32_t list[12];
-        };
-        static_assert(cell==32.&&sizeof(Tile)==64);
-        static constexpr int count=1024;
-        std::array<Tile,count> cache{};
-        // Both resolutions tile a 32 m lot by integer intervals.
-        // Cell scale is part of the key, even within mixed depth packets.
-        template<int scale,int reserve=6>
-        bool test(const Growth& host,const double* dir,double radius) {
+        // Same root test as occupied(...,.06,2.,true) given the distance
+        // above. Inside a polygon this is the farthest signed edge. The
+        // widened corner correction starts outside the 6 cm threshold.
+        // Use the original test at numerical ties, and preserve the tighter
+        // town bound where the two searches have different reaches.
+        static bool closedAt(const Growth& host,const double* dir,double radius,double distance){
+            constexpr double width=grass;
+            if(distance>width+1.e-6)return false;
+            if(distance<width-1.e-6)return host.near(dir,width);
+            return host.occupied(dir,radius,width,tall,true);
+        }
+        // Reserve 6 cm for the roots of grass. Scale is part of the key
+        // so mixed depth packets can move between 1 m and 2 m cells.
+        static constexpr int turfRoom=12;
+        static_assert(sizeof(Tile<turfRoom>)==64);
+        alignas(64) Tile<turfRoom> turf[count]{};
+        template<int scale> bool test(const Growth& host,const double* dir,double radius){
             static_assert(scale==1||scale==2);
-            constexpr double pitch=double(scale),wide=reserve/100.,tall=2.;
-            if(!host.ready()||!(radius>0.&&radius<4.e7))return host.occupied(dir,radius,wide,tall,true);
-            if(!host.near(dir,wide))return false;
+            if(!host.ready()||!(radius>0.&&radius<4.e7))return host.occupied(dir,radius,grass,tall,true);
+            if(!host.near(dir,grass))return false;
             const D3 p=D3{dir[0],dir[1],dir[2]}*radius;
-            const int x=int(std::floor(p.x/pitch)),y=int(std::floor(p.y/pitch)),z=int(std::floor(p.z/pitch));
-            uint32_t hash=uint32_t(x)*0xac564b05u+uint32_t(y)*0x6ba74be5u+uint32_t(z)*0xb2449d4bu;
-            auto& e=cache[(hash^(hash>>16))&(count-1)];
-            if(e.scale!=scale||e.x!=x||e.y!=y||e.z!=z){
-                e.scale=scale;e.inside=false;e.x=x;e.y=y;e.z=z;e.entries=0;
-                const auto group=host.grid.find(key(lot(p.x),lot(p.y),lot(p.z)));
-                if(group==host.grid.end())return false;
-                const D3 centre{(x+.5)*pitch,(y+.5)*pitch,(z+.5)*pitch};
-                // Enclose even coordinates exactly on a bin face. For any
-                // linear test n, this is the support of the world-space box.
-                const double half=.5*pitch+.000001;
-                auto extent=[&](D3 n){return half*(std::abs(n.x)+std::abs(n.y)+std::abs(n.z))+.0000001;};
-                for(uint32_t id:group->second){
-                    const auto& f=host.floors[id];if(f.lawn)continue;
-                    const D3 d=centre-f.o;
-                    const double h=dot(d,f.n),rise=extent(f.n);
-                    if(h+rise<f.low-tall||h-rise>f.high+.5)continue;
-                    bool inside=h-rise>=f.low-tall&&h+rise<=f.high+.5;
-                    const double a=dot(d,f.u),b=dot(d,f.v);
-                    if(f.radius>0){
-                        const double project=std::sqrt(extent(f.u)*extent(f.u)+extent(f.v)*extent(f.v));
-                        const double r=f.radius+wide,normal=std::sqrt(a*a+b*b);
-                        if(normal>r+project)continue;
-                        if(normal+project>=r)inside=false;
-                    }else{
-                        bool beyond=false;
-                        for(int i=0;i<f.count;++i){
-                            const auto* u=f.side[i];const auto* v=f.side[(i+1)%f.count];
-                            const double x=v[0]-u[0],y=v[1]-u[1],l=std::sqrt(x*x+y*y);
-                            if(l<1.e-6)continue;
-                            const double gap=y*(a-u[0])-x*(b-u[1]),out=extent(f.u*y-f.v*x),edge=l*wide;
-                            if(gap-out>edge){beyond=true;break;}
-                            if(gap+out>=edge)inside=false;
-                        }
-                        if(beyond)continue;
-                    }
-                    if(inside){e.inside=true;break;}
-                    if(e.entries<12)e.list[e.entries]=id;
-                    if(e.entries<=12)++e.entries;
-                }
+            const int x=int(std::floor(p.x/scale)),y=int(std::floor(p.y/scale)),z=int(std::floor(p.z/scale));
+            auto& e=turf[hash(x,y,z)&(count-1)];
+            if(!e.at(x,y,z,scale)){
+                e.reset(x,y,z,scale);
+                fill(e,host,p,grass,grass);
             }
-            if(e.inside)return true;
-            // A worker keeps this table bounded even if every service
-            // in a dense district shares one narrow edge.
-            if(e.entries>12)return host.occupied(dir,radius,wide,tall,true);
-            for(int j=0;j<e.entries;j++){
-                const uint32_t i=e.list[j];
-                const Floor& f=host.floors[i];const D3 d=p-f.o;const double h=dot(d,f.n);
-                if(h<f.low-tall||h>f.high+.5)continue;
-                const double a=dot(d,f.u),b=dot(d,f.v);
-                if(f.radius>0){if(a*a+b*b<(f.radius+wide)*(f.radius+wide))return true;continue;}
-                bool in=true;
-                for(int e=0;e<f.count&&in;e++){
-                    const double *s=f.side[e],*q=f.side[(e+1)%f.count],x=q[0]-s[0],y=q[1]-s[1],l=std::sqrt(x*x+y*y);
-                    in=l<1e-6||(x*(b-s[1])-y*(a-s[0]))/l>-wide;
-                }
-                if(in)return true;
-            }
+            if(e.full)return true;
+            if(e.entries>turfRoom)return host.occupied(dir,radius,grass,tall,true);
+            for(int i=0;i<e.entries;i++)if(covers(host.floors[e.list[i]],p,grass,tall))return true;
             return false;
         }
     };

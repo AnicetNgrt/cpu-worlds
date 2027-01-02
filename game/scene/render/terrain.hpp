@@ -916,9 +916,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             const bool plots=!waterOnly&&any(resolved>0.f);
             if(plots){
                 // One soft edge for everything that asks for room below: colour, turf, leaves, stones, snow. Before, only the colour was softened, over 25 cm.
-                roomToRoot=turf::tilled(frame,hit,d);
-                const F near_=smooth(.60f,.30f,hit.t*(frame.projection*1.e6f));const auto close=near_>0.f;
-                if(any(close))roomToRoot=mix(roomToRoot,turf::tilledEdge(frame,hit,d,roomToRoot,close),near_);
+                roomToRoot=turf::tilled(frame,hit,d,true);
             }
             openEarth::Spot mine;      // the earth between the houses of a town
             if(own&&plots&&openEarth::on())mine=openEarth::spot(frame,hit,d);
@@ -1319,7 +1317,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
     if(!waterOnly&&any(detailWeight>0.f)){
                 F nominal=t*frame.pixelScale();
                 if(any((h>7789.59f)&(nominal<.00048f))&&!(coupled&&!any(bareSand<1.f)))
-                    ground=turf::surface(frame,hit,d,ng,ground,h,pixelMeters,footprint,visibility,terminator,diffuse,growth,slope,dry,column,any(resolved>0.f)?&soil:nullptr,nullptr,turf::turfGridEnabled()&&any(resolved>0.f)?&roomToRoot:nullptr);
+                    ground=turf::surface(frame,hit,d,ng,ground,h,pixelMeters,footprint,visibility,terminator,diffuse,growth,slope,dry,column,any(resolved>0.f)?&soil:nullptr,nullptr,any(resolved>0.f)?&roomToRoot:nullptr);
                 // Loose sand has no crust, no cracks, no felt of roots and no rock pattern: only its grain and its ripples.
                 if(any(dryLand>0.f)){
                     const F keep=1.f-.93f*dryLand;
