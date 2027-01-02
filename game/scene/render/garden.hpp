@@ -7321,6 +7321,9 @@ IN_TREES const Survey& survey(){
         Survey result;
         using Forms=Garden::CrownForms;
         static_assert(Forms::kinds==sizeof(result.formArea)/sizeof(float));
+        // Each tree is measured on its own. The sums below keep their order.
+        #pragma omp parallel for schedule(dynamic,1)
+        for(int job=0;job<Forms::kinds*Forms::perKind;++job){(void)Forms::moments(job/Forms::perKind,job%Forms::perKind);}
         for(int k=0;k<Forms::kinds;k++){
             double top=0.,edge=0.,center=0.,covered=0.,profile=0.;
             for(int i=0;i<Forms::perKind;i++){

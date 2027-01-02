@@ -117,6 +117,9 @@ IN_FRAME bool resolveCover()
     constexpr int n=cover::size,lanes=sizeof(F)/sizeof(float);
     static_assert(n%lanes==0);
     std::unique_ptr<cover::Parent[]> cells(new cover::Parent[size_t(n)*n]);
+    (void)crownPopulation::survey();                                 // it takes all cores itself, and inside the loop only one
+    // A block writes its own addresses only, and each island's rivers are found once. So the cores share the rows.
+    #pragma omp parallel for schedule(dynamic,1)
     for(int y=0;y<n;y++)for(int x=0;x<n;x+=lanes){
         cover::Index block[lanes];
         for(int k=0;k<lanes;k++)block[k]={x+k,y};
