@@ -167,19 +167,35 @@ struct Scaffold {
             // An old spreading tree: fewer and heavier limbs, some of them lost, so that its outline has bays.
             fill(11,.38f,.88f,.62f,.16f,.62f,.40f);
         }else if(palm(form,code%48u)){
-            // Young fronds stand up in the middle, grown ones arch over, the oldest hang down beside the stem.
-            const int fronds=12+int(1.99f*phase[4]);      // three leaf clusters each: with the leader at most 40, the crown tables hold 41
+            // One continuous midrib per frond. The tilt and length of
+            // each spray come from its interval on the same curved axis
+            // used for branch growth, gaps, wind and distant silhouettes.
+            // Age rotates the basal tangent and increases sag. Equal arc
+            // lengths prevent a folded frond from leaving a detached tip.
+            constexpr int sections=4,maximum=15;
+            static_assert(sections*maximum+1<=bunches&&sections*maximum<=88);
+            const int fronds=13+int(2.99f*phase[4]);
             for(int i=0;i<fronds;i++){
-                auto t=draws();
-                const float q=(i+.25f+.5f*t[0])/fronds,a=initial+turn*i+.23f*(t[1]-.5f);
-                const float r=(1.04f-1.25f*(q-.42f)*(q-.42f))*(.90f+.16f*t[2]),lift=.02f+.15f*q*std::sqrt(q),load=(.36f-.32f*q)*(.78f+.44f*t[3]),side=.10f*spin*(t[4]-.2f);
-                // The cluster lies along its part of the rib. A tree is about 2.6 crown radii high.
-                const auto along=[&](float slope,float reach){if(std::abs(slope)<.07f)slope=slope<0.f?-.07f:.07f;return 1.f/(slope*reach);};
-                const Axis rib=limb(collar(.912f),a,.27f*r,.914f+.75f*lift);
-                const Axis lip=limb(rib,a+.5f*side,.60f*r,.914f+lift-.16f*load);
-                limb(rib,a+.25f*side,.44f*r,.914f+.97f*lift-.05f*load,.128f,2.3f,along(2.6f*(.6f*lift-.16f*load)/(.33f*r),.44f*r));
-                limb(lip,a+.75f*side,.74f*r,.914f+lift-.38f*load,.146f,2.3f,along(-2.6f*.46f*load/(.28f*r),.74f*r));
-                limb(lip,a+side,r,.914f+lift-load,.124f,2.4f,along(-2.6f*.62f*load/(.26f*r),r));
+                const auto t=draws();
+                const float rank=(i+.25f+.5f*t[0])/fronds;
+                const float az=initial+turn*spin*i+.19f*(t[1]-.5f);
+                const float opening=.30f+1.06f*rank+.22f*(t[2]-.5f);
+                const float fall=(2.07f-.8f*rank)*(.80f+.34f*t[3]);
+                const float length=(1.34f-.75f*(rank-.44f)*(rank-.44f))*(.9f+.2f*t[4]);
+                const float root=.912f-.033f*(1.f-rank);
+                const float sweep=.26f*(t[5]-.5f);
+                Axis parent=collar(root);
+                for(int j=0;j<sections;j++){
+                    const float u=.10f+.90f*(j+.5f)/sections;
+                    const float angle=opening-u*fall;
+                    const float radial=(std::sin(opening)-std::sin(angle))*(length/fall);
+                    const float lift=(std::cos(angle)-std::cos(opening))*(length/fall);
+                    const float width=(.093f+.065f*std::sin(3.14159265f*u))*(.95f+.1f*t[6]);
+                    const float half=.97f*.90f*length/sections;
+                    const float along=std::copysign(std::max(.01f,std::abs(std::sin(angle))),angle);
+                    const float tilt=std::cos(angle)/(radial*along);
+                    parent=limb(parent,az+u*sweep,radial,root+breadth(form,family)*lift,width,half/width,tilt);
+                }
             }
         }else if(form==2){
             // A tree of the upper storey: a bare bole, and all leaves in one dome that stands above its neighbours.

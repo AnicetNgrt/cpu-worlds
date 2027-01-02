@@ -1869,6 +1869,7 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
     if(isles::on())shore=mix(shore,s.far.land,s.far.coarse);      // from far away: the share of the footprint that is land
     F moment=.1875f*span*sq(sat(1-sq(elevation)));
     F depth=hi(0,rise-delta+moment/hi(.00001f,1-shore));
+    if(isles::on())depth=mix(depth,s.far.depth,s.far.coarse*s.far.wet);
     // The survey fraction multiplies both wet area and its first
     // moment. Conditional lake depth is unchanged. The dry remainder
     // carries no wetting from the lake.
@@ -2343,13 +2344,22 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
         }
         body=sel(span<212.f,mix(body,offshore,smooth(27.f,212.f,span)),offshore);
     }
-    if(isles::on()&&any(s.far.coarse>0.f)){
-        // From far away one footprint holds reef, lagoon and open sea. Each gives its share of light; the depth in the middle of the footprint says nothing.
-        V open_(.006f,.034f,.133f);open_=open_*(litWater?field.white:monoWater(.109f+.87f*direct*visibility+.143f*terminator));
-        if(bands){WaterColumn sample(F(0),F(0),air.sediment,air.temperature,grain,newland::burden(norm(V(frame.up)+entry*1.e-7f)));open_=root(sample.rho)*(field.white*(1.f+.042f*grain));}
-        const V lit_=litWater?field.white:monoWater(.109f+.87f*direct*visibility+.143f*terminator),reef_=lit_*V(.27f,.52f,.49f),lagoon_=lit_*V(.10f,.49f,.47f);
-        const F water=1.f/hi(.02f,1.f-s.far.land),rim=lo(1.f,s.far.rim*water),still=lo(1.f-rim,s.far.lagoon*water);
-        body=mix(body,root(open_*open_*(1.f-rim-still)+reef_*reef_*rim+lagoon_*lagoon_*still),s.far.coarse);
+    if(isles::on()&&any((s.far.coarse>0.f)&(s.far.wet>0.f))){
+        // Light the same water column as at ground level. Conditional
+        // depths preserve shallow sand beside open water. Weight their
+        // returned powers, including the uncovered sea outside the bed.
+        const F raw=s.raw,sand=s.coral;
+        s.coral=s.far.sand;
+        auto at=[&](F h){
+            s.raw=frame.low-h;
+            return under(frame,d,n,bent,bedSlope,k,h,bentAngle,pixel,direct,visibility,terminator,entry,bottom,grain,
+                         litWater?&field:nullptr,bands?&air:nullptr,&s,sea.stir,veil,heading(n,sea.east,sea.north));
+        };
+        V near=at(s.far.shallow);
+        V far=any(s.far.first<1.f)?at(s.far.deep):near;
+        s.raw=raw;s.coral=sand;
+        const V received=mix(far*far,near*near,s.far.first);
+        body=root(mix(body*body,received,s.far.coarse*s.far.wet));
     }
     if(pool){
         F contact=mask(1.f-shore,s.lake>0.f);

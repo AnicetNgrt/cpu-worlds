@@ -1,5 +1,9 @@
 #pragma once
 #include "field-moments.hpp"
+#include "downstream.hpp"
+#include "area-sheet.hpp"
+#include "ribbon-area.hpp"
+#include "surface-index.hpp"
 #include "parts.hpp"
 #include "camera-space.hpp"
 #include "maps.hpp"
@@ -1729,9 +1733,21 @@ struct Frame {
         // A thin layer above that rock must not move any wet contact.
         float islandBed=1.f;
         if(id==0&&isles::on()){const double foot[3]={x*scale,y*scale,z*scale};F head=F(float(built-7790.)),sand=0;
-            const F got=isles::raise<false>(foot,V(0.f),F(0.f),head,nullptr,sand);
+            isles::Reach point;
+            const F got=isles::raise<false>(foot,V(0.f),F(0.f),head,nullptr,sand,nullptr,nullptr,nullptr,&point);
             if(any(got>0.f)){
                 islandShare=got.v[0];islandBed=isles::retainedClasts(sand).v[0];
+                const float keep=1.f-islandShare;
+                riverWet=riverWet*keep+point.wet.v[0];
+                riverCover=riverCover*keep+point.cover.v[0];
+                riverCarved=riverCarved*keep+std::min(0.f,point.cut.v[0]);
+                riverRise=riverRise*keep+point.cut.v[0];
+                riverDepth=riverDepth*keep+point.depth.v[0];
+                if(islandShare>.5f){
+                    riverMargin=riverEdge=point.cover.v[0]>0?point.margin.v[0]:1.e6f;
+                    riverCourse={point.velocity.x.v[0],point.velocity.y.v[0],point.velocity.z.v[0]};
+                    riverSlope={};riverBedScale=1.f-point.cover.v[0];plunge=riverJet=0.f;
+                }
                 float one[sizeof(F)/4];std::memcpy(one,&head.v,sizeof one);built=7790.+double(one[0]);
                 surface=std::clamp(built,sea,surfaceCeiling);bedOffset=float(built-surface);
             }
@@ -2243,7 +2259,7 @@ struct Surface {
     walls::Face wall;      // bare steep rock: beds, cracks, rubble (rock-walls.hpp)
     F stepped=0,scree=0;      // lift of the rock steps in metres; share of fallen rock under their walls
     F islet=0;                                                       // share of an island of the deep sea
-    isles::Far far{F(0),F(0),F(0),F(0),F(0),F(0)};                   // what a wide footprint holds of it, its rain and its lava
+    isles::Far far{};                   // what a wide footprint holds of it, its rain and its lava
     F filmInset=0;
     F carved=0;                                                      // how far a river has cut this ground below the land beside it, metres, zero or less. Sea salt and beach sand reach the land by its own height; its fresh banks lie lower and stay green
     F hollow=0;                                                      // hollows of 100 m to 2 km, in degrees that they are colder (snow.hpp)
@@ -3315,22 +3331,30 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
             plunge=flow.plunge;jet=flow.jet;issued=V(flow.ox,flow.oy,flow.oz);filmDischarge=flow.filmDischarge;filmTransit=flow.filmTransit;
         }
     }
-    F coral=0,islet=0,quartz=0,soaked=0;isles::Far far{F(0),F(0),F(0),F(0),F(0),F(0)};
+    F coral=0,islet=0,quartz=0,soaked=0;isles::Far far{};
     if(id==0&&isles::on()){
         F head=layer-datum.low;V slopes[4]={g,bedGradient,rangeGradient,divideGradient};
-        F rib=0;const F got=isles::raise<shading>(frame.crust.xyz,p,footprint,head,slopes,coral,&rib,nullptr,shading?&far:nullptr);islet=got*(1.f+rib);      // the part over 1: crests of the mountain
+        isles::Reach channel;
+        F rib=0;const F got=isles::raise<shading>(frame.crust.xyz,p,footprint,head,slopes,coral,&rib,nullptr,shading?&far:nullptr,&channel);islet=got*(1.f+rib);      // the part over 1: crests of the mountain
         if(any(got>0.f)){layer=sel(got>0.f,head+datum.low,layer);
             if constexpr(shading){g=slopes[0];bedGradient=slopes[1];rangeGradient=slopes[2];divideGradient=slopes[3];
                 const F left=sq(1.f-got);missing.height=missing.height*left;missing.slope=missing.slope*left;}}
         if(any(got>0.f)){       // no river, lake bed or drowned channel of the old sea floor runs on through the island
             const F keep=1.f-got;dry=1.f-(1.f-dry)*keep;submerged=submerged*keep;
-            if constexpr(!shading)riverCover=riverCover*keep;
+            riverCover=riverCover*keep+channel.cover;
+            riverCut=riverCut*keep+lo(channel.cut,0.f);
+            margin=sel(channel.cover>0.f,channel.margin,margin);
             if constexpr(shading){
                 // All observations of the old block share the support
                 // of its bed. A buried face cannot clear roots, catch
                 // snow or restore its normal above the new surface.
                 standing=standing*keep;foldWide=foldWide*keep;foldWorn=foldWorn*keep;
-                rock=rock*keep;oldClast=oldClast*keep;riverDepth=riverDepth*keep;riverWet=riverWet*keep;riverCover=riverCover*keep;riverRise=riverRise*keep;trunk=trunk*keep;immersed=immersed*keep;stream=stream*keep;
+                rock=rock*keep;oldClast=oldClast*keep;trunk=trunk*keep;immersed=immersed*keep;
+                riverDepth=riverDepth*keep+channel.depth;
+                riverWet=riverWet*keep+channel.wet;riverRise=riverRise*keep+channel.cut;
+                bankSpan=bankSpan*keep+channel.half;
+                stream=stream*keep+channel.velocity;
+                plunge=plunge*keep;jet=jet*keep;issued=issued*keep;filmDischarge=filmDischarge*keep+channel.volume*channel.wet;filmTransit=filmTransit*keep;
             }
         }
     }

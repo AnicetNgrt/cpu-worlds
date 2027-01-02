@@ -13,17 +13,14 @@ namespace isles {
 // An island with land has a word a cell: metres inside the shore in 16 bits, the root of its height in 12, the stream 0 to 15. Then each island has cells twice as wide: metres outside the reef's edge in 16 bits, rain in 32nds of a metre a year, how young the lava is 0 to 255.
 struct Grown {uint32_t seed;float left,low;int32_t wide,tall;float cell,pass[6],wind[2];uint32_t from;uint32_t rest;};
 struct Lay {F e,d,h,stream,rain,lava;};
-struct Isle {double x,y,z;float R,H,core;uint32_t seed;float sea;bool cool;Vec east,north;float reach,sink,width,shift,pass,ox,oy,wx,wy;float a[6],b[6],c[6],d[6],px[3],py[3];const Grown* grown=nullptr;const uint32_t* cells=nullptr;};
+struct Isle {double x,y,z;float R,H,core;uint32_t seed;float sea;bool cool;Vec east,north;float reach,sink,width,shift,pass,ox,oy,wx,wy;float a[6],b[6],c[6],d[6],px[3],py[3];const Grown* grown=nullptr;const uint32_t* cells=nullptr;std::shared_ptr<runoff::Publication> drains=std::make_shared<runoff::Publication>();};
 inline float part(uint32_t seed,uint32_t k){uint32_t q=(seed^(k*0x9e3779b9u))*0x85ebca6bu;q^=q>>13;q*=0xc2b2ae35u;q^=q>>16;return float(q>>8)*(1.f/16777216.f);}
 struct Chart {
     static constexpr int N=256;
-    std::vector<Isle> all;std::vector<std::array<uint16_t,14>> lists;      // small islands stand close: more than six can reach into one cell
-    std::vector<uint16_t> cell;
-    static int at(double x,double y,double z){
-        const double a[3]={x,y,z};int m=std::abs(x)>std::abs(y)?(std::abs(x)>std::abs(z)?0:2):(std::abs(y)>std::abs(z)?1:2);
-        const double q=1./std::max(1.e-9,std::abs(a[m]));const auto k=[&](double v){return std::clamp(int((v*q+1.)*.5*N),0,N-1);};
-        return ((m*2+(a[m]<0))*N+k(a[(m+1)%3]))*N+k(a[(m+2)%3]);
-    }
+    std::vector<Isle> all;
+    using Index=footprint::SurfaceIndex<N>;
+    Index index;
+    static int at(double x,double y,double z){return Index::faceCell(x,y,z);}
 #ifdef __AVX512F__
     // Keep the scalar chart's double translation, reciprocal and
     // cube-face tie order. A seam can run through the middle of a ray
@@ -59,20 +56,14 @@ struct Chart {
         return _mm512_inserti64x4(_mm512_castsi256_si512(half(0)),half(8),1);
     }
 #endif
-    inline int candidates(const double* xyz,V p,uint16_t (&use)[28])const{
-        int count=0;
-        auto collect=[&](int k){
-            const auto l=cell[k];
-            if(!l)return;
-            for(auto id:lists[l]){
-                if(!id)break;
-                bool have=false;
-                for(int j=0;j<count;++j)have=have||use[j]==id;
-                if(!have&&count<28)use[count++]=id;
-            }
-        };
+    inline auto candidates(const double* xyz,V p,F radius=F(0))const{
+        constexpr int rays=int(sizeof(F)/sizeof(float));
+        float r=0;
+        for(int i=0;i<rays;i++)r=std::max(r,radius.v[i]);
+        Index::Query<rays> sections(index,r*1.00001e-7);
+        auto collect=[&](int bin){sections.add(bin);};
 #ifdef __AVX512F__
-        // Existing overlapping islands blend in first-encounter order.
+        // Visit each intersected cell once, in any lane order.
         const I key=tiles(xyz,p);
         const I prev=_mm512_permutexvar_epi32(_mm512_setr_epi32(0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14),key);
         unsigned pending=1u|_mm512_cmpneq_epi32_mask(prev,key);
@@ -89,7 +80,7 @@ struct Chart {
             if(k!=last)collect(last=k);
         }
 #endif
-        return count;
+        return sections;
     }
     static bool living(double x,double y,double z,float* out);
     struct Group {double x,y,z,r;uint32_t from,to;};      // sphere around some neighbours, in planet radii
@@ -119,7 +110,7 @@ struct Chart {
         if(all_){
             static_assert(sizeof(Grown)==64);for(uint32_t k=0;k<all_[2];++k){const auto* g=reinterpret_cast<const Grown*>(all_+16+16*k);lands[g->seed]=g;}
         }
-        char line[400];lists.push_back({});cell.assign(6*N*N,0);
+        char line[400];
         while(std::fgets(line,sizeof line,f)){Isle s{};unsigned seed;s.sea=26.f;if(line[0]=='#'||std::sscanf(line,"%lf %lf %lf %f %f %f %u %f",&s.x,&s.y,&s.z,&s.R,&s.H,&s.core,&seed,&s.sea)<7)continue;s.cool=s.sea<21.f;anyCool=anyCool||s.cool;
             const double n=1./std::sqrt(s.x*s.x+s.y*s.y+s.z*s.z);s.x*=n;s.y*=n;s.z*=n;s.seed=seed;
             const double e=1./std::sqrt(s.x*s.x+s.z*s.z);const double ex=s.z*e,ez=-s.x*e;s.east={float(ex),0.f,float(ez)};s.north={float(s.y*ez),float(s.z*ex-s.x*ez),float(-s.y*ex)};
@@ -127,13 +118,13 @@ struct Chart {
             for(int k=0;k<6;++k){const float p=6.2831853f*part(seed,k),q=6.2831853f*part(seed,k+8);s.a[k]=std::cos(p)*.5f/(k+2);s.b[k]=std::sin(p)*.5f/(k+2);s.c[k]=std::cos(q)*.5f/(k+1);s.d[k]=std::sin(q)*.5f/(k+1);}
             for(int k=0;k<3;++k){const float p=6.2831853f*(part(seed,20+k)*.7f+k)/3.f;s.px[k]=std::cos(p);s.py[k]=std::sin(p);}
             if(const auto g=lands.find(s.seed);g!=lands.end()){s.grown=g->second;s.cells=all_+g->second->from;s.wx=g->second->wind[0]*-1.f;s.wy=g->second->wind[1]*-1.f;s.shift=.35f*g->second->cell;s.sink=std::clamp(2.5f+.0013f*s.R,3.f,38.f);s.width=std::clamp(.05f*s.R,130.f,800.f);for(int k=0;k<3;++k){s.px[k]=g->second->pass[2*k];s.py[k]=g->second->pass[2*k+1];}}
-            const uint16_t id=uint16_t(all.size());all.push_back(s);
-            for(int i=-14;i<=14;++i)for(int j=-14;j<=14;++j){const double u=i*s.reach/14./1.e7,v=j*s.reach/14./1.e7;
-                auto& c=cell[at(s.x+s.east.x*u+s.north.x*v,s.y+s.north.y*v,s.z+s.east.z*u+s.north.z*v)];
-                if(!c){if(lists.size()>65000){std::fprintf(stderr,"PERI_ISLES: too many cells\n");continue;}c=uint16_t(lists.size());lists.push_back({});}
-                bool in_=false;for(auto& q:lists[c]){if(q==id+1){in_=true;break;}if(!q){q=uint16_t(id+1);in_=true;break;}}if(!in_)std::fprintf(stderr,"PERI_ISLES: island %d has no room in its cell\n",int(id));}}
+            all.push_back(s);
+        }
+        index.build(all,[](const Isle& s){
+            return Index::Ball{s.x,s.y,s.z,s.reach*1.00001e-7};
+        });
         bundle();biosphere::islandLife=&living;
-        std::fclose(f);std::fprintf(stderr,"PERI_ISLES: %zu islands in %zu cells\n",all.size(),lists.size()-1);
+        std::fclose(f);std::fprintf(stderr,"PERI_ISLES: %zu islands, %zu bytes for the support index\n",all.size(),index.bytes());
     }
 #else
     ;
@@ -204,21 +195,14 @@ IN_FRAME Slope slope(const Isle& s,const Lay& q,F u,F v,F d,F strand,F width)
 #else
 ;
 #endif
-// What a wide footprint holds of an island, in shares of its area: land, bright reef, bright floor of the lagoon. coarse: how far the footprint is wider than the reef, so that these shares count and not the one point in its middle.
-struct Far {F coarse,land,rim,lagoon,rain,lava;};      // rain: metres a year, 0 where nobody knows. lava: 1 fresh and black, 0 old and overgrown
+// The shore is measured with the terrain generator after runoff.
+// These are conditional moments. Land and water are lit separately,
+// so adding a dry rock never replaces the radiance of every wet ray.
+struct Far {
+    F coarse=0,land=0,wet=0,depth=0,rain=0,lava=0;
+    F shallow=0,deep=0,first=0,sand=0,second=0;
+};
 inline F share(F x){return x/(1.f+x);}
-inline Far shares(const Isle& s,F width,F e,F d,F wide,F islets,F stands=F(1)){      // wide: the reef flat here. islets: which share of it stands over the sea. stands: 0 where it has drowned
-    Far o{smooth(.10f,.42f,width*(1.f/s.width)),F(0),F(0),F(0),F(0),F(0)};if(!any(o.coarse>0.f)){o.coarse=F(0);return o;}
-    const F per=1.f/hi(1.f,width),round=lo(1.f,1.8f*s.R*per);const auto held=[&](F in){return sat(.5f+in*per);};      // a disc smaller than the footprint fills less of it than a strip
-    o.land=held(d)*lo(1.f,1.8f*(s.cool||s.grown?s.R:s.R*s.core)*per);const F all=s.cool?F(0):held(0.f-e)*round,mid=s.cool?F(0):held(0.f-e-wide)*round,dry=.42f*islets*hi(0.f,all-mid);
-    // Over deep floor a lagoon is as blue as the sea; its bright share are the shallows and the patch reefs, some seventh of it. The same depths as in ground().
-    const F inner=hi(0.f,-e-wide),in=share(sq(inner*(1.f/(26.f*s.sink)))),off=share(sq(hi(0.f,-d)*(1.f/(20.f*s.sink)))),bright=.14f+.86f/(1.f+sq(s.sink*(1.f/7.f)*in*off));
-    const F still=lo(mid,1.f-o.land);o.lagoon=still*bright;o.rim=lo(all-mid,1.f-o.land-still);o.land=o.land+lo(dry,o.rim);o.rim=hi(0.f,o.rim-dry)*(.22f+.78f*stands);return o;
-}
-// The same far inland, where all is land.
-inline Far middle(const Isle& s,F width,F d){const F per=1.f/hi(1.f,width);return {smooth(.10f,.42f,width*(1.f/s.width)),sat(.5f+d*per)*lo(1.f,1.8f*s.R*per),F(0),F(0),F(0),F(0)};}
-// The share that is land is drawn as land, not as the beach that a point may hit.
-inline F seen(F h,const Far& far){return mix(h,hi(h,F(12.f)),far.coarse*smooth(0.f,.1f,far.land));}
 struct Ground {F h,w,sand,rib;Far far;};
 // Height over the sea at (u,v) metres east and north of the middle.
 // Farther inland than this no form of the shore reaches: there only the grown land counts, which is most of what a ray meets.
@@ -233,7 +217,7 @@ IN_FRAME Ground ground(const Isle& s,F u,F v,F width,bool centre=false,bool full
         land_of=lay(s,u,v,LAND);const float far_=inland(s);deep=smooth(.4f*far_,far_,land_of.d);
         if(s.H>0.f&&all(land_of.d>F(far_))){
             const Slope top=slope(s,land_of,u,v,land_of.d,F(0),width);const F high=2.4f*share(land_of.d*.2f)+top.h+4.8f;
-            if(all(high>5.6f)){Far o=middle(s,width,land_of.d);if(full){const Lay q=lay(s,u,v,REEF);o.rain=q.rain;o.lava=q.lava;}return {seen(high,o),F(1),F(0),top.rib,o};}
+            if(all(high>5.6f)){Far o{};if(full){const Lay q=lay(s,u,v,REEF);o.rain=q.rain;o.lava=q.lava;}return {high,F(1),F(0),top.rib,o};}
         }
         const Lay q=lay(s,u,v,REEF);land_of.e=q.e;land_of.rain=q.rain;land_of.lava=q.lava;
     }
@@ -255,10 +239,8 @@ IN_FRAME Ground ground(const Isle& s,F u,F v,F width,bool centre=false,bool full
     const F strip=smooth(-.16f,.16f,n(1400.f,8)+.45f*n(420.f,9)+(grown?.9f*weather-.62f:F(0)));      // where the ring carries islets
     // Away from the swell coral grows slowly, and long reaches of the rim have stayed some metres under water.
     const F stands=grown?hi(strip,smooth(-.20f,.24f,.9f*weather-.40f+.75f*n(4300.f,51)+.35f*n(1500.f,52))):F(1);
-    Far far=shares(s,width,e,d,wide,strip,stands);if(grown){far.rain=land_of.rain;far.lava=land_of.lava;}
-    // Off the land, where the footprint is wider than the reef, only the shares count.
-    if(grown&&all((far.coarse>.9999f)&(d<0.f))){const F h=seen(F(-4.f),far),w=smooth(500.f+.8f*s.R+1500.f,500.f,e);return {h,w,w*smooth(5.6f,3.f,h),F(0),far};}
-    F mountain=0,creek=0,sandy(1);
+    Far far{};if(grown){far.rain=land_of.rain;far.lava=land_of.lava;}
+    F mountain=0,sandy(1);
     F rib=0;                                                                                                     // 1 on the crests between the valleys, 0 on their floors
     if(grown&&any(d>0.f)){
         // Behind a wide lagoon the shore is stones and roots, with a little sand in its coves; where the reef is near its sand feeds one long beach.
@@ -273,18 +255,12 @@ IN_FRAME Ground ground(const Isle& s,F u,F v,F width,bool centre=false,bool full
         const F peak=1.45f*s.H*dome*(.20f+.42f*r1+.22f*r2+.10f*r3+.045f*r4+.16f*(spur-.5f)*out);
         rib=mask(sat(.46f*r1+.30f*sat(r2*1.4f)+.24f*sat(r3*1.6f)+.16f*spur*out),d>0.f);
         const F rough=1.3f*n(60.f,12)*smooth(60.f,200.f,in_)+.22f*n(14.f,13)*smooth(20.f,80.f,in_);
-        // Streams wind on their way to the sea, and their mouths open where the waves work at them.
-        const float fan=3.6f;const F wind=(34.f*n(170.f,31)+13.f*n(61.f,32))/mr,cc=mc-mt*wind,ct=mt+mc*wind;
-        const F line=absF(2.f*grain(cc*fan+.6f*bow+53.f,ct*fan+.6f*bow+53.f,s.seed+61u))*mr*(1.f/(2.f*fan));      // about the metres to the nearest creek
-        const F vale=ease(sat((30.f+.22f*in_-line)/(25.f+.17f*in_)))*smooth(.80f,.45f,up),mouth=1.f+1.6f*sq(sat(1.f-in_*(1.f/45.f)));
-        creek=ease(sat((9.f*mouth-line)/(5.5f*mouth)))*smooth(260.f,90.f,in_);
-        const F land_=2.4f*share(in_/(25.f+16.f*n(260.f,33)))+.012f*lo(in_,400.f)+peak+rough,cut=land_-.62f*vale*hi(0.f,land_-1.6f-.02f*in_);
-        rib=rib*(1.f-.8f*vale);mountain=cut;
+        mountain=2.4f*share(in_/(25.f+16.f*n(260.f,33)))+.012f*lo(in_,400.f)+peak+rough;
     }
     const F w=smooth(500.f+.8f*s.R+1500.f,500.f,e);
     // Above the sand line, an inland packet sees only the mountain.
     // Shore crossings still need both the lagoon and the valley forms.
-    if(all((d>0.f)&(mountain>5.6f)))return {seen(mix(mountain,F(-.45f),creek),far),w,0,rib,far};
+    if(all((d>0.f)&(mountain>5.6f)))return {mountain,w,0,rib,far};
     const F throat=s.pass*(1.f+1.1f*sat(absF(e+.55f*wide)*(1.f/(.8f*wide))));
     F open=0;for(int k=0;k<3;++k)open=hi(open,mask(ease(sat((throat-absF((c*s.py[k]-t*s.px[k])*r+70.f*bend))/(.85f*throat))),c*s.px[k]+t*s.py[k]>0.f));      // a winding channel, wider at both ends
     const F inner=hi(0.f,-e-wide+48.f*n(190.f,25)+17.f*n(55.f,26)),away=hi(0.f,-d),in=share(sq(inner*(1.f/(26.f*s.sink)))),off=share(sq(away*(1.f/(20.f*s.sink)))),quiet=share(inner*(1.f/(10.f*s.sink)));      // wide bright shallows first, then the basin
@@ -325,8 +301,7 @@ IN_FRAME Ground ground(const Isle& s,F u,F v,F width,bool centre=false,bool full
     if(grown){const F sand=h*h;h=sel(h>0.f,h+2.6f*sand/((sand+.6f)*(1.f+.12f*sand))*smooth(5.f,60.f,away),h);}   // storms throw the sand of an islet up to a beach; behind it the ground lies high enough for a wood
     if(grown)h=h-6.5f*(1.f-stands)*smooth(-1.5f,-.9f,e/wide)*smooth(260.f,60.f,e)*smooth(60.f,300.f,away);
     const F gate=open*smooth(-420.f,-20.f,e+wide)*smooth(160.f,40.f,e);h=mix(h,lo(h,-3.f-.7f*s.sink),gate);
-    if(any(d>0.f)){const F beach=hi(mountain,shoal);h=sel(d>0.f,mix(beach,lo(beach,F(-.45f)),creek),h);}
-    h=seen(h,far);
+    if(any(d>0.f)){const F beach=hi(mountain,shoal);h=sel(d>0.f,beach,h);}
     return {h,w,w*mix(F(1),lo(1.f,45.f/hi(1.f,width)),mask(F(1.f),d>0.f))*smooth(5.6f,3.f,h)*(1.f-.8f*smooth(.12f,.5f,heads)*(1.f-bar))*(1.f-.6f*living)*mix(F(1),sandy*(grown?smooth(240.f,70.f,d):F(1)),mask(F(1.f),d>0.f)),rib,far};
 }
 #else
@@ -341,8 +316,8 @@ IN_FRAME Ground crag(const Isle& s,F u,F v,F width,bool centre=false,bool full=f
     if(grown){
         land_of=lay(s,u,v,LAND);const float far_=inland(s);deep=smooth(.4f*far_,far_,land_of.d)*smooth(90.f,150.f,land_of.h);
         if(all((land_of.d>F(far_))&(land_of.h>F(150.f)))){
-            const Slope top=slope(s,land_of,u,v,land_of.d,F(0),width);Far o=middle(s,width,land_of.d);if(full){const Lay q=lay(s,u,v,REEF);o.rain=q.rain;o.lava=q.lava;}
-            return {seen(top.h,o),F(1),F(0),top.rib,o};
+            const Slope top=slope(s,land_of,u,v,land_of.d,F(0),width);Far o{};if(full){const Lay q=lay(s,u,v,REEF);o.rain=q.rain;o.lava=q.lava;}
+            return {top.h,F(1),F(0),top.rib,o};
         }
         const Lay q=lay(s,u,v,REEF);land_of.e=q.e;land_of.rain=q.rain;land_of.lava=q.lava;
     }
@@ -390,8 +365,7 @@ IN_FRAME Ground crag(const Isle& s,F u,F v,F width,bool centre=false,bool full=f
         const F out=shelf+skerry+stack+.6f*n(11.f,36)*shore*smooth(0.f,8.f,e);
         h=sel(d>0.f,h,out);
     }
-    Far far=shares(s,width,e,d,F(s.width),F(0));if(grown){far.rain=land_of.rain;far.lava=land_of.lava;}
-    h=seen(h,far);
+    Far far{};if(grown){far.rain=land_of.rain;far.lava=land_of.lava;}
     return {h,smooth(500.f+.8f*s.R+1500.f,500.f,e),F(0.f),rib,far};
 }
 #else
@@ -400,40 +374,389 @@ IN_FRAME Ground crag(const Isle& s,F u,F v,F width,bool centre=false,bool full=f
 // Both a root at one site and a ray across the island stand on
 // the same thickness of clasts above the coral bed.
 inline F retainedClasts(F coral){return 1.f-.92f*coral;}
+// Sample the terrain and rainfall before any incision or screen filter.
+// This path is shared by the land server, the pressure search and the
+// shaded ray. It uses no eye position, camera time or material palette.
+#ifdef PART_FRAME
+inline runoff::Network survey(const Isle& s){
+    const auto *g=s.grown;
+    const float r=g?.5f*std::max(g->wide,g->tall)*g->cell+2.f*g->cell:
+                      (1.55f*s.core*s.R+2.f*s.shift+80.f);
+    const float x=g?g->left+.5f*(g->wide-1)*g->cell:s.ox;
+    const float y=g?g->low+.5f*(g->tall-1)*g->cell:s.oy;
+    const int size=std::clamp(16*int(std::ceil((2.f*r/12.f)/16.f)),96,240);
+    const float step=2.f*r/size;
+    runoff::Network map(size,step);
+    alignas(64) float row[16],col[16],height[16],rain[16],loss[16];
+    constexpr int lanes=sizeof(F)/sizeof(float);
+    for(int j=0;j<size;j++)for(int i=0;i<size;i+=lanes){
+        // Vary the sampling points within their own control volumes so
+        // flow on a nearly level beach has no preferred grid azimuth.
+        for(int k=0;k<lanes;k++){
+            const uint32_t id=uint32_t(j*size+i+k);
+            col[k]=x-r+step*(float(i+k)+.24f+.52f*part(s.seed,2*id));
+            row[k]=y-r+step*(float(j)+.24f+.52f*part(s.seed,2*id+1));
+        }
+        F u,v;std::memcpy(&u,col,sizeof(F));std::memcpy(&v,row,sizeof(F));
+        const auto dry=s.cool?crag(s,u,v,F(0),false,true):ground(s,u,v,F(0),false,true);
+        const F h=dry.h;
+        // The archived map includes rain on old lava. A surveyed place
+        // that predates it has wind, temperature and topography instead.
+        // Windward ascent raises rainfall. Fresh lava admits more water
+        // to the aquifer before it can feed a surface stream.
+        const F side=((u-x)*s.wx+(v-y)*s.wy)/(r*.6f);
+        const F rainHere=g?dry.far.rain:(1.f+smooth(0.f,740.f,h))*(1.15f+.94f*sat(.5f+.5f*side));
+        const F absorption=sat(.65f+.29f*dry.far.lava+.17f*dry.sand);
+        std::memcpy(height,&h,sizeof(F));std::memcpy(rain,&rainHere,sizeof(F));std::memcpy(loss,&absorption,sizeof(F));
+        for(int k=0;k<lanes;k++)map.at[j*size+i+k]={col[k],row[k],height[k],rain[k],loss[k]};
+    }
+    map.route();
+    return map;
+}
+#endif
+// A longitudinal section's bank has a smooth cubic cross section.
+// Integrate the same profile over the receiver instead of turning
+// channels off when they get narrower than a pixel.
+struct Reach {
+    F wet=0,cover=0,margin=0,depth=0,half=0,cut=0,volume=0;
+    V velocity{0};
+};
+IN_FRAME const runoff::Channels& drainage(const Isle& s)
+#ifdef PART_FRAME
+{
+    auto& p=*s.drains;
+    std::call_once(p.once,[&]{if(s.H>0.f&&s.core>0.f)p.water.build(survey(s));});
+    return p.water;
+}
+#else
+;
+#endif
+
+IN_FRAME Reach channel(const Isle& s,const runoff::Channels& map,F u,F v,F width,Ground& base)
+#ifdef PART_FRAME
+{
+    Reach found;
+    if(!map.n)return found;
+    const F x=(u-map.x0)*(1.f/map.step),y=(v-map.y0)*(1.f/map.step);
+    Mask pending=(x>0.f)&(x<float(map.n))&(y>0.f)&(y<float(map.n))&(base.w>0.f);
+    if(!pending)return found;
+    const F bin=floorF(x)+floorF(y)*float(map.n);
+    const F span=hi(.0002f,width);
+    F contact(1.e20f),reach(0),stage(0),bank(0),tx(0),ty(0),speed(0);
+    while(pending){
+        const int i=int(bin.v[__builtin_ctz(unsigned(pending))]);
+        const Mask group=pending&(absF(bin-float(i))<.5f);
+        pending&=~group;
+        for(uint32_t k=map.start[i];k<map.start[i+1];++k){
+            const auto& q=map.segments[map.index[k]];
+            const F a=u-q.a.x,b=v-q.a.y;
+            const F t=sat((a*q.dx+b*q.dy)*q.inv);
+            const F d2=sq(a-t*q.dx)+sq(b-t*q.dy);
+            auto along=[&](float l,float r){return l+(r-l)*t;};
+            const F half=along(q.a.half,q.b.half),side=2.2f*along(q.a.cut,q.b.cut);
+            // Equal bin overlaps use the identical segment order.
+            Mask take=group&(d2<sq(half+side+lo(.5f*span,F(map.step))))&(half>0.f);
+            if(!take)continue;
+            const F distance=sqrtF(d2)-half;
+            take&=distance<contact;
+            if(!take)continue;
+            contact=sel(take,distance,contact);
+            reach=sel(take,half,reach);
+            bank=sel(take,side,bank);
+            stage=sel(take,along(q.a.z,q.b.z),stage);
+            found.depth=sel(take,along(q.a.depth,q.b.depth),found.depth);
+            speed=sel(take,along(q.a.speed,q.b.speed),speed);
+            tx=sel(take,F(q.tx),tx);ty=sel(take,F(q.ty),ty);
+        }
+    }
+    const Mask active=reach>0.f;
+    if(!active)return found;
+    // Signed primitive of the strip. Integrate both banks, even when
+    // both cross a single receiver. A zero width is a point sample.
+    F away=mask(contact+reach,active),loEdge=away-.5f*span,hiEdge=away+.5f*span;
+    auto integral=[&](F a){
+        const F d=absF(a),t=sat((d-reach)/hi(.0001f,bank));
+        const F side=bank*(t-t*t*t*(1.f-.5f*t));
+        return sel(a>0.f,lo(reach,d)+side,0.f-(lo(reach,d)+side));
+    };
+    const F sharp=ease(sat(1.f-contact/hi(.0001f,bank)));
+    F wet=sat((lo(reach,hiEdge)-hi(0.f-reach,loEdge))/span);
+    F weight=sel(width>0.f,sat((integral(hiEdge)-integral(loEdge))/span),sharp);
+    // Receiving area cannot exceed the length of the contributing
+    // reach. Very wide footprints are held by the surface integral.
+    F length=lo(1.f,map.step/span);
+    found.cover=mask(hi(wet,weight)*length,active);
+    found.wet=mask(wet*length,active);
+    found.half=reach;
+    found.margin=mask(contact,active);
+    found.volume=mask(12.f*sq(found.depth)*speed,active);
+    found.velocity=(V(s.east)*tx+V(s.north)*ty)*speed;
+    const F relief=stage-base.h;
+    found.cut=mask(found.cover*relief,active);
+    base.h=base.h+found.cut;
+    base.rib=base.rib*(1.f-found.cover);
+    base.sand=base.sand*(1.f-found.wet);
+    return found;
+}
+#else
+;
+#endif
+// Bound the precomputation by the size of the source chart. The
+// underlying field has no distant colours or estimated reef cover.
+// Each interval is partitioned into real, equal-area sample columns.
+// The same two endpoints that cut the bed deposit the area of
+// water and both banks in every crossed surface cell. The first
+// moments travel with their own area, even for sub-cell headwaters.
+struct ChannelIntegral {
+    double wet=0,cover=0,level=0,depth=0,width=0,east=0,north=0,volume=0;
+    using Ribbon=footprint::Ribbon;
+    static Ribbon make(const runoff::Segment& s){
+        return {{s.a.x,s.a.y},{s.b.x,s.b.y},s.a.half,s.b.half,2.2*s.a.cut,2.2*s.b.cut};
+    }
+    void add(const runoff::Segment& s,Ribbon::Integral m){
+        const auto both=m.inside+m.fringe;
+        wet+=m.inside.area();cover+=both.area();
+        level+=both.apply(s.a.z,s.b.z);
+        width+=m.inside.apply(s.a.half,s.b.half);
+        depth+=m.inside.apply(s.a.depth,s.b.depth);
+        const double rate=m.inside.apply(s.a.speed,s.b.speed);
+        east+=rate*s.tx;north+=rate*s.ty;
+        auto at=[](const runoff::End& p){return 12.*p.depth*p.depth*p.speed;};
+        volume+=m.inside.apply(at(s.a),at(s.b));
+    }
+    template<class Put> static void sweep(const runoff::Channels& map,double extent,int n,Put&& put){
+        const double pitch=2.*extent/n;
+        auto cell=[&](double v){return std::clamp(int(std::floor((v+extent)/pitch)),0,n-1);};
+        for(const auto& row:map.segments){
+            const auto bar=make(row);const auto bounds=bar.bounds();
+            const int x0=cell(bounds.x0),x1=cell(bounds.x1),y0=cell(bounds.y0),y1=cell(bounds.y1);
+            for(int j=y0;j<=y1;++j)for(int i=x0;i<=x1;++i){
+                const double x=i*pitch-extent,y=j*pitch-extent;
+                const auto m=bar.measure({x,y,x+pitch,y+pitch});
+                if(m.inside.area()+m.fringe.area()>0.)put(i,j).add(row,m);
+            }
+        }
+    }
+};
+struct Soundings {
+    static constexpr int side=64,sub=4;
+    using Sheet=footprint::AreaSheet<19>;
+    Sheet table;
+    double lowest=1.,highest=0.;
+    static float pitch(const Isle& s){return 2.f*s.reach/side;}
+    Soundings(const Isle& s,const runoff::Channels& map){
+        const float spacing=pitch(s)/sub;
+        constexpr int lanes=sizeof(F)/sizeof(float);
+        static_assert((side*sub)%lanes==0);
+        std::vector<ChannelIntegral> water(side*side);
+        ChannelIntegral::sweep(map,s.reach,side,[&](int i,int j)->ChannelIntegral&{return water[j*side+i];});
+        const double inv=1./(double(pitch(s))*pitch(s));
+        table=Sheet(side,side,[&](int row,Sheet::Value* out){
+            for(int j=0;j<sub;j++)for(int x=0;x<side*sub;x+=lanes){
+                alignas(64) float columns[16];
+                for(int l=0;l<lanes;l++)columns[l]=(x+l+.5f)*spacing-s.reach;
+                F a;std::memcpy(&a,columns,sizeof(F));
+                const F b((row*sub+j+.5f)*spacing-s.reach);
+                Ground q=s.cool?crag(s,a,b,F(0),false,true):ground(s,a,b,F(0),false,true);
+
+                for(int l=0;l<lanes;l++){
+                    auto& p=out[(x+l)/sub];
+                    const double cover=q.w.v[l]/double(sub*sub);
+                    const double u=columns[l],v=b.v[l];
+                    if(u*u+v*v>=double(s.reach)*s.reach)continue;
+                    if(!(cover>0.))continue;
+                    const double height=q.h.v[l],sand=q.sand.v[l];
+                    if(height>0.){
+                        p[0]+=cover;
+                        p[1]+=cover*height;
+                        p[2]+=cover*sand;
+                        p[3]+=cover*q.far.rain.v[l];
+                        p[4]+=cover*q.far.lava.v[l];
+                        p[5]+=cover*q.rib.v[l];
+                    }else{
+                        const double h=-height;
+                        // Bounded depth coordinate resolves the first
+                        // few metres even across a very deep channel.
+                        const double t=1./(1.+h*.125);
+                        lowest=std::min(lowest,t);highest=std::max(highest,t);
+                        p[6]+=cover;p[7]+=cover*h;
+                        p[8]+=cover*t;p[9]+=cover*t*t;
+                        p[10]+=cover*t*t*t;p[11]+=cover*sand;
+                    }
+                }
+            }
+            // Contacts are an area, not another colour on the bed.
+            // At a junction the same square metre can only occur once.
+            for(int i=0;i<side;i++){
+                auto& p=out[i];const auto& bank=water[row*side+i];
+                if(!(bank.cover>0.))continue;
+                const double dry=p[0],domain=dry+p[6];
+                const double rate=std::min(inv,domain/bank.cover);
+                const double wet=bank.wet*rate,cover=bank.cover*rate;
+                if(!(cover>0.))continue;
+                const double take=std::max(0.,wet-dry);
+                if(take>0.&&p[6]>0.){
+                    const double retain=std::max(0.,1.-take/p[6]);
+                    for(int j=6;j<12;j++)p[j]*=retain;
+                    p[0]+=take;
+                }
+                const double keep=dry>0.?std::max(0.,1.-cover/dry):0.;
+                p[1]=p[1]*keep+rate*bank.level;
+                p[2]*=dry>0.?std::max(0.,1.-wet/dry):0.;
+                p[5]*=keep;
+                p[12]=wet;p[13]=cover;p[14]=rate*bank.depth;p[15]=rate*bank.width;
+                p[16]=rate*bank.east;p[17]=rate*bank.north;p[18]=rate*bank.volume;
+            }
+        });
+    }
+};
+IN_FRAME void measure(const Isle& s,const runoff::Channels& map,F u,F v,F width,Ground& base,Reach& flow)
+#ifdef PART_FRAME
+{
+    const float inv=1.f/Soundings::pitch(s);
+    // Transition in units of measured support, never distance to the eye.
+    const F blend=smooth(.5f,1.5f,width*inv);
+    const Mask active=blend>0.f;
+    if(!active)return;
+    auto& p=*s.drains;
+    std::call_once(p.buildSheet,[&]{p.sheet=std::make_shared<Soundings>(s,map);});
+    const auto& chart=*static_cast<const Soundings*>(p.sheet.get());
+    unsigned bits=unsigned(active);
+    while(bits){
+        const int l=__builtin_ctz(bits);bits&=bits-1;
+        const double x=double(u.v[l])*inv+.5*Soundings::side,y=double(v.v[l])*inv+.5*Soundings::side;
+        const double radius=.5*double(width.v[l])*inv;
+        const auto m=chart.table.sum(x-radius,y-radius,x+radius,y+radius);
+        const double area=4.*radius*radius;
+        const double dry=std::clamp(m[0],0.,area),sea=std::clamp(m[6],0.,area-dry);
+        const double occupied=dry+sea;
+        base.w.v[l]+=blend.v[l]*(float(occupied/area)-base.w.v[l]);
+        if(occupied<1.e-10)continue;
+        auto& f=base.far;
+        const float amount=blend.v[l];
+        auto put=[&](F& value,double measured){
+            const float out=value.v[l];value.v[l]=out+amount*(float(measured)-out);
+        };
+        // The remaining area is the background, including the open sea
+        // beyond the edge of this chart. It carries no island colour.
+        f.coarse.v[l]=amount;
+        f.land.v[l]=float(dry/area);
+        f.wet.v[l]=float(sea/std::max(1.e-10,area-dry));
+        const double inverse=1./std::max(1.e-10,dry+sea);
+        put(base.h,(m[1]-m[7])*inverse);
+        put(base.rib,m[5]*inverse);
+        if(dry>1.e-10){
+            put(f.rain,m[3]/dry);put(f.lava,m[4]/dry);
+            put(base.sand,m[2]/dry);
+        }else put(base.sand,m[11]*inverse);
+        if(sea>1.e-10&&chart.lowest<=chart.highest){
+            f.depth.v[l]=float(m[7]/sea);
+            f.sand.v[l]=float(std::clamp(m[11]/sea,0.,1.));
+            // Positive two-node Gaussian rule for the optical path.
+            // Its first three moments are the sums of the same columns,
+            // including the between-column variance at mixed depths.
+            const double a=std::clamp(m[8]/sea,chart.lowest,chart.highest),b=m[9]/sea,c=m[10]/sea;
+            const double var=std::max(0.,b-a*a);
+            double near=a,far=a,first=1.;
+            if(var>1.e-10){
+                const double trace=(c-a*b)/var;
+                const double delta=std::sqrt(std::max(0.,trace*trace-4.*(trace*a-b)));
+                near=std::clamp(.5*(trace+delta),a,chart.highest);
+                far=std::clamp(.5*(trace-delta),chart.lowest,a);
+                if(near>far)first=(a-far)/(near-far);
+            }
+            auto depth=[](double t){return float(8.*(1./t-1.));};
+            f.shallow.v[l]=depth(near);f.deep.v[l]=depth(far);f.first.v[l]=float(first);
+        }
+        put(flow.wet,m[12]*inverse);put(flow.cover,m[13]*inverse);
+        if(m[12]>1.e-10){
+            put(flow.depth,m[14]/m[12]);put(flow.half,m[15]/m[12]);
+            const V velocity=(V(s.east)*float(m[16])+V(s.north)*float(m[17]))*float(1./m[12]);
+            put(flow.velocity.x,velocity.x.v[l]);put(flow.velocity.y,velocity.y.v[l]);put(flow.velocity.z,velocity.z.v[l]);
+            put(flow.volume,m[18]/m[12]);
+        }
+    }
+}
+#else
+;
+#endif
 // Sets the height of the ground (over the sea) where an island stands. head: the height without it. Returns the island's share.
-template<bool slopes> inline F raise(const double* xyz,V p,F width,F& head,V* g,F& sand,F* rib=nullptr,F* cool=nullptr,Far* far=nullptr){
+template<bool slopes> inline F raise(const double* xyz,V p,F width,F& head,V* g,F& sand,F* rib=nullptr,F* cool=nullptr,Far* far=nullptr,Reach* river=nullptr){
     const auto& all=chart();
     struct Free {float at[3]{1.e9f,1.e9f,1.e9f},way=0.f;};static thread_local Free seen[256];      // a cube of 4 km round the eye, and how far from its middle the first island begins
     const float cube[3]={float(std::floor(xyz[0]*2.5e-4)),float(std::floor(xyz[1]*2.5e-4)),float(std::floor(xyz[2]*2.5e-4))};
     Free& open=seen[(uint32_t(int(cube[0]))*73856093u^uint32_t(int(cube[1]))*19349663u^uint32_t(int(cube[2]))*83492791u)>>7&255u];
     if(open.at[0]!=cube[0]||open.at[1]!=cube[1]||open.at[2]!=cube[2]){double way=1.e7;for(const auto& s:all.all){const double x=(cube[0]+.5)*4000.-s.x*1.e7,y=(cube[1]+.5)*4000.-s.y*1.e7,z=(cube[2]+.5)*4000.-s.z*1.e7;way=std::min(way,std::sqrt(x*x+y*y+z*z)-double(s.reach));}
         open={{cube[0],cube[1],cube[2]},float(way*.999-3480.)};}
-    if(open.way>0.f&&!any(dot(p,p)>open.way*open.way))return F(0.f);
-    uint16_t use[28];
-    int count=all.candidates(xyz,p,use);
+    // Include the furthest corner of the footprint. A pixel with
+    // its centre in open water can still contain a whole island.
+    const F reach=width*.70710683f;
+    if(open.way>0.f&&::peri::all(dot(p,p)<sq(hi(0.f,F(open.way)-reach))))return F(0.f);
+    auto sources=all.candidates(xyz,p,reach);
     F share_(0);
-    for(int j=0;j<count;++j){const auto& s=all.all[use[j]-1];
-        const V to=p+V(float(xyz[0]-s.x*1.e7),float(xyz[1]-s.y*1.e7),float(xyz[2]-s.z*1.e7));if(!any(dot(to,to)<s.reach*s.reach))continue;
+    uint32_t id;
+    while(sources.next(id)){const auto& s=all.all[id];
+        const V to=p+V(float(xyz[0]-s.x*1.e7),float(xyz[1]-s.y*1.e7),float(xyz[2]-s.z*1.e7));
+        const F d2=dot(to,to);
+        const auto centre=d2<sq(F(s.reach));
+        const auto wide=(d2<sq(F(s.reach)+reach))&(width>.5f*Soundings::pitch(s));
+        if(!any(centre|wide))continue;
         const F u=dot(V(s.east),to),v=dot(V(s.north),to);const auto shape=[&](F a,F b,bool centre=false){
             return s.cool?crag(s,a,b,width,centre,centre&&far):ground(s,a,b,width,centre,centre&&far);
         };
-        const auto a=shape(u,v,true);
-        if(!any(a.w>0.f))continue;if(cool&&s.cool)*cool=hi(*cool,mask(F(1.f),a.w>0.f));
+        auto a=shape(u,v,true);
+        a.w=mask(a.w,centre);
+        if(!any((a.w>0.f)|wide))continue;
+        const auto& map=drainage(s);
+        Reach q=channel(s,map,u,v,width,a);
+        measure(s,map,u,v,mask(width,wide),a,q);
+        if(!any(a.w>0.f))continue;
+        if(cool&&s.cool)*cool=hi(*cool,mask(F(1.f),a.w>0.f));
         const F own=mix(head,a.h,a.w),take=sel(own>head,F(1.f),1.f-smooth(0.f,.3f,share_));      // where two islands meet the higher ground stands
-        if constexpr(slopes){const F t=hi(.4f,.35f*width),per=1.f/t;const auto b=shape(u+t,v),c=shape(u,v+t);
+        if constexpr(slopes){const F t=hi(.4f,.35f*width),per=1.f/t;auto b=shape(u+t,v),c=shape(u,v+t);
+            Reach bx=channel(s,map,u+t,v,width,b),by=channel(s,map,u,v+t,width,c);
+            measure(s,map,u+t,v,width,b,bx);measure(s,map,u,v+t,width,c,by);
             const V dh=V(s.east)*((b.h-a.h)*per)+V(s.north)*((c.h-a.h)*per),dw=V(s.east)*((b.w-a.w)*per)+V(s.north)*((c.w-a.w)*per);      // over the width of the footprint: what is finer than that evens out
             for(int k=0;k<4;++k)g[k]=sel(a.w>0.f,mix(g[k],g[k]*(1.f-a.w)+dh*a.w+dw*(a.h-head),take),g[k]);}
-        head=sel(a.w>0.f,mix(head,own,take),head);share_=hi(share_,a.w);sand=hi(sand,a.sand);if(rib)*rib=hi(*rib,a.rib*a.w);
-        if(far){far->rain=sel(a.w>0.f,hi(far->rain,a.far.rain),far->rain);far->lava=sel(a.w>0.f,hi(far->lava,a.far.lava),far->lava);far->coarse=hi(far->coarse,sel(a.w>0.f,a.far.coarse,F(0)));far->land=hi(far->land,a.far.land*mask(a.w,a.w>0.f));far->lagoon=lo(1.f-far->land,hi(far->lagoon,a.far.lagoon*mask(a.w,a.w>0.f)));far->rim=lo(1.f-far->land-far->lagoon,hi(far->rim,a.far.rim*mask(a.w,a.w>0.f)));}
+        if(river){
+            const auto replace=(a.w>0.f)&(take>0.f);
+            const F selected=mask(a.w*take,replace);
+            river->cover=mix(river->cover,q.cover,selected);
+            river->wet=mix(river->wet,q.wet,selected);
+            river->cut=mix(river->cut,q.cut,selected);
+            river->half=sel(replace,q.half,river->half);
+            river->depth=sel(replace,q.depth,river->depth);
+            river->volume=sel(replace,q.volume,river->volume);
+            river->margin=sel(replace,q.margin,river->margin);
+            river->velocity=sel(replace,q.velocity,river->velocity);
+        }
+        head=sel(a.w>0.f,mix(head,own,take),head);share_=hi(share_,a.w);sand=hi(sand,mask(a.sand,a.w>0.f));if(rib)*rib=hi(*rib,a.rib*a.w);
+        if(far){
+            // The same exposed owner supplies height, wet area and
+            // optical moments when the charts of two islands overlap.
+            const F own=mask(take,a.w>0.f);
+            far->rain=mix(far->rain,a.far.rain,own);
+            far->lava=mix(far->lava,a.far.lava,own);
+            const F total=mix(far->coarse,a.far.coarse,own);
+            const F part=(own*a.far.coarse)/hi(1.e-12f,total);
+            far->coarse=total;
+            far->land=mix(far->land,a.far.land,part);
+            far->wet=mix(far->wet,a.far.wet,part);
+            far->depth=mix(far->depth,a.far.depth,part);
+            far->shallow=mix(far->shallow,a.far.shallow,part);
+            far->deep=mix(far->deep,a.far.deep,part);
+            far->sand=mix(far->sand,a.far.sand,part);
+            far->first=mix(far->first,a.far.first,part);
+        }
     }
     return share_;
 }
 // Which island is in reach of these rays: fn(isle, metres east, metres north, near enough).
 template<class Fn> inline void each(const double* xyz,V p,Fn fn){
     const auto& all=chart();
-    uint16_t use[28];
-    int count=all.candidates(xyz,p,use);
-    for(int j=0;j<count;++j){const auto& s=all.all[use[j]-1];const V to=p+V(float(xyz[0]-s.x*1.e7),float(xyz[1]-s.y*1.e7),float(xyz[2]-s.z*1.e7));
+    auto sources=all.candidates(xyz,p);
+    uint32_t id;
+    while(sources.next(id)){const auto& s=all.all[id];const V to=p+V(float(xyz[0]-s.x*1.e7),float(xyz[1]-s.y*1.e7),float(xyz[2]-s.z*1.e7));
         const F in=sel(dot(to,to)<s.reach*s.reach,F(1.f),F(0.f));if(any(in>0.f))fn(s,dot(V(s.east),to),dot(V(s.north),to),in);}
 }
 // Share of the open sea's waves that the reef keeps out: calm behind the ring, less so opposite a pass.
@@ -479,7 +802,7 @@ inline bool Chart::living(double x,double y,double z,float* out){
     static thread_local double old[3]{};static thread_local float kept[3]{};static thread_local bool cold=false;static thread_local float crest=0;
     if(old[0]!=x||old[1]!=y||old[2]!=z){old[0]=x;old[1]=y;old[2]=z;kept[0]=kept[1]=kept[2]=0;cold=false;
         const double k=1.e7/std::sqrt(x*x+y*y+z*z),q[3]={x*k,y*k,z*k};
-        if(chart().cell[at(q[0],q[1],q[2])]){F head(-4000.f),sand(0),chill(0),ribs(0);const F w=raise<false>(q,V(0.f),F(0.f),head,nullptr,sand,&ribs,&chill),g=initialGrowth(head,chill);
+        if(chart().index.occupied(at(q[0],q[1],q[2]))){F head(-4000.f),sand(0),chill(0),ribs(0);const F w=raise<false>(q,V(0.f),F(0.f),head,nullptr,sand,&ribs,&chill),g=initialGrowth(head,chill);
             float a[sizeof(F)/4];std::memcpy(a,&g,sizeof a);kept[0]=a[0];std::memcpy(a,&w,sizeof a);kept[1]=a[0];std::memcpy(a,&head,sizeof a);kept[2]=a[0];
             std::memcpy(a,&chill,sizeof a);cold=a[0]>0.f;std::memcpy(a,&ribs,sizeof a);crest=a[0];if(kept[1]>0.f&&!cold)kept[0]=livingShare(kept[2],kept[0],x,y,z);
             kept[0]*=kept[1];}}
