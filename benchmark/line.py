@@ -407,9 +407,9 @@ def spent(db, id, what):
 
 
 def cost(db, version):
-    """What a version costs in a check against the one that players have, as a share of its instructions: they are the same on every VM. A version from before they were counted is
-    compared in cycles, and only runs on the same processor model: one needs up to 1.5 times the cycles of another for the same picture. No flight is named, because one run says
-    little of it: brightarc-aurelia-rings was 1.64 in cycles here and 1.2 in turn on one VM."""
+    """What a version costs in a check against the one that players have, as a share of its instructions: they are the same on every VM, so one run also says which flights
+    got dearer. A version from before they were counted is compared in cycles, and only runs on the same processor model: one needs up to 1.5 times the cycles of another for the
+    same picture. Then no flight is named: brightarc-aurelia-rings was 1.64 in cycles here and 1.2 in turn on one VM."""
     live = db.execute('select id, name from version where name=?', (version['against'] if version['trial'] else tools().get('round', {}).get('commit'),)).fetchone()
     if not live or live['id'] == version['id']:
         return None
@@ -418,8 +418,10 @@ def cost(db, version):
         both = sorted(new.keys() & old.keys(), key=lambda f: new[f] / old[f])
         flights = {f for f, _ in both}
         if len(flights) >= FEW:
-            return {'against': live['name'], 'of': what, 'flights': len(flights), 'left_out': len({f for f, _ in new} - flights), 'total': round(sum(new[f] for f in both) / sum(old[f] for f in both), 3),
-                    **{name: round(new[f] / old[f], 3) for name, at in (('tenth', 0.1), ('middle', 0.5), ('nine_tenths', 0.9)) if (f := both[int(len(both) * at)])}}
+            flown = {f for f, in db.execute("select distinct flight from result where language='check' and n=?", (version['id'],)) if '~' not in f and not f.startswith(VIEWS)}
+            return {'against': live['name'], 'of': what, 'flights': len(flights), 'left_out': len({f for f, _ in new} - flights), 'uncounted': sorted(flown - {f for f, _ in new}), 'total': round(sum(new[f] for f in both) / sum(old[f] for f in both), 3),
+                    **{name: round(new[f] / old[f], 3) for name, at in (('tenth', 0.1), ('middle', 0.5), ('nine_tenths', 0.9)) if (f := both[int(len(both) * at)])},
+                    **({'dearest': {f[0]: round(new[f] / old[f], 3) for f in both[:-11:-1]}, 'dearer': sum(new[f] > 1.05 * old[f] for f in both)} if what == 'instructions' else {})}
 
 
 def checks(db):

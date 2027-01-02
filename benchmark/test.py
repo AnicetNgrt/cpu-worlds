@@ -235,6 +235,19 @@ assert [asks(v) for v in 'abc'] == [{'from': 'queue'}] * 2 + [{'wait': 1}] and a
 assert [asks(v) for v in 'cdef'] == [{'from': 'a'}] * 2 + [{'from': 'queue'}, {'wait': 1}], 'two take it from a VM at once, then the queue helps'
 assert asks('c', bad='a') == {'wait': 1} and asks('b', got=True) == {} and asks('c') == {'from': 'b'}, 'a VM that is gone is asked no more'
 
+# What a check says of the cost: which flights got dearer, each from its own two runs
+kept, was = (line.spent, line.tools), line.sqlite3.connect(':memory:')
+was.row_factory = line.sqlite3.Row
+was.execute('create table version(id, name, trial, against)')
+was.executemany('insert into version values(?,?,0,?)', [(1, 'old', None), (2, 'new', 'old')])
+line.tools, line.spent = lambda **k: {'round': {'commit': 'old'}}, lambda db, id, what: {(f'f{i}', ''): 100 + (id == 2) * i for i in range(line.FEW + 20)}
+was.execute('create table result(flight, language, n)')
+was.executemany("insert into result values(?, 'check', 2)", [('f1',), ('dark',), ('dark~1',), ('views-1',)])
+said = line.cost(was, was.execute('select * from version where id=2').fetchone())
+last = line.FEW + 19
+assert list(said['dearest'])[:2] == [f'f{last}', f'f{last - 1}'] and len(said['dearest']) == 10 and said['dearest'][f'f{last}'] == round(1 + last / 100, 3) and said['dearer'] == last - 5 and said['uncounted'] == ['dark'], said
+line.spent, line.tools = kept
+
 # Which VMs go back: name, share of its cores, host
 now = time.time()
 line.tools(wanted=20)
