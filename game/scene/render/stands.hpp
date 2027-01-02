@@ -161,6 +161,9 @@ struct TreeRange{
         const civ::Bed* bed=nullptr;
         float bowed=0.f;float bow()const{return bowed>0.f?bowed:lean/255.f;}      // bowed: a stem that leans more than its place in a wood asks for (palms)
         uint32_t climate=0;      // one-based, in the padding following bowed
+        BranchSource source()const{
+            return {branchKey,code,hue,up,height,girth,pine?.11f:fan?.96f:.437f,amount,spread,bow(),aridity,form,family};
+        }
     };
     // Growth has a single immutable publication. Capture it once per walk.
     // Neighbouring pages, weak references and retained empty bounds all
@@ -1363,9 +1366,10 @@ struct TreeRange{
             Vec trunk=localBase;
             if(c.tanHalf/c.h<0x1p-16f)
                 trunk=resolved->focus.target(c,eye,patch->positions[&q-patch->trees.data()].at);
-            resolved->growTree(trunk,q.up,q.height,q.girth,q.pine?.11f:q.fan?.96f:.437f,
-                               q.amount,show,dist,Dice{q.branchKey},q.form,q.aridity,Garden::footLens(c)<1.f&&dist*Garden::footLens(c)<38.f?&patch->collar(int(&q-patch->trees.data())):nullptr,q.spread,q.bow(),
-                               patch->positions[&q-patch->trees.data()].at);
+            const int index=int(&q-patch->trees.data());
+            const bool collar=Garden::footLens(c)<1.f&&dist*Garden::footLens(c)<38.f;
+            resolved->growTree(trunk,q.source(),show,dist,collar?&patch->collar(index):nullptr,
+                               patch->positions[index].at);
             resolved->leafFamily=0;
         }
         // Keep the crown pose and its solar shadow together.

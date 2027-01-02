@@ -2600,18 +2600,22 @@ struct Garden {
     // Snow changes the paint of the leaves. Branch positions, the tips
     // of the twigs and their cached shadow geometry follow the same
     // long-term drought as the root, including the bare-tree override.
-    IN_TREES void growTree(Vec base,Vec up,float height,float girth,float type,float amount,float fade,float dist,
-                  Dice dice,int species,float drought,const Collar* roots=nullptr,float crownSpan=0.f,float leaning=1.f,
-                  const double* fixedRoot=nullptr)
+    IN_TREES void growTree(Vec base,const BranchSource& born,float fade,float dist,const Collar* roots,
+                           const double* fixedRoot=nullptr)
 #ifdef PART_TREES
     {
+        const Vec up=born.up;
+        const float height=born.height,girth=born.girth,type=born.type,amount=born.amount;
+        const float spread=born.spread,leaning=born.leaning,drought=born.drought;
+        const int species=born.species;
+        leafFamily=born.family;
         Vec east=unit(cross3(std::abs(up.y)>.96f?Vec{1,0,0}:Vec{0,1,0},up));
         Vec north=cross3(up,east);
         auto spin=[&](float a){return add(scale(east,std::cos(a)),scale(north,std::sin(a)));};
-        const Dice born=dice;
+        Dice dice{born.seed};
         float phase=dice()*6.283185307f;
-        float bark=dice(),hue=dice();
-        bool pine=type<.266f,fan=type>.81f;
+        float bark=dice(),hue=born.hue;
+        bool pine=type<.266f;
         Vec bend=spin(phase);
         // A tree traced for its shade stands still: time and wind stay out.
         Spine joints(base,up,bend,east,height,pine,collector.tracing?0.:view.preciseTime(),phase,leaning);
@@ -2625,13 +2629,11 @@ struct Garden {
         float medium=smooth1((109.f-dist)/44.f);
         float projected=height/std::max(.00001f,dist*(2.f*view.tanHalf/view.h));
         float twigs=std::max(medium,smooth1((projected-43.f)/21.f));
-        float spread=height*(pine?.178f:fan?.371f:.307f)*(.77f+.37f*dice());
-        if(crownSpan>0.f)spread=crownSpan;
         // A birch shoot retains its five conducting axes and narrow
         // leaves from the directional crown field to the close mesh.
         // Its ecotype still supplies the bark, dye and hydration.
         const float carry=.51f*.744f*girth;
-        const float end=std::min(.913f*carry,spread*Arboretum::tuft(species)*(.021f*1.073f)*conductors(species,dice.h));
+        const float end=std::min(.913f*carry,spread*Arboretum::tuft(species)*(.021f*1.073f)*conductors(species,born.habit));
         const float mean=.5f*(carry+end);
         projecting=false;
         float angle=dot3(sun,up);
@@ -2711,12 +2713,12 @@ struct Garden {
                 // Independent specimens outside a stand have no tile.
                 double at[3]={view.nearEye[0]*1.e6+base.x,view.nearEye[1]*1.e6+base.y,view.nearEye[2]*1.e6+base.z};
                 Collar tree;
-                tree.grow(at,up,bend,girth,dice.h);
+                tree.grow(at,up,bend,girth,born.habit);
                 buttress(base,fade*close,stem,tree);
             }
-            shelves(base,up,east,north,bend,height,girth,amount,fade*close,dice.h);
+            shelves(base,up,east,north,bend,height,girth,amount,fade*close,born.habit);
         }
-        const Scaffold& tree=Scaffold::model(species,dice.h,leafFamily);
+        const Scaffold& tree=Scaffold::model(species,born.habit,leafFamily);
         Vec xdir=bend,zdir=cross3(up,bend);
         const Vec source={dot3(xdir,sun),dot3(up,sun),dot3(zdir,sun)};
         Vec companion=source;
@@ -2806,7 +2808,7 @@ struct Garden {
                 // Thick limbs become needles and broad leaves through
                 // the same material junction, under the same bend.
                 float r=spread*link.size*(1.f-.161f*drought)*factorOfRadius;
-                tipR=std::min(tipR,r*(.021f*1.073f)*conductors(species,dice.h));
+                tipR=std::min(tipR,r*(.021f*1.073f)*conductors(species,born.habit));
             }
             throat[i]=tipR;
             // Only a curved link consumes the outgoing tangent of its
@@ -2876,18 +2878,18 @@ struct Garden {
             // crown. New twigs keep their own phyllotaxy and azimuth.
             // The crown and its individual shoots index the same
             // inherited habit. Keep the high bits for live detail.
-            uint32_t code=(mixBits(link.key^dice.h)&~7u)|(mixBits(link.key^(dice.h%48))&3u)|(dice.h&4u);
+            uint32_t code=Scaffold::branch(link,born.habit);
             crown(tip,localAxis,r,rise,fade*(1.f-bare*twigs),value,species,code,horizontal,&sky,i,terminal?tipR:0.f);
         }
         if(collector.tracing){collector.slim=1.f;collector.give0=crest0;collector.give1=crest1;}
         if(collector.open)collector.shift=diff(leader,step(calm,up,Arboretum::apex(species)*height));
-        crown(leader,up,spread*Arboretum::tuft(species),spread*Arboretum::plumb(species),fade*(1.f-std::clamp(drought-1.f,0.f,1.f)*twigs),hue,species,dice.h^0x23711u,bend,
+        crown(leader,up,spread*Arboretum::tuft(species),spread*Arboretum::plumb(species),fade*(1.f-std::clamp(drought-1.f,0.f,1.f)*twigs),hue,species,born.habit^0x23711u,bend,
               &sky,tree.count,end);
         if(collector.tracing)return;
         if(collector.open&&collector.seen){
             double at[3]={view.nearEye[0]*1.e6+base.x,view.nearEye[1]*1.e6+base.y,view.nearEye[2]*1.e6+base.z};
             if(fixedRoot)for(int i=0;i<3;i++)at[i]=fixedRoot[i];
-            crownShade(at,up,height,girth,type,amount,born,species,spread,leaning,drought);
+            crownShade(at,born);
         }
         collector.open=false;
     }
@@ -2989,11 +2991,10 @@ struct Garden {
     // them in their still pose. A donor generates no pixels and never
     // asks for another donor. Do not admit or reject a donor by the
     // current camera rectangle: the map is kept for other pictures.
-    IN_TREES std::shared_ptr<const TreeKeep::Buds> stillTree(const double* root,Vec up,float height,float girth,float type,float amount,
-                                                    Dice born,int species,float spread,float leaning)
+    IN_TREES std::shared_ptr<const TreeKeep::Buds> stillTree(const double* root,const BranchSource& born)
 #ifdef PART_TREES
     {
-        if(auto kept=TreeKeep::find(root,born.h))return kept;
+        if(auto kept=TreeKeep::find(root,born))return kept;
         struct Still {
             Garden& g;
             const Focus lens;
@@ -3012,37 +3013,33 @@ struct Garden {
             const Still pose(*this);
             collector.sources.reserve(160);
             constexpr float far=1.e7f;      // detail of the picture stays out of it
-            growTree(Vec{},up,height,girth,type,amount,1.f,far,born,species,stress,nullptr,spread,leaning);
+            growTree(Vec{},born,1.f,far,nullptr);
             made=std::make_shared<const TreeKeep::Buds>(collector.sources.begin(),collector.sources.end());
         }
-        return TreeKeep::keep(root,born.h,std::move(made));
+        return TreeKeep::keep(root,born,std::move(made));
     }
 #else
     ;
 #endif
     // Gives the shoots of this tree their two maps. Those that do not exist
     // yet are only described here, see CrownKeep::wait.
-    std::shared_ptr<CrownShade> crownShade(const double* origin,Vec up,float height,float girth,float type,float amount,
-                                           Dice born,int species,float spread,float leaning,float drought){
+    std::shared_ptr<CrownShade> crownShade(const double* origin,const BranchSource& born){
         auto job=std::make_shared<CrownShade>();
-        const uint32_t key=born.h;
         const bool moving=ephemeris::enabled();
-        const double turn=double(mixBits(key^0x5bd1e995u))/4294967296.;
+        const double turn=double(mixBits(born.seed^0x5bd1e995u))/4294967296.;
         const double moment=moving?ephemeris::solarTime(view.preciseTime())/CrownKeep::interval()+turn:0.;
         const long long tick=(long long)std::floor(moment);
         const float phase=float(moment-double(tick));
         std::shared_ptr<CrownKeep> kept[2];
         bool mine[2]{};
-        for(int i=0;i<(moving?2:1);i++)kept[i]=CrownKeep::take(origin,key,tick+i,mine[i]);
+        for(int i=0;i<(moving?2:1);i++)kept[i]=CrownKeep::take(origin,born,tick+i,mine[i]);
         for(size_t i=collector.opened;i<collector.done.size();i++){
             auto& q=collector.done[i];
             q.now=kept[0];q.next=kept[1];q.phase=phase;
         }
         if(!mine[0]&&!mine[1])return {};
         for(int i=0;i<3;i++)job->root[i]=origin[i];
-        job->up=up;job->height=height;job->girth=girth;job->type=type;job->amount=amount;
-        job->spread=spread;job->leaning=leaning;job->stress=drought;job->seed=key;
-        job->species=species;job->family=leafFamily;
+        job->born=born;
         job->moving=moving;job->turn=turn;job->tick=tick;
         for(int i=0;i<2;i++)if(mine[i])job->kept[i]=kept[i];
         for(int i=0;i<2;i++)if(mine[i])kept[i]->hand(job);
@@ -3057,14 +3054,14 @@ struct Garden {
         for(int i=0;i<2;i++){kept[i]=job.kept[i].lock();mine[i]=bool(kept[i]);}
         if(!mine[0]&&!mine[1])return;
         const double* origin=job.root;
-        const Vec up=job.up;
-        const float height=job.height;
+        const Vec up=job.born.up;
+        const float height=job.born.height;
         const bool moving=job.moving;
         const double turn=job.turn;
         const long long tick=job.tick;
-        stress=job.stress;leafFamily=job.family;
+        stress=job.born.drought;leafFamily=job.born.family;
         try{
-            collector.sources=*stillTree(origin,up,height,job.girth,job.type,job.amount,Dice{job.seed},job.species,job.spread,job.leaning);
+            collector.sources=*stillTree(origin,job.born);
             const Vec centre=scale(up,.624f*height);
             float receiving=1.f;
             for(const auto& q:collector.sources){
@@ -3159,8 +3156,7 @@ struct Garden {
                     if(!crosses(diff(step(v,q.up,q.height*.624f),middle),receiving+q.height*.8f+q.spread+.5f))continue;
                     stress=q.aridity;      // a shadow donor only supplies static branch geometry
                     leafFamily=q.family;
-                    const auto parts=stillTree(seed.at,q.up,q.height,q.girth,q.pine?.11f:q.fan?.96f:.437f,
-                                               q.amount,Dice{q.branchKey},q.form,q.spread,q.bow());
+                    const auto parts=stillTree(seed.at,q.source());
                     const float taper=smooth1((extent-std::sqrt(r2))*.25f);
                     for(auto bud:*parts){
                         bud.p=add(bud.p,v);bud.s*=taper;
@@ -3251,9 +3247,7 @@ struct Garden {
             stress=buf.stress(q,crownSeason);
             leafFamily=q.family;
             float show=TreeRange::detail(c,dist,q.height);
-            growTree(base,q.up,q.height,q.girth,q.pine?.11f:q.fan?.96f:.437f,
-                     q.amount,show,dist,Dice{q.branchKey},q.form,q.aridity,dist*footLens(c)<38.f?&buf.collar(pick.at):nullptr,
-                     q.spread,q.bow(),root.at);
+            growTree(base,q.source(),show,dist,dist*footLens(c)<38.f?&buf.collar(pick.at):nullptr,root.at);
             leafFamily=0;
             if(q.bowed<=0.f)fallen(base,q.terrainNormal,q.height,q.girth,dist,q.branchKey,q.form,birch::on()&&birch::is(q.family));
         }

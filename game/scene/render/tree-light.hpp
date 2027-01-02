@@ -794,6 +794,26 @@ struct TreeLight {
 };
 TreeLight dapple;
 
+// A stand assigns both the seed of the stem and the habit selected
+// by its location. The seed fixes the lean and bark. The habit fixes
+// its exact branching pattern, down to the terminal blades. Every
+// projection and every shadow donor receives this same immutable tree.
+struct BranchSource {
+    uint32_t seed,habit;
+    float hue;
+    Vec up;
+    float height,girth,type,amount,spread,leaning,drought;
+    int species;
+    uint8_t family;
+    // The bank is only an index. A replacement tree in the same world
+    // slot may even share the seed and habit of its predecessor.
+    bool operator==(const BranchSource& q)const{
+        return seed==q.seed&&habit==q.habit&&hue==q.hue&&species==q.species&&family==q.family&&
+               up.x==q.up.x&&up.y==q.up.y&&up.z==q.up.z&&height==q.height&&girth==q.girth&&
+               type==q.type&&amount==q.amount&&spread==q.spread&&leaning==q.leaning&&drought==q.drought;
+    }
+};
+
 // A distant membrane keeps its parent light-space coordinates even
 // after it leaves the near grove. Store only the subtree visible in
 // this command, but include every caster attached to that root.
@@ -808,7 +828,7 @@ struct CrownKeep {
     // 48 m of neighbours its shadow moves by a quarter of a texel.
     static double interval(){return .0024/std::abs(ephemeris::tide);}
     double root[3]{};
-    uint32_t key=0;
+    BranchSource key{};
     long long tick=0;
     SolarMap<2,true> first,second;      // white star, amber star
     // A birch that stands large in the picture has slimmer leaf clusters.
@@ -859,9 +879,9 @@ struct CrownKeep {
     // A tall birch holds .56 MiB per tick and needs two ticks. 500 trees in
     // view must fit, or each picture casts again what the last one lost.
     static constexpr size_t share=size_t(4)<<20;      // 1 GiB in all
-    static Bank& bank(uint32_t key,long long tick){
+    static Bank& bank(const BranchSource& key,long long tick){
         static Bank all[banks];
-        return all[mixBits(key^uint32_t(tick)*2654435761u)%banks];
+        return all[mixBits(key.seed^key.habit^uint32_t(tick)*2654435761u)%banks];
     }
     // The longest unused ones make room. Whoever still reads one holds it.
     static constexpr size_t most=128;                 // for those never cast
@@ -878,7 +898,7 @@ struct CrownKeep {
         }
     }
     // The first who asks has to say how it is cast (mine). Nobody waits here.
-    static std::shared_ptr<CrownKeep> take(const double* root,uint32_t key,long long tick,bool& mine){
+    static std::shared_ptr<CrownKeep> take(const double* root,const BranchSource& key,long long tick,bool& mine){
         auto& b=bank(key,tick);
         std::lock_guard<std::mutex> hold(b.guard);
         mine=false;
@@ -910,11 +930,7 @@ struct CrownKeep {
 // The tree whose maps are to be cast. One thread takes it, once.
 struct CrownShade {
     double root[3]{};
-    Vec up{};
-    float height=0.f,girth=0.f,type=0.f,amount=0.f,spread=0.f,leaning=0.f,stress=0.f;
-    uint32_t seed=0;
-    int species=0;
-    uint8_t family=0;
+    BranchSource born{};
     bool moving=false;
     double turn=0.;
     long long tick=0;
@@ -997,13 +1013,13 @@ struct CrownBeam {
 // the still pose and in metres from the root, and read by all threads.
 struct TreeKeep {
     using Buds=std::vector<CrownBeam::Bud>;
-    struct Tree {double root[3];uint32_t key;uint64_t used;std::shared_ptr<const Buds> buds;};
+    struct Tree {double root[3];BranchSource key;uint64_t used;std::shared_ptr<const Buds> buds;};
     struct Bank {
         std::mutex guard;
         uint64_t clock=0;
         size_t bytes=0;
         std::vector<Tree> list;
-        std::shared_ptr<const Buds> at(const double* root,uint32_t key){
+        std::shared_ptr<const Buds> at(const double* root,const BranchSource& key){
             for(auto& q:list)if(q.key==key&&q.root[0]==root[0]&&q.root[1]==root[1]&&q.root[2]==root[2]){
                 q.used=++clock;
                 return q.buds;
@@ -1013,17 +1029,17 @@ struct TreeKeep {
     };
     static constexpr int banks=256;
     static constexpr size_t share=size_t(256)<<10;      // 64 MiB in all, about 9,000 trees
-    static Bank& bank(uint32_t key){
+    static Bank& bank(const BranchSource& key){
         static Bank all[banks];
-        return all[mixBits(key)%banks];
+        return all[mixBits(key.seed^key.habit)%banks];
     }
-    static std::shared_ptr<const Buds> find(const double* root,uint32_t key){
+    static std::shared_ptr<const Buds> find(const double* root,const BranchSource& key){
         auto& b=bank(key);
         std::lock_guard<std::mutex> hold(b.guard);
         return b.at(root,key);
     }
     // Two who grew the same tree found the same. The first one stays.
-    static std::shared_ptr<const Buds> keep(const double* root,uint32_t key,std::shared_ptr<const Buds> buds){
+    static std::shared_ptr<const Buds> keep(const double* root,const BranchSource& key,std::shared_ptr<const Buds> buds){
         auto& b=bank(key);
         std::lock_guard<std::mutex> hold(b.guard);
         if(auto q=b.at(root,key))return q;

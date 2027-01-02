@@ -141,7 +141,7 @@ struct CrownForms {
                 Vec bearing=step(scale(bend,a.p.x),north,a.p.z);
                 Vec dir=unit(step(up,bearing,a.tilt));
                 float r=spread*a.size*(1.f-.161f*load);
-                uint32_t code=(mixBits(a.key^slot)&3u)|(slot&4u);
+                uint32_t code=Scaffold::branch(a,slot)&7u;
                 plant(tip[i],dir,r*Garden::terminalSpan(family),r*a.aspect*(1.f-.231f*load),code,bearing,i,.3305f+.339f*a.tint);
             }
             Vec leader={pine?.013f:.109f,.922f+Arboretum::apex(form),0};

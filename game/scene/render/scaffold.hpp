@@ -548,6 +548,11 @@ struct Scaffold {
     // A birch and a pendulous seed tree share their growth seed and
     // trunk plan. Their terminal joints, solar apertures and bounds differ.
     static constexpr int diversity=48,models=9*diversity;
+    // Both the full seed and its architectural slot inherit the same
+    // low bits used for the finest leaf ensemble of this exact link.
+    static uint32_t branch(const Link& link,uint32_t habit){
+        return (mixBits(link.key^habit)&~7u)|(mixBits(link.key^(habit%diversity))&3u)|(habit&4u);
+    }
     static int modelIndex(int species,uint32_t code,uint8_t family){
         int habit=species==7&&birch::is(family)?8:species;
         return habit*diversity+int(code%diversity);
