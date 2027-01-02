@@ -1,15 +1,30 @@
+struct StoneChart {
+    Vec east,north,axis;
+    StoneChart(Vec up,float shape):axis(up){
+        Vec side=cross3(axis,{.403f,-.684f,.718f});
+        if(dot3(side,side)<1.e-12f)side=cross3(axis,{1,0,0});
+        side=unit(side);
+        const Vec flat=cross3(axis,side);
+        const float turn=shape*3.13f-.899f;
+        east=scale(step(scale(side,1.f-turn*turn),flat,2.f*turn),1.f/(1.f+turn*turn));
+        north=cross3(axis,east);
+    }
+    Vec operator()(Vec n)const{
+        return step(step(scale(east,n.x),north,n.y),axis,n.z);
+    }
+};
 // Included from Garden. Project every half-space of an angular
 // boulder into the fixed solar direction. Paired limits bound the
 // illuminated chord independently of the shape's screen coverage.
 struct StoneCone {
     struct Plane { Vec delta;float intercept; };
-    Plane planes[14];
+    Plane planes[stones::planes];
     int count=0;
     Vec center;
     float radius,reach;
     StoneCone(Vec p,Vec axis,float r,float h,float seed,Vec sun,float length)
         :center(p),radius(r),reach(length){
-        int rear=13;
+        int rear=stones::planes-1;
         auto half=[&](Vec n,float bound){
             float along=dot3(sun,n);
             float inv=1.f/(std::abs(along)>.0000001f?along:.0000001f);
@@ -20,31 +35,19 @@ struct StoneCone {
     }
     template<class Half>
     static void facets(Vec axis,float r,float h,float seed,Half half){
-        auto pair=[&](Vec n,float bound){half(n,bound);half(scale(n,-1.f),bound);};
-        Vec side=unit(cross3(axis,{.403f,-.684f,.718f}));
-        Vec flat=cross3(axis,side);
-        float spin=seed*3.13f-.899f;
-        Vec east=scale(step(scale(side,1.f-spin*spin),flat,2.f*spin),1.f/(1.f+spin*spin));
-        Vec north=cross3(axis,east);
-        pair(east,r*.942f);
-        pair(north,r*(.56f+.38f*seed));
-        pair(step(scale(east,.78f),north,.62578f),r*(.891f-.174f*seed));
-        pair(step(scale(east,.5145f),north,-.85749f),r*(.623f+.219f*seed));
-        pair(axis,h*.94f);
-        half(step(step(scale(axis,.883f),east,.422f),north,.208f),h*.513f+r*.208f);
-        half(step(step(scale(axis,.694f),east,-.55f),north,.464f),h*(.603f-.35f*seed)+r*.374f);
-        half(step(step(scale(axis,.782f),east,-.202f),north,-.59f),h*(.52f+.128f*seed)+r*.171f);
-        half(step(step(scale(axis,.545f),east,.576f),north,-.61f),h*.36f+r*.467f);
+        const float shape=stones::shapeDraw(seed);
+        const StoneChart chart(axis,shape);
+        stones::Form{r,h,shape,1.f}.faces([&](Vec n,float extent){half(chart(n),extent);});
     }
-    // Intersect the actual fourteen facets with the water plane.
+    // Intersect the source facets with the water plane.
     // In coordinates along and across the current, eliminate the
     // along-channel coordinate between each lower and upper bound.
     // The remaining interval is the obstruction seen by the water.
     static float waterline(Vec axis,float radius,float height,float seed,
                            Vec up,Vec forward,Vec across,float plane,Vec& offset){
         struct Limit {double x,y,h;};
-        Limit limits[14];
-        int front=0,back=14;
+        Limit limits[stones::planes];
+        int front=0,back=stones::planes;
         double lo=-2.*radius,hi=2.*radius;
         auto trim=[&](double slope,double bound){
             if(slope<0.)lo=std::max(lo,bound/slope);
@@ -57,14 +60,14 @@ struct StoneCone {
             if(x==0.)trim(y,h);
             else limits[x<0.?front++:--back]={x,y,h};
         });
-        if(front==0||back==14)return 0.f;
-        for(int i=0;i<front&&hi>lo;i++)for(int j=back;j<14;j++){
+        if(front==0||back==stones::planes)return 0.f;
+        for(int i=0;i<front&&hi>lo;i++)for(int j=back;j<stones::planes;j++){
             auto a=limits[i],b=limits[j];
             trim(b.x*a.y-a.x*b.y,b.x*a.h-a.x*b.h);
         }
         if(!(hi>lo))return 0.f;
         double y=(lo+hi)*.5,left=-2.*radius,right=2.*radius;
-        for(int i=0;i<14;i++){
+        for(int i=0;i<stones::planes;i++){
             if(i>=front&&i<back)continue;
             auto p=limits[i];
             double d=(p.h-p.y*y)/p.x;
@@ -85,7 +88,7 @@ struct StoneCone {
             front=sel(t>near,V(plane.delta),front);
             near=hi(near,t);
         }
-        for(int i=count;i<14;i++){
+        for(int i=count;i<stones::planes;i++){
             auto& plane=planes[i];
             F t=dot(p,V(plane.delta))+plane.intercept;
             back=sel(t<far,V(plane.delta),back);

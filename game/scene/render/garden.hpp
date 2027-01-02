@@ -12,6 +12,7 @@
 #include "stand-vacancy.hpp"
 #include "stand-residency.hpp"
 #include "stones.hpp"
+#include "stone-form.hpp"
 #include "habitat-bank.hpp"
 #include "city-canopy.hpp"
 #include "void-store.hpp"
@@ -6320,21 +6321,13 @@ struct Garden {
             low=sel(front,limit,low);high=sel(back,limit,high);
         };
         if(b.kind>=14){
-            const float shape=b.seed>=4.f*(1+stones::OWN)?b.seed-4.f*std::floor(b.seed*.25f):b.seed;      // above it stands the rock
-            float turn=shape*3.13f-.899f;
-            east=(east*(1.f-turn*turn)+north*(2.f*turn))*(1.f/(1.f+turn*turn));
-            north=cross(axis,east);
-            float a=.56f+.38f*shape;
-            pair(east,b.radius*.942f);
-            pair(north,b.radius*a);
-            const float worn=body==0&&b.seed>=4.f*(1+stones::OWN)?1.f+.45f*b.drought:1.f;      // how far water has taken the corners back: its flat sides end inside the ellipsoid below
-            pair(east*.78f+north*.62578f,b.radius*(.891f-.174f*shape)*worn);
-            pair(east*.5145f-north*.85749f,b.radius*(.623f+.219f*shape)*worn);
-            pair(axis,b.length*.94f);
-            cap(axis*.883f+east*.422f+north*.208f,(b.length*.513f+b.radius*.208f)*worn);
-            cap(axis*.694f-east*.55f+north*.464f,(b.length*(.603f-.35f*shape)+b.radius*.374f)*worn);
-            cap(axis*.782f-east*.202f-north*.59f,(b.length*(.52f+.128f*shape)+b.radius*.171f)*worn);
-            cap(axis*.545f+east*.576f-north*.61f,(b.length*.36f+b.radius*.467f)*worn);
+            const float shape=stones::shapeDraw(b.seed);
+            const StoneChart chart(b.axis,shape);
+            east=V(chart.east);north=V(chart.north);
+            const float a=.56f+.38f*shape;
+            const float worn=body==0&&b.seed>=4.f*(1+stones::OWN)?1.f+.45f*b.drought:1.f;
+            stones::Form{b.radius,b.length,shape,worn}.describe(
+                [&](Vec n,float h){pair(V(chart(n)),h);},[&](Vec n,float h){cap(V(chart(n)),h);});
             // Water rolls a stone round: an ellipsoid takes its corners off, all of them on a river pebble.
             if(body==0&&b.seed>=4.f*(1+stones::OWN)){
                 const float s=1.55f-.62f*std::min(1.f,1.3f*b.drought);const V in(1.f/(b.radius*.942f*s),1.f/(b.radius*a*s),1.f/(b.length*.94f*s));
@@ -6436,7 +6429,7 @@ struct Garden {
         F rim=pow4(1-sat(-dot(normal,d)));
         V paint;
         if(b.kind>=14){
-            const float seed_=b.seed>=4.f?b.seed-4.f*std::floor(b.seed*.25f):volcano::enabled()&&b.seed>=3.f?b.seed-3.f:b.seed>1.5f?b.seed-2.f:b.seed;
+            const float seed_=stones::shapeDraw(b.seed);
             // Weathered faces, fine lamination, warm iron-rich patches and
             // cooler silicates. Keep narrow bands below the Nyquist limit.
             F cone=low*pixel;
@@ -6515,7 +6508,7 @@ struct Garden {
                         }}
                     else if(b.seed>=4.f){V own=::peri::geo::canyonstrata::colour(int(b.seed*.25f)-1);F light_=mat.x*.3f+mat.y*.6f+mat.z*.1f;mat=mix(mat,own*(.55f+1.05f*light_),.88f);}
                 }
-                if(body==0&&b.seed>=2.f&&!(volcano::enabled()&&b.seed>=3.f))mat=mix(V(.86f,.83f,.77f),V(.87f,.66f,.60f),b.seed-2.f)*(.86f+.14f*texture)*(1.f-.22f*saturation);
+                if(body==0&&b.seed>=2.f&&b.seed<3.f)mat=mix(V(.86f,.83f,.77f),V(.87f,.66f,.60f),b.seed-2.f)*(.86f+.14f*texture)*(1.f-.22f*saturation);
                 if(volcano::enabled()&&b.seed>=3.f&&b.seed<4.f)mat=mat*V(.50f,.49f,.53f);
                 V haze=V(.053f,.082f,.122f)*sky;
                 V wet=V(.761f,.827f,.934f)*((b.kind==16?.42f:.143f)*glint+.16f*pow4(1.f-eye));
