@@ -88,7 +88,8 @@ HUNG = 25  # seconds after which a request is no longer answered: worker.py wait
 KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png'}
 GIVE = 'restrict,command="cd {} && case \\"$SSH_ORIGINAL_COMMAND\\" in *[!0-9a-f-]*|-*|\\"\\") exit 1;; esac; cat \\"patches/$SSH_ORIGINAL_COMMAND\\" 2>/dev/null || cat \\"programs/$SSH_ORIGINAL_COMMAND\\"" '  # what the key of pass_key() opens. worker.py has the same for its folder
 LIKE = 'getconf GNU_LIBC_VERSION; for f in fma avx2; do grep -m1 "^flags" /proc/cpuinfo | grep -qw $f || echo "the processor lacks $f"; done'  # The last bit of sin, exp and others depends on these. worker.py and platform/deploy/builder/game.mjs have the same line
-BAD = 2  # a VM on which the program crashed in so many flights that went well elsewhere is broken
+BAD = 2  # a VM on which the program crashed in so many flights that went well elsewhere is broken, and so is one whose first so many jobs all failed
+DOUBTED = 4  # a flight must crash on so many VMs before it counts that it did on those that never did a run well. On 2 January two VMs without all their files "crashed" six flights
 OF_ROUND = "language='cpp' and n >= 0 and key in (select key from run where language='cpp')"  # the timed C++ runs of the round
 CAMERA = 736  # bytes of one picture in a flight's file,
 BODY = 708  # and where in them the body stands that the camera is at, with its place there behind it
@@ -361,9 +362,12 @@ def name_places(program, at, vm):
 
 def deaths(db, id):
     """Every flight of a check on which the program ended itself, with the VMs where it did, and whether that makes the answer no: one
-    flight on two VMs, or a signal of the program's own on two VMs, whatever the flights. A rare crash seldom comes back on the same flight."""
+    flight on two VMs, or a signal of the program's own on two VMs, whatever the flights. A rare crash seldom comes back on the same flight.
+    A VM that never did a run well says nothing about the version, see DOUBTED."""
     died, struck = {}, set()
-    for r in db.execute("select flight, vm, json_extract(numbers, '$.error') as why from unused where language='check' and n=? and how='died' order by at", (id,)):
+    rows = db.execute("select flight, vm, json_extract(numbers, '$.error') as why, exists (select 1 from handed where vm=unused.vm and how='done') as sound from unused where language='check' and n=? and how='died' order by at", (id,)).fetchall()
+    many = {f for f in {r['flight'] for r in rows} if len({r['vm'] for r in rows if r['flight'] == f}) >= DOUBTED}
+    for r in (r for r in rows if r['sound'] or r['flight'] in many):
         died.setdefault(r['flight'].split('~')[0], []).append((r['vm'], r['why']))
         if crash(r['why']):
             struck.add(r['vm'])
@@ -861,6 +865,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 return shutil.copyfileobj(f, self.wfile, 1 << 20)
         if path == '/page/data.json':
             return self.answer(page())
+        if path == '/start':
+            now = tools().get('ahead') or tools()['round']
+            return self.answer({'start': tools().get('start'), 'data': now['data'], 'program': now['program']})
         if path == '/key':
             return self.answer(pass_key())
         folder, _, name = path.strip('/').partition('/')
@@ -1168,7 +1175,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
             ended = re.match(r'the player ended with (-?\d+):', numbers['error'])
             how = 'died' if ended and int(ended[1]) not in NOT_ITS_FAULT or numbers['error'].startswith('a view') else 'fault'  # a view without numbers that was drawn, see VIEWS
             print(f"check of {run['flight']} on {vm}: {numbers['error']}", flush=True)
-            others = db.execute("select count(distinct vm) from unused where key=? and language='check' and how='died' and vm != ?", (run['key'], vm)).fetchone()[0]
+            sound = "exists (select 1 from handed where vm=? and how='done')"
+            others = db.execute(f"select 1 from unused where key=? and language='check' and how='died' and vm != ? and {sound.replace('?', 'unused.vm')} and {sound}", (run['key'], vm, vm)).fetchone()
             if how == 'fault' and mine['vm'] != vm:
                 pass  # another VM flies it already
             else:
@@ -1199,6 +1207,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
             db.execute('insert into unused values(?,?,?,?,?,?,?,?)', (now, *who, run['key'], vm, how, json.dumps(numbers)))
             if crash(numbers.get('error')):
                 threading.Thread(target=name_places, args=(run['program'], now, vm), daemon=True).start()
+            if how in ('died', 'failed', 'fault'):
+                self.never(db, vm, now)
         else:
             self.broken(db, run, vm, now)
         alone(db, job)
@@ -1221,6 +1231,19 @@ class Queue(http.server.BaseHTTPRequestHandler):
             for r in db.execute('select rowid, flight, language, n, key from result where vm=? and at > ?', (other, now - 3600)).fetchall():
                 db.execute("update run set state='waiting', vm=null where flight=? and language=? and n=? and key=? and state='done'", tuple(r)[1:])
                 db.execute('delete from result where rowid=?', (r['rowid'],))
+
+    def never(self, db, vm, now):
+        """A VM whose first BAD jobs all failed gets no more work: it is free again at once and would take the next run first. That is no try of its runs."""
+        its = db.execute('select job, flight, language, n, how from handed where vm=? and ended is not null', (vm,)).fetchall()
+        if len({r['job'] for r in its}) < BAD or any(r['how'] not in ('died', 'failed', 'fault') for r in its):
+            return
+        print(f'{vm} goes: its first {len(its)} runs failed', flush=True)
+        db.execute('update vm set left=?, back=2 where name=?', (now, vm))
+        for r in its:
+            if r['how'] == 'failed':
+                who = r['flight'], r['language'], r['n']
+                db.execute("update run set state='waiting', vm=null, tries=max(0, tries - 1) where flight=? and language=? and n=? and state in ('waiting', 'failed')", who)
+                db.execute("update run set state='waiting', why=null where flight=? and state='failed' and why like 'there are no right pictures to compare with:%' and ? = 'cpp 0'", (r['flight'], f"{r['language']} {r['n']}"))
 
     def piece(self, run):
         end = os.path.getsize(f"{HOME}/tracks/{run['track']}") // CAMERA - LEAD
@@ -1450,6 +1473,8 @@ if __name__ == '__main__':
         print('{}')
     elif do == 'alarm':
         print(json.dumps(tools(alarm=rest[0])))
+    elif do == 'start':
+        print(json.dumps(tools(start=rest[0])))
     elif do == 'save':
         print(json.dumps(tools(save=rest[0])))
     elif do == 'report':

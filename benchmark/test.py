@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """benchmark/test.py   tries the rules of the keeper and of the queue, without a VM. It takes seconds and ends with an error if one does not hold."""
-import ast, collections, hashlib, importlib.util, inspect, os, re, sys, tempfile, time
+import ast, collections, hashlib, importlib.util, inspect, os, random, re, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ['CPUW_BENCH'] = HOME = tempfile.mkdtemp()
@@ -173,6 +173,31 @@ check('d')
 while found('d')['passed'] is None:
     assert fly(f'd{time.time()}', lambda flight: {'error': 'a view without numbers was drawn'} if flight == 'views-3' else {'marks': ['1'], 'pictures': 30}), 'somebody flies what is left'
 assert found('d')['passed'] is False and [d['flight'] for d in found('d')['died']] == ['views-3'], 'a view that must be refused and is drawn makes the answer no'
+
+# A VM whose first two jobs fail goes, and says nothing about the version, unless many say the same
+check('e')
+for vm in ('ill', 'ill2'):
+    assert [fly(vm, lambda flight: {'error': 'the player ended with 1: no map'})[0] for _ in range(2)] == ['e', 'e']
+    assert db.execute('select back from vm where name=?', (vm,)).fetchone()['back'] == 2, 'it gets no more work'
+assert found('e')['passed'] is None and not found('e')['died'], 'two VMs that never did a run well do not refuse a version'
+while found('e')['passed'] is None:
+    assert fly(f'e{time.time()}'), 'the flights that failed there are flown by others'
+assert found('e')['passed'], 'and it passes'
+check('h')
+while found('h')['passed'] is None:
+    assert fly(f'h{time.time()}', lambda flight: {'error': 'the player ended with -11: '})
+assert found('h')['passed'] is False, 'a version that crashes everywhere is refused, also by new VMs'
+check('k'), fly('k0'), fly('k1')
+while found('k')['passed'] is None:
+    assert fly(random.choice(('k0', 'k1')), lambda flight: {'error': 'the player ended with 1: '}), 'VMs that did a run well are believed'
+assert found('k')['passed'] is False
+db.execute("insert into run(flight, language, n, tries, state, key) values('z', 'cpp', 0, 2, 'failed', 'x'), ('z', 'odin', 0, 0, 'failed', 'x')")
+db.execute("update run set why='there are no right pictures to compare with: it crashed' where flight='z' and language='odin'")
+db.execute("insert into vm(name, first, heard) values('ill3', 1, 1)")
+db.executemany("insert into handed(job, at, flight, language, n, vm, ended, how) values(?, 1, 'z', 'cpp', 0, 'ill3', 1, 'failed')", [('1',), ('2',)])
+queue.never(db, 'ill3', 1)
+assert [tuple(r) for r in db.execute("select state, tries from run where flight='z' order by language")] == [('waiting', 0), ('waiting', 0)], 'its runs wait again, and that was no try'
+db.execute("delete from run where flight='z'")
 
 # Which VMs go back: name, share of its cores, host
 now = time.time()

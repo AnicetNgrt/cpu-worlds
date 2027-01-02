@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """One benchmark VM: takes a run, does it, sends the numbers and gets the next one in the same answer. Its VM switches off when this ends.
 
-worker.py fetch LIST PROGRAM...   only brings this VM's files up to date and starts each program once, for the VM image.
+worker.py fetch   only brings this VM's files up to date and starts the program once. What it then has in world/, cache/ and python/ is what new VMs start with, see benchmark/run.
 CPUW_QUEUE is the queue's link, CPUW_COOKIE what opens it, CPUW_STARTED the time its VM was asked for.
 """
-import concurrent.futures, hashlib, http.client, json, os, re, resource, socket, ssl, subprocess, sys, threading, time, traceback, urllib.parse
+import concurrent.futures, errno, hashlib, http.client, importlib, json, os, re, resource, socket, ssl, subprocess, sys, threading, time, traceback, urllib.parse
 
 LINK = urllib.parse.urlparse(os.environ['CPUW_QUEUE'])
 COOKIE = os.environ['CPUW_COOKIE']
 KEEP = os.path.expanduser('~/kept')
-DATA = os.path.expanduser('~/bench-data')  # from the VM image: data/ is the game's maps, world/ the recorded world, cache/ what the game derives from them
+DATA = os.path.expanduser('~/bench-data')  # data/ is the game's maps. world/, the recorded world, cache/, what the game derives from both, and python/, which is numpy, come packed in one file, see start()
+sys.path.insert(0, f'{DATA}/python')
 MOST = 3  # players that fit in the memory at once,
 HEAVY = 15  # but only two with so many towns: 25 of them take 7 to 11 GB, and 17 while they get ready. Up to 10 towns take 6 to 8. The VM has 31, and wants 4 for the land file
 STACK = 64 << 20  # bytes for the first thread, which draws like the others. Those get as much from the game itself, see game/worker/server/main.cpp
@@ -173,6 +174,23 @@ def patched(sha, path, old_path, old):
     return passed(f'{sha}-{old}', use)
 
 
+def start():
+    """A new VM has nothing of ours. This brings all that is no map and no program, packed, from another VM. Whether it is there."""
+    if os.path.exists(f'{DATA}/world'):
+        return True
+    sha, new = ask('/start', sense=lambda said: json.loads(said)['start']), f'{DATA}/start'
+
+    def use(file):
+        os.makedirs(new, exist_ok=True)
+        return same(file, sha) and not subprocess.run(['tar', 'xf', file, '-C', new]).returncode
+    if not sha or not passed(sha, use):
+        return False
+    for folder in sorted(os.listdir(new)):  # world/ last: it says that all is there
+        os.rename(f'{new}/{folder}', f'{DATA}/{folder}')
+    importlib.invalidate_caches()  # python/ was not there when the first modules were looked for
+    return True
+
+
 def maps(list):
     """Makes this VM's maps those of the list, compared byte for byte. True if one was not right."""
     def one(path, size, sha, older):
@@ -206,8 +224,7 @@ def maps(list):
 
 
 def check(list):
-    """Begins the check of the maps, once for each list. The disk of a new VM comes over the network when it is read, so the check
-    also brings the maps while the players get ready."""
+    """Begins the check of the maps, once for each list. It goes on while the players get ready, if all maps are there."""
     with beginning:
         if list not in checks:
             checks[list] = concurrent.futures.ThreadPoolExecutor(1).submit(maps, list)
@@ -432,7 +449,7 @@ def compare(numbers, shown, job, run):
 
 def do(job):
     """Flies the job's flight in each of its languages, one after the other in the queue's order. False if the queue is gone."""
-    global step
+    global step, gone
     runs, film, shown, over, off = job['runs'], f'{KEEP}/film.mp4', f'{KEEP}/shown', threading.Event(), threading.Event()  # off: the queue does not want it any more
     left = list(runs)
 
@@ -451,6 +468,8 @@ def do(job):
         right = check(job['data'])
         if not all(os.path.exists(path) and os.path.getsize(path) == size for path, size, *_ in files(job['data'])):
             right.result()  # players start beside the check only if every map is there with its right size
+        if not started.result():
+            return False
         beside = not right.done()
         step = 'program'
         track = keep('tracks', runs[0]['track'])
@@ -499,10 +518,12 @@ def do(job):
                 sent = open(film, 'rb').read() if not timed else compare(numbers, shown, job, run) if 'marks' in numbers else b''
             say('/result', sent, job=job['job'], run=run, numbers=numbers, took=time.time() - start)
             left.remove(run)
-    except Exception:  # whatever it is, the queue hears it and the VM goes on
+    except Exception as fault:  # whatever it is, the queue hears it. The VM goes on, unless it cannot read its disk
         why = traceback.format_exc()[-1500:]
         for run in list(left):
             say('/result', job=job['job'], run=run, numbers={'error': why}, took=0)
+        if isinstance(fault, OSError) and fault.errno == errno.EIO:
+            gone = 'its disk gives errors'
     finally:
         over.set()
         step = 'work'
@@ -530,29 +551,30 @@ def lives():
 if sys.argv[1:2] != ['fetch']:
     sys.excepthook = lambda *why: (traceback.print_exception(*why), leave(''.join(traceback.format_exception(*why))))
 os.makedirs(KEEP, exist_ok=True)
-os.makedirs(f'{DATA}/cache/heads', exist_ok=True)
+os.makedirs(DATA, exist_ok=True)
 address = lives()
 while sys.argv[1:2] != ['fetch'] and 'CPUW_WORKED' not in os.environ and (said := say('/place', host=address.rsplit(':', 1)[0])).get('wait'):
     time.sleep(said['wait'])  # it stands on a host of the game: it does nothing, and only keeps the next new VM from coming here, see Keeper in benchmark/run
 learn()
 if sys.argv[1:2] == ['fetch']:
-    maps(sys.argv[2])
-    keeps = {path for path, *_ in files(sys.argv[2])}
+    now = ask('/start', sense=json.loads)
+    maps(now['data'])
+    keeps = {path for path, *_ in files(now['data'])}
     for folder, _, names in os.walk(f'{DATA}/data'):  # what the game no longer reads
         for name in names:
             if f'{folder}/{name}' not in keeps:
                 os.remove(f'{folder}/{name}')
-    for sha in sys.argv[3:]:  # one start with all towns leaves in the cache what each VM would else make again for minutes
-        folder = keep('programs', sha, True)
-        index = json.load(open(f'{folder}/worker.json'))['PERI_CIV_PLACES'].replace('{game}', f'{DATA}/data')
-        player = Player(sha, [l.split()[1] for l in open(index) if l.split()[0] == 'place'], folder)
-        player.wait()
-        assert player.it.poll() is None, open(player.errors, errors='replace').read()[-500:]
-        player.stop()
+    folder = keep('programs', now['program'], True)  # one start with all towns leaves in the cache what each VM would else make again for minutes
+    index = json.load(open(f'{folder}/worker.json'))['PERI_CIV_PLACES'].replace('{game}', f'{DATA}/data')
+    player = Player(now['program'], [l.split()[1] for l in open(index) if l.split()[0] == 'place'], folder)
+    player.wait()
+    assert player.it.poll() is None, open(player.errors, errors='replace').read()[-500:]
+    player.stop()
     sys.exit(0)
 subprocess.run(['sudo', 'sysctl', '-q', 'kernel.perf_event_paranoid=1'])  # lets the player count the engine's cycles
 cpu = dict(map(str.strip, l.split(':', 1)) for l in open('/proc/cpuinfo') if ':' in l)
 cpu = f"{cpu.get('model name')} family {cpu.get('cpu family')} model {cpu.get('model')} stepping {cpu.get('stepping')} x{os.cpu_count()}"
+started = concurrent.futures.ThreadPoolExecutor(1).submit(start)
 Player.take_over()
 born = {'like': subprocess.run(['sh', '-c', LIKE], capture_output=True, text=True).stdout.splitlines(), 'host': address.rsplit(':', 1)[0]}
 tested = None  # what cores() has just said, for the next question
