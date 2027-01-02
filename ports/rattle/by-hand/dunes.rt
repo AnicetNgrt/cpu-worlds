@@ -28,7 +28,7 @@ const SCALE: u64 = 56;
 const AREA: u64 = 24;
 const FRACTION: u64 = 5 * SCALE + 48;
 const BED: u64 = 5104;
-const FIRST_BED: u64 = 56;
+const FIRST_BED: u64 = 48;
 
 #[inline(always)]
 fn all(x: f32) -> F { F::splat(x) }
@@ -358,7 +358,7 @@ fn push<const SHADE: bool>(p: &mut Path, a: f32, b: f32, length: f32, change: f3
 /// 8 of the 16 points
 #[inline(always)]
 fn half<const SHADE: bool>(site: u64, points: u64, stock: F, pixel: F, first_bed: u64) -> Value {
-    let bed = first_bed.wrapping_add((ld::<u32>(site.wrapping_add(132u64)) as u64).wrapping_mul(BED));
+    let bed = first_bed.wrapping_add((ld::<u32>(site.wrapping_add(120u64)) as u64).wrapping_mul(BED));
     let s = sand(bed, stock, pixel);
     let here = pixel.simd_lt(all(512.0));
     let none = Value { z: stock, dx: all(0.0), dy: all(0.0), cover: all(0.0) };
@@ -371,21 +371,21 @@ fn half<const SHADE: bool>(site: u64, points: u64, stock: F, pixel: F, first_bed
     }
     let more = pixel.simd_gt(all(1.0)).any();
     let next = level::<SHADE>(bed, &s, if more { 1u32 } else { 0u32 });
-    let inv = ld::<f32>(site.wrapping_add(116u64));
+    let inv = ld::<f32>(site.wrapping_add(104u64));
     let often = two(10000000.0f64 * inv as f64);
     let along = |axis: u64, shift: u64| {
         let part = |i: u64| ld::<D>(points.wrapping_add(128u64 * i)) * two(ld::<f64>(site.wrapping_add(axis + 8u64 * i)));
         (part(0) + part(1) + part(2)) * often + two(ld::<f32>(site.wrapping_add(shift)) as f64)
     };
-    let mut p = Path { x: along(48, 120), y: along(72, 124), turn: [all(1.0), all(0.0), all(0.0), all(1.0)] };
-    let turn = 0.86f32 + 0.30f32 * (1.0f32 - ld::<f32>(site.wrapping_add(108u64)));
-    let key = ld::<u32>(site.wrapping_add(128u64));
+    let mut p = Path { x: along(48, 108), y: along(72, 112), turn: [all(1.0), all(0.0), all(0.0), all(1.0)] };
+    let turn = 0.8f32;
+    let key = ld::<u32>(site.wrapping_add(116u64));
     push::<SHADE>(&mut p, 0.24253563, 0.9701425, 1579.0, 0.43f32 * turn, key);
     push::<SHADE>(&mut p, 0.9510565, -0.309017, 1073.0, 0.36f32 * turn, key.wrapping_add(45545u32));
     push::<SHADE>(&mut p, 0.66143783, 0.75, 437.0, 0.20f32 * turn, key.wrapping_add(98329u32));
     push::<SHADE>(&mut p, -0.4472136, 0.8944272, 179.0, 0.14f32 * turn, key.wrapping_add(15517u32));
 
-    // Three patches of the sand map around each point, each shifted by chance, blend into one another
+    // Three patches of the sand map around each point, each shifted by chance. Most points lie in one or two of them
     const INV: f32 = 0.001548;
     const A: f32 = 0.57735026919;
     let (i, u) = cell((p.x - p.y * two(A as f64)) * two(INV as f64));
@@ -402,15 +402,29 @@ fn half<const SHADE: bool>(site: u64, points: u64, stock: F, pixel: F, first_bed
     let sloped = sharp.select(blend * (all(1.0) - all(2.0) * blend * (all(1.0) - blend)), blend);
     let mut out = Value { z: all(0.0), dx: all(0.0), dy: all(0.0), cover: all(0.0) };
     let (mut norm, mut gx, mut gy) = (all(0.0), all(0.0), all(0.0));
-    let mut k = 0u32;
-    while k < 3u32 {
-        let hx = px - all(if k == 1u32 { 1.0f32 } else if k == 2u32 { 0.5f32 } else { 0.0f32 });
-        let hy = py - all(if k == 2u32 { 0.866025403784f32 } else { 0.0f32 });
-        let f = high(all(0.75) - hx * hx - hy * hy, all(0.0));
-        if f.simd_gt(all(0.0)).any() {
-            let area = f * f * f;
-            let a = if k == 1u32 { i + step } else { i };
-            let b = if k == 2u32 { j + step } else { j };
+    let hx = [px, px - all(1.0), px - all(0.5)];
+    let hy = [py, py, py - all(0.866025403784)];
+    let near = |k: usize| high(all(0.75) - hx[k] * hx[k] - hy[k] * hy[k], all(0.0));
+    let f = [near(0), near(1), near(2)];
+    let whole = all(1.0) / (f[0] + f[1] + f[2]);
+    let (mut ax, mut ay) = (all(0.0), all(0.0));
+    if SHADE {
+        let mut k = 0usize;
+        while k < 3 {
+            let inside = f[k].simd_gt(all(0.0));
+            ax = inside.select(ax + hx[k], ax);
+            ay = inside.select(ay + hy[k], ay);
+            k += 1;
+        }
+    }
+    let mut k = 0usize;
+    while k < 3 {
+        let part = f[k] * whole;
+        let over = high(part - all(0.3), all(0.0));
+        if over.simd_gt(all(0.0)).any() {
+            let area = over * over * over;
+            let a = if k == 1 { i + step } else { i };
+            let b = if k == 2 { j + step } else { j };
             let h = hash(ints(key) ^ (a * ints(0x85eb_ca77)) ^ (b * ints(0xc2b2_ae3d)));
             let (sx, sy) = (p.x + f2d(small(h & ints(65535)) * all(1.0 / 64.0)), p.y + f2d(small(h >> ints(16)) * all(1.0 / 64.0)));
             let mut r = exposure::<SHADE>(&s, &l, &sx, &sy);
@@ -426,8 +440,8 @@ fn half<const SHADE: bool>(site: u64, points: u64, stock: F, pixel: F, first_bed
             out.z = out.z + r.z * area;
             norm = norm + area;
             if SHADE {
-                let d = all(-6.0f32 * INV) * sign * f * f;
-                let (ex, ey) = (hx * d, hy * d);
+                let d = all(-6.0f32 * INV) * sign * over * over * whole;
+                let (ex, ey) = (d * (hx[k] - part * ax), d * (hy[k] - part * ay));
                 out.dx = out.dx + (r.dx * area + ex * r.z);
                 out.dy = out.dy + (r.dy * area + ey * r.z);
                 gx = gx + ex;
@@ -435,15 +449,14 @@ fn half<const SHADE: bool>(site: u64, points: u64, stock: F, pixel: F, first_bed
                 out.cover = out.cover + r.cover * area;
             }
         }
-        k += 1u32;
+        k += 1;
     }
     let part = all(1.0) / norm;
     out.z = here.select(out.z * part, stock);
     if SHADE {
         let (dx, dy) = ((out.dx - out.z * gx) * part, (out.dy - out.z * gy) * part);
-        let scale = all((ld::<f32>(site.wrapping_add(112u64)) * 0.865f32) * inv);
-        out.dx = here.select(scale * (p.turn[0] * dx + p.turn[2] * dy), all(0.0));
-        out.dy = here.select(scale * (p.turn[1] * dx + p.turn[3] * dy), all(0.0));
+        out.dx = here.select(p.turn[0] * dx + p.turn[2] * dy, all(0.0));
+        out.dy = here.select(p.turn[1] * dx + p.turn[3] * dy, all(0.0));
         out.cover = here.select(out.cover * part, l.share + (all(1.0) - l.share) * s.buried);
     }
     out
