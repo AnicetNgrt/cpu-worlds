@@ -44,6 +44,10 @@ struct Part {
     std::vector<Solid> solid;std::vector<Copy> copy;std::vector<Bed> bed;Box3 box;                      // beds: stored once per part
     struct Node {float lo[3],hi[3];int a,b;};std::vector<Node> node;std::vector<int> order;bool gone=false;       // order: solid i, or copy as -1-i
     branchpack::Index levels;
+    bool blocks(std::size_t k,P o,P d,double from,double far)const{
+        double t;P m;
+        return meet(solid[k],o,d,from,far,t,m);
+    }
 };
 struct Forest {
     std::vector<Part> part;static inline bool bare=false;               // bare: leave out the stand-in leaves; the beds stay for real plants

@@ -161,6 +161,12 @@ struct Place {
         const bool hit=kit.lib.f.trace(root,o,d,from,h,any);if(hollows.empty()||(hit&&any))return hit;
         Found g;g.t=h.t;if(!hollows.rock(o,d,from,g))return hit;h=g;return true;
     }
+    bool occludes(P o,P d,double from,double far)const{
+        if(civ::branchpack::blocks(kit.lib.f.part,root,o,d,from,far))return true;
+        if(hollows.empty())return false;
+        Found h;h.t=far;
+        return hollows.rock(o,d,from,h);
+    }
     std::unordered_map<int,char> beneath;                               // of these: the longer ones 3 cm lower, seen only in the wedge at a bend
     struct Paved {way::Ground g;double phase=0;int as=-1,kind=0;double shift=0;int yard=-1;};std::vector<std::vector<std::array<double,4>>> yards;              // phase: makes `along` count from the start of the way, whatever the picture's middle; as: a wedge between two pieces wears the pattern of this one
     std::unordered_map<int,Paved> grounds;                        // paving: solid of the town's own part -> its way
@@ -691,7 +697,7 @@ std::shared_ptr<const View> prepare(const Camera& c,const float a[3],const float
 }
 static double bodyShare(double wide,double far,double pixel){if(pointing()==3)return 0;const double x=std::clamp(2*wide/(far*pixel)-1.5,0.,1.);return x*x*(3-2*x);}      // how much of a lamp is drawn as a body: 0 under 1.5 pixels, 1 over 2.5
 static bool blocked(const View& v,P o,P d,double far){
-    Found h;h.t=far;if(v.at.trace(o,d,1e-3,h,true))return true;
+    if(v.at.occludes(o,d,1e-3,far))return true;
     return v.forms->walk(o,d,1e-3,far,[&](const Posed& q){const P a=q.into(o-q.at),b=q.into(d);return q.near(a,b,1e-3,far)&&q.form->blocks(a,b,1e-3,far,0);});
 }
 // Free share of a sun's disc. Fixed points on the disc: nothing flickers, the half shadow has as many steps as rays.
@@ -1072,7 +1078,7 @@ bool touch(const double a[3],const double b[3],double far,double& t,double norma
 }
 unsigned blocked(const Probe& q,int count){
     const Place& p=place();unsigned bits=0;
-    for(int i=0;i<count;++i){Found h;h.t=q.far[i];if(p.trace({q.o[0][i],q.o[1][i],q.o[2][i]},{q.d[0][i],q.d[1][i],q.d[2][i]},1e-3,h,true))bits|=1u<<i;}
+    for(int i=0;i<count;++i){if(p.occludes({q.o[0][i],q.o[1][i],q.o[2][i]},{q.d[0][i],q.d[1][i],q.d[2][i]},1e-3,q.far[i]))bits|=1u<<i;}
     return bits;
 }
 unsigned nearest(const Probe& q,int count,float t[],float normal[3][most],int material[]){

@@ -165,6 +165,12 @@ struct Place {
         const bool hit=kit.lib.f.trace(root,o,d,from,h,any);if(hollows.empty()||(hit&&any))return hit;
         Found g;g.t=h.t;if(!hollows.rock(o,d,from,g))return hit;h=g;return true;
     }
+    bool occludes(P o,P d,double from,double far)const{
+        if(civ::branchpack::blocks(kit.lib.f.part,root,o,d,from,far))return true;
+        if(hollows.empty())return false;
+        Found h;h.t=far;
+        return hollows.rock(o,d,from,h);
+    }
     // PERI_CIV_COPING=1: the stones on walls, piers and stairs are single stones up to 1.1 m long that follow the wall, 8 mm apart; 0: one long box with a pattern along the compass.
     static bool coping(){static const bool on=number("PERI_CIV_COPING",0)!=0;return on;}
     // PERI_CIV_PLASTER=1: walls along an edge that the place file calls Quarry wear real plaster (Quarry has no surface of its own in wall.hpp), kerbs are stone; their foot is known from the
@@ -744,7 +750,7 @@ std::shared_ptr<const View> prepare(const Camera& c,const float a[3],const float
     return made;
 }
 static bool blocked(const View& v,P o,P d,double far){
-    Found h;h.t=far;if(v.at.trace(o,d,1e-3,h,true))return true;
+    if(v.at.occludes(o,d,1e-3,far))return true;
     return v.forms->walk(o,d,1e-3,far,[&](const Posed& q){const P a=q.into(o-q.at),b=q.into(d);return q.near(a,b,1e-3,far)&&q.form->blocks(a,b,1e-3,far,0);});
 }
 // Free share of a sun's disc. Fixed points on the disc: nothing flickers, the half shadow has as many steps as rays.
@@ -1105,7 +1111,7 @@ bool touch(const double a[3],const double b[3],double far,double& t,double norma
 }
 unsigned blocked(const Probe& q,int count){
     const Place& p=place();unsigned bits=0;
-    for(int i=0;i<count;++i){Found h;h.t=q.far[i];if(p.trace({q.o[0][i],q.o[1][i],q.o[2][i]},{q.d[0][i],q.d[1][i],q.d[2][i]},1e-3,h,true))bits|=1u<<i;}
+    for(int i=0;i<count;++i){if(p.occludes({q.o[0][i],q.o[1][i],q.o[2][i]},{q.d[0][i],q.d[1][i],q.d[2][i]},1e-3,q.far[i]))bits|=1u<<i;}
     return bits;
 }
 unsigned nearest(const Probe& q,int count,float t[],float normal[3][most],int material[]){

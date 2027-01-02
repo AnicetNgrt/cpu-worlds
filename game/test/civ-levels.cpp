@@ -7,7 +7,11 @@
 #include <cstdio>
 
 namespace {
-struct Vec { double x,y,z; };
+struct Vec {
+    double x,y,z;
+    Vec operator-(Vec b)const{return {x-b.x,y-b.y,z-b.z};}
+    double dot(Vec b)const{return x*b.x+y*b.y+z*b.z;}
+};
 struct Box { float lo[3],hi[3]; int a,b; };
 using Tree=std::vector<Box>;
 struct Visit {
@@ -32,6 +36,29 @@ static double arrival(const Box& box,Vec p,Vec d,double from,double far){
     slab(0,p.x,d.x);slab(1,p.y,d.y);slab(2,p.z,d.z);
     return a>b?1e300:a;
 }
+struct Copy {int part;Vec at,u,v,w;double sx,sy,sz;};
+struct Part {
+    Tree node;
+    civ::branchpack::Index levels;
+    std::vector<int> order;
+    std::vector<Copy> copy;
+    bool blocks(std::size_t k,Vec o,Vec d,double from,double far)const{
+        return k==0&&o.x==-2&&o.y==0&&o.z==0&&d.x==.5&&d.y==0&&d.z==0&&from<2&&far>2;
+    }
+};
+static void instances(){
+    std::vector<Part> tree(3);
+    for(auto& q:tree)q.node.push_back({{-10,-10,-10},{10,10,10},0,-1});
+    tree[0].copy.push_back({1,{1,2,3},{0,0,1},{0,1,0},{-1,0,0},2,1,2});
+    tree[1].copy.push_back({2,{1,0,0},{1,0,0},{0,1,0},{0,0,1},1,1,1});
+    tree[0].order={-1};tree[1].order={-1};tree[2].order={0};
+    const Vec o{1,2,1},d{0,0,1};
+    assert(civ::branchpack::blocks(tree,0,o,d,0.,3.));
+    assert(!civ::branchpack::blocks(tree,0,o,d,0.,2.));
+    assert(!civ::branchpack::blocks(tree,0,o,d,2.,5.));
+    tree[1].node.clear();
+    assert(!civ::branchpack::blocks(tree,0,o,d,0.,3.));
+}
 static bool reference(const Tree& t,int i,Vec p,Vec d,double from,Visit& v){
     if(!(arrival(t[i],p,d,from,v.limit)<1e300))return false;
     auto [lo,hi,a,b]=t[i];
@@ -52,6 +79,7 @@ static int add(Tree& tree,Box root,int levels,int axis,float overlap,bool ragged
 }
 }
 int main(){
+    instances();
     std::mt19937 rng(77291);
     std::uniform_real_distribution<double> rnd(-1.,1.);
     civ::branchpack::Index index;
@@ -78,6 +106,13 @@ int main(){
             assert(stop==done);
             assert(got.sequence==expected.sequence);
             assert(got.limit==expected.limit);
+            const double far=i%3?1e30:3.;
+            Visit all{far,0,{},false};
+            reference(tree,0,p,d,from,all);
+            const bool hit=civ::branchpack::walk<true>(index,tree,p,d,from,far,[](const Box& q){
+                return q.a%7==0;
+            });
+            assert(hit==std::any_of(all.sequence.begin(),all.sequence.end(),[](auto v){return v.first%7==0;}));
         }
     }
     for(int split=0;split<2;++split)for(int mask=0;mask<256;++mask){
@@ -104,7 +139,14 @@ int main(){
             const bool a=reference(tree,0,p,d,0.,expected);
             const bool b=civ::branchpack::walk(index,tree,p,d,0.,got.limit,[&](const Box& q){return got(q);});
             assert(a==b&&got.sequence==expected.sequence&&got.limit==expected.limit);
-            if(!stop)assert(int(got.sequence.size())==__builtin_popcount(unsigned(mask)));
+            if(!stop){
+                assert(int(got.sequence.size())==__builtin_popcount(unsigned(mask)));
+                for(const auto& leaf:tree)if(leaf.b<0){
+                    const bool hit=civ::branchpack::walk<true>(index,tree,p,d,0.,got.limit,[&](const Box& q){return q.a==leaf.a;});
+                    const auto& order=got.sequence;
+                    assert(hit==(std::find(order.begin(),order.end(),std::make_pair(leaf.a,leaf.b))!=order.end()));
+                }
+            }
         }
     }
     // Force the deepest possible packed walk, then several successive
@@ -124,5 +166,5 @@ int main(){
         const bool b=civ::branchpack::walk(index,tree,p,d,0.,got.limit,[&](const Box& q){return got(q);});
         assert(a==b&&got.sequence==expected.sequence&&int(got.sequence.size())==depth+1);
     }
-    std::puts("360000 traversals, 256 masks and deep trees passed");
+    std::puts("360000 pairs of surface and shadow traversals, 256 masks, nested copies and deep trees passed");
 }

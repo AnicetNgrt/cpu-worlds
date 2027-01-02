@@ -90,7 +90,7 @@ struct Pending {int i;double t;};
 #pragma GCC push_options
 #pragma GCC target("avx512f,avx512bw,avx512vl,avx512dq")
 #endif
-template<class Nodes,class P,class F>
+template<bool Occlusion=false,class Nodes,class P,class F>
 __attribute__((noinline)) bool packed(const Index& index,const Nodes& nodes,P o,P d,double from,const double& far,F visit){
     const Ray ray(o,d,from);
     __m512d at[3],scale[3];
@@ -118,6 +118,18 @@ __attribute__((noinline)) bool packed(const Index& index,const Nodes& nodes,P o,
             if(!mask)break;
             int k=__builtin_ctz(mask);
             if(!(mask&(mask-1))){now=g.to[k];continue;}
+            if constexpr(Occlusion){
+                // A shadow has a fixed end. Every surviving lane is in
+                // range and the first actual obstruction ends the walk.
+                unsigned rest=mask&(mask-1);
+                do{
+                    const int j=__builtin_ctz(rest);
+                    rest&=rest-1;
+                    stack[n++]={g.to[j],from};
+                }while(rest);
+                now=g.to[k];
+                continue;
+            }
             alignas(64) double t[8];_mm512_store_pd(t,a);
             auto first=[&](int l,int r){
                 return ray.entry(nodes[std::size_t(g.parent[l])])<=ray.entry(nodes[std::size_t(g.parent[r])]);
@@ -175,11 +187,11 @@ struct Index {
 // Small parts and machines without a wide register use the original tree.
 // The two walks call the same leaf visitor. A successful visit can shorten
 // the far distance, or finish a visibility query immediately.
-template<class Nodes,class P,class F>
+template<bool Occlusion=false,class Nodes,class P,class F>
 inline bool walk(const Index& index,const Nodes& nodes,P o,P d,double from,const double& far,F visit){
     if(nodes.empty())return false;
 #if defined(__AVX2__)
-    if(!index.groups.empty())return packed(index,nodes,o,d,from,far,visit);
+    if(!index.groups.empty())return packed<Occlusion>(index,nodes,o,d,from,far,visit);
 #else
     (void)index;
 #endif
@@ -220,5 +232,25 @@ inline bool walk(const Index& index,const Nodes& nodes,P o,P d,double from,const
         }
     }
     return false;
+}
+
+// Visibility queries need neither a winning material nor the full chain of
+// transformed normals. Use the same primitive tests and the same open ends.
+template<class Parts,class P>
+bool blocks(const Parts& parts,int which,P o,P d,double from,double far){
+    const auto& q=parts[std::size_t(which)];
+    return walk<true>(q.levels,q.node,o,d,from,far,[&](const auto& c){
+        for(int i=c.a;i<c.a-c.b;++i){
+            const int k=q.order[std::size_t(i)];
+            if(k>=0){
+                if(q.blocks(std::size_t(k),o,d,from,far))return true;
+            }else{
+                const auto& e=q.copy[std::size_t(-1-k)];
+                const auto into=[&](P v){return P{v.dot(e.u)/e.sx,v.dot(e.v)/e.sy,v.dot(e.w)/e.sz};};
+                if(blocks(parts,e.part,into(o-e.at),into(d),from,far))return true;
+            }
+        }
+        return false;
+    });
 }
 }

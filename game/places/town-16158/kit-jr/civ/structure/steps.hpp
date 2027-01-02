@@ -47,6 +47,10 @@ struct Part {
     struct Node {float lo[3],hi[3];int a,b;};std::vector<Node> node;std::vector<int> order;bool gone=false;       // order: solid i, or copy as -1-i
     std::vector<Lean> lean;size_t bodies()const{return lean.empty()?solid.size():lean.size();}What what(size_t i)const{return lean.empty()?What(&solid[i]):What(&lean[i]);}      // lean: instead of solid once the part is packed
     branchpack::Index levels;
+    bool blocks(std::size_t k,P o,P d,double from,double far)const{
+        double t;P m;
+        return lean.empty()?meet(solid[k],o,d,from,far,t,m):meet(lean[k],o,d,from,far,t,m);
+    }
 };
 struct Forest {
     std::vector<Part> part;static inline bool bare=false;               // bare: leave out the stand-in leaves; the beds stay for real plants
