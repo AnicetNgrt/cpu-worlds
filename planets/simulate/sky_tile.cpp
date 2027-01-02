@@ -1,4 +1,4 @@
-// sky_tile <kind> <state folder> <minute> <out.sky> [photons for each column of light, 400]
+// sky_tile [--cells] <kind> <state folder> <minute> <out.sky> [photons for each column of light, 400]
 // Makes a tile for drawing (sky_tile.hpp) from a grown sky (skies.cpp).
 #include "skies.hpp"
 #include "sky_tile.hpp"
@@ -6,8 +6,12 @@
 using namespace cw;
 struct Dice { uint64_t s; float operator()() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return float((s >> 40) + 1) * (1.f / 16777217.f); } };
 int main(int argc, char** argv) {
-  if (argc < 5) return fprintf(stderr, "sky_tile <kind> <folder> <minute> <out.sky> [photons]\n"), 2;
+  const bool cells=argc>1 && std::string(argv[1])=="--cells";
+  if(cells){ --argc;++argv; }
+  if (argc < 5) return fprintf(stderr, "sky_tile [--cells] <kind> <folder> <minute> <out.sky> [photons]\n"), 2;
   const std::string profile = argv[1];
+  const bool cirrus = profile == "cirrus" || profile == "streak";
+  if(cells&&!cirrus)return fprintf(stderr,"--cells requires an ice settling profile\n"), 2;
   const Kind& kind = kind_of(profile); const Sky sky = sky_of(kind); auto b = std::make_unique<CloudBlock>(read_state(sky, argv[2], atoi(argv[3]))); const double photons = argc > 5 ? atof(argv[5]) : 400;
   SkyTile t; auto& h = t.head; const int64_t n = b->n, k = h.wider; h.wide = float(b->dx); h.step = float(b->dz); h.floor = float(kind.bottom);
   // Light lost per metre. Drops: 70 in each cm3, so thicker cloud has larger ones. Ice: plates that act as grains of 35 um. Clear air: what it lacks to make cloud, as a number below 0.
@@ -36,7 +40,6 @@ int main(int argc, char** argv) {
   int64_t first = b->m, seen = 0; for (int64_t l = 0; l < b->m; l++) if (layers[size_t(l)] > n * n / 20000) first = std::min(first, l), m = l + 1; for (uint8_t e : has) seen += e;
   if (first == b->m) return fprintf(stderr, "no resolved cloud in %s\n", argv[1]), 1;
   h.n = int32_t(n); h.m = int32_t(std::min((m + 2 + k - 1) / k * k, b->m / k * k)); m = h.m; h.most = std::min(most, .3f); h.rainy = wet > .0005f; h.cover = float(seen) / float(n * n); h.base = float(b->height(first)); h.top = float(b->height(m - 1)); h.wind[0] = float(b->wind[first] + kind.along);
-  const bool cirrus = profile == "cirrus" || profile == "streak";
   if(cirrus){
     // Falling crystals have tails above and below the source. Keep all
     // simulated levels until transport has finished.
@@ -50,7 +53,7 @@ int main(int argc, char** argv) {
     if (h.rainy) { const float r = falls(i, j, l); t.rain[a] = int8_t(std::min(std::round(127 * std::sqrt(r / (h.most * .01f))), 127.f)); e[a] += r; }
   }
   if(cirrus){
-    disperse(*b,t,e,profile=="cirrus");
+    disperse(*b,t,e,profile=="cirrus"||cells);
     trimIce(t,e);
     m=h.m;
   }

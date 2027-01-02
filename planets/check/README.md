@@ -22,6 +22,7 @@ Judges the land. One path for all: simulated planets, and Earth, the Moon and Ma
 | `cloud_support.cpp` | Run `make cloud_support`, then `PERI_NEAR_SKY=/path/to/atlas.near build/cloud_support`. Cross cloud support and saturation at fixed material coordinates on all six faces. A jump of one density code or more, over one coverage code, a nonfinite value or an empty sample fails the check. |
 | `cloud_flow.cpp` | Run `make cloud_flow`, then `PERI_NEAR_SKY=/path/to/atlas.near build/cloud_flow`. Check the area, wind drift and solar frame of each cloud family across the planet. |
 | `cloud_transforms.cpp` | Run `make cloud_transforms`, then `PERI_NEAR_SKY=/path/to/atlas.near build/cloud_transforms`. Compare every weather knot and its shared volume transform with direct evaluation. |
+| `cloud_sun.cpp` | Run `make cloud_sun`, then `build/cloud_sun`. Tests that direct sunlight follows edits to each cloud deck across seams and resolutions. Uses generated test volumes. |
 | `cloud_stencil.cpp` | Run `make cloud_stencil`, then `PERI_NEAR_SKY=/path/to/atlas.near build/cloud_stencil`. Verify ownership and support of four-corner weather interpolation. |
 | `sheet.py` | Puts pictures side by side |
 | `laws.py` | Checks what must hold: water, balance, slopes, rivers, grid directions, repeats, level against level. The allowed ranges are measured from real land by the same code: [`ranges.json`](ranges.json) |

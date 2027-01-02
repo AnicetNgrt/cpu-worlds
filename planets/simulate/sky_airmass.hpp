@@ -8,19 +8,19 @@ namespace cw::airmass {
   // physical domain. Sample conjugate wave pairs of a continuous
   // isotropic spectrum. The phase belongs to the physical wave vector,
   // so moving to a finer mesh does not draw a different disturbance.
-  inline vector<float> spectrum(const CloudBlock& b,int seed,double outer,double depth=0.){
+  inline vector<float> spectrum(const CloudBlock& b,int seed,double outer,double depth=0.,bool octave=false){
     const int n=int(b.n),mask=n-1;
     const double extent=b.dx*n;
     vector<float> re(size_t(n)*n),im(re.size());
     // The parent simulation begins at 128 samples per side. Hold
     // the forcing below 3/4 of its Nyquist limit across refinements.
-    // Finer structure then comes from transport on the new grid.
-    const int band=std::min(n/2-1,48);
+    // A refinement can supply the newly resolved octave separately.
+    const int band=std::min(n/2-1,octave?3*n/8:48);
     double energy=0.;
     for(int y=0;y<=band;y++)for(int x=-band;x<=band;x++){
       if(!y&&x<=0)continue;
       const double cycles=std::hypot(double(x),double(y));
-      if(cycles>=band)continue;
+      if(cycles>=band||(octave&&cycles<.5*band))continue;
       const double k=cycles*outer/extent;
       // Roll off above the integral scale and below the smallest
       // resolved eddy. The short-wave horizontal energy per octave
@@ -29,7 +29,8 @@ namespace cw::airmass {
       // For a disturbance at height h the horizontal Fourier mode
       // of the pressure potential decays as exp(-|wave| h).
       const double decay=std::exp(-2.*M_PI*cycles*depth/extent);
-      const double amplitude=taper*decay*k*k/std::pow(1.+k*k,5./3.);
+      const double lower=octave?std::min(1.,8.*(cycles/band-.5)):1.;
+      const double amplitude=lower*taper*decay*k*k/std::pow(1.+k*k,5./3.);
       const double angle=M_PI*(disturbance(seed,0,x,y)+double(x+y)/n);
       const int a=y*n+(x&mask),c=((-y)&mask)*n+((-x)&mask);
       re[a]=re[c]=float(amplitude*std::cos(angle));
@@ -173,6 +174,46 @@ namespace cw::airmass {
       const size_t south=size_t(((j-1)&(b.n-1))*b.n+i);
       b.now[U][a]+=float(.5*boundary*(pool.u[p]+pool.u[west])+3.12*stream[p]*(1.-.53*turn));
       b.now[V][a]+=float(.5*boundary*(pool.v[p]+pool.v[south])+2.67*cross[p]*turn);
+    });
+  }
+  // Newly available internal-wave scales on mesh refinement. Only
+  // frequencies between the parent cutoff and the child's three-quarter
+  // Nyquist limit receive energy. A vertical displacement carries the
+  // parcel's potential temperature. Velocity is in phase quadrature.
+  // Leave water mass untouched and let the existing pressure projection,
+  // latent heat and transport evolve the perturbation before packing.
+  inline void waves(CloudBlock& b){
+    const int n=int(b.n),m=int(b.m);
+    if(m<2)return;
+    const double extent=b.dz*m;
+    const double horizontal=b.dx*n/(3.*n/8.*std::sqrt(.5));
+    const double vertical=std::min(.65*extent,std::sqrt(horizontal*extent*.65));
+    const double wave=2.*M_PI/vertical;
+    const auto p=spectrum(b,491,horizontal,0.,true);
+    const auto q=spectrum(b,499,horizontal,0.,true);
+    double p0=0.,q0=0.;
+    for(int i=0;i<n*n;i++){p0+=p[i];q0+=q[i];}
+    p0/=n*n;q0/=n*n;
+    vector<double> wc(m),ws(m),hc(m),hs(m);
+    for(int k=0;k<m;k++){
+      const int before=std::max(0,k-1),after=std::min(k+1,m-1);
+      const double scale=1./((after-before)*b.dz);
+      const double gradient=std::max(0.,(b.th0[after]-b.th0[before])*scale);
+      const double N2=gradient*b.sky.g/b.th0[k];
+      const double omega=std::sqrt(N2/(1.+std::pow(horizontal/vertical,2)));
+      const double z=k*b.dz,h=z+.5*b.dz;
+      // Set an RMS displacement smaller than the inverse vertical wave number.
+      // Use the standing-wave node at both impermeable faces.
+      const double growth=.86/wave;
+      const double w=growth*omega*std::sin(M_PI*z/extent);
+      const double cool=-growth*gradient*std::sin(M_PI*h/extent);
+      wc[k]=w*std::cos(wave*z);ws[k]=w*std::sin(wave*z);
+      hc[k]=cool*std::cos(wave*h);hs[k]=cool*std::sin(wave*h);
+    }
+    b.each([&](int64_t i,int64_t j,int64_t k,int64_t a){
+      const size_t c=size_t(j*n+i);const double x=p[c]-p0,y=q[c]-q0;
+      b.now[W][a]+=float(x*wc[k]+y*ws[k]);
+      b.now[HEAT][a]+=float(y*hc[k]-x*hs[k]);
     });
   }
 } // namespace cw::airmass

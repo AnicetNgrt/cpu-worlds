@@ -44,10 +44,14 @@ $(OUT)/cloud_projection: check/cloud_projection.cpp $(wildcard ../game/scene/ren
 cloud_support: $(OUT)/cloud_support
 $(OUT)/cloud_support: check/cloud_support.cpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
 
-.PHONY: cloud_flow cloud_transforms cloud_stencil
+.PHONY: cloud_flow cloud_transforms cloud_stencil cloud_sun
 cloud_flow: $(OUT)/cloud_flow
 $(OUT)/cloud_flow: check/cloud_flow.cpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/sky-support.hpp ../game/scene/render/cloud-shadow.hpp ../game/scene/render/footprint.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
 cloud_transforms: $(OUT)/cloud_transforms
 $(OUT)/cloud_transforms: check/cloud_transforms.cpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/sky-support.hpp ../game/scene/render/cloud-shadow.hpp ../game/scene/render/footprint.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
 cloud_stencil: $(OUT)/cloud_stencil
 $(OUT)/cloud_stencil: check/cloud_stencil.cpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/sky-support.hpp ../game/scene/render/cloud-shadow.hpp ../game/scene/render/footprint.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
+
+cloud_sun: $(OUT)/cloud_sun
+$(OUT)/cloud_sun: check/cloud_sun.cpp simulate/near_volume.hpp simulate/near_sky.hpp state/sphere.hpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/cloud-*.hpp ../game/scene/render/sky-support.hpp ../game/scene/render/footprint.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h)
+	mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@

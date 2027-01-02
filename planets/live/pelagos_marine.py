@@ -31,9 +31,12 @@ MAP = "4e1abaa5d2dfe9dec81e9bd6e24a7742275b5d79a9dc55ac7fb82cf87bb6ff0c"
 RESULT = "4efaf64640d037eabfcc949c9e58f1e18a4f8ed2d7529055e628fd5f36955313"
 
 
-def integrate(programs, work, name, level, heights, times, tile, *, airmass=False):
+def integrate(programs, work, name, level, heights, times, tile, *,
+              airmass=False, waves=False, ice_cells=False):
     solver = [programs / "skies_layer"]
-    if airmass:
+    if waves:
+        solver.append("--waves")
+    elif airmass:
         solver.append("--airmass")
     state = work / name
     subprocess.run([*solver, name, "start", state, "128", str(heights[0]),
@@ -43,8 +46,10 @@ def integrate(programs, work, name, level, heights, times, tile, *, airmass=Fals
                         str(height), str(after - before)], check=True)
         level += 1
         state = work / f"{state.name}-{level}"
-    subprocess.run([programs / "sky_layer", name, state, str(times[-1]),
-                    tile, "384"], check=True)
+    exposure = [programs / "sky_layer"]
+    if ice_cells:
+        exposure.append("--cells")
+    subprocess.run([*exposure, name, state, str(times[-1]), tile, "384"], check=True)
 
 
 def main():

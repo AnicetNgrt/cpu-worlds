@@ -176,6 +176,19 @@ python3 live/pelagos_airmass.py marine.near airmass.near
 With `--tiles DIR`, supply all three matching tiles `squall.sky`,
 `gaps.sky` and `streak.sky`. Each must match its recipe digest.
 
+The [upper ice recipe](pelagos_ice.py) uses the air-mass atlas as input.
+It transports falling crystals on the 1,024 × 1,024 grid, with 60 layers
+at the final step. The tile and its directional lighting are packed into
+the same cloud volume. The lower decks and the weather forecast stay
+byte-identical. Use a matching `streak.sky` with `--tiles DIR` to skip
+the growth run.
+
+```sh
+make ridge_cloud sky_mixing cloud_prefix cloud_sun
+python3 live/pelagos_ice.py airmass.near ice.near
+build/cloud_sun
+```
+
 For experiments with new simulations, run the underlying programs directly.
 
 ```sh
