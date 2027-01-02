@@ -68,6 +68,7 @@ SLOW = 600  # seconds after which a VM that never gave a result is counted as sl
 LONG = 150  # seconds after which a flight of a check is also given to another VM. Whoever is first counts, and the others are stopped
 EXTRA = 250  # times at most in one check, so that a version that hangs everywhere does not take all VMs
 CHECKERS = 125  # VMs that fly a check. Its 250 flights take about 22,000 seconds, and getting towns ready takes up to 140: that is 6 minutes, with 50 it was 12
+QUICK = ' family 26 '  # the processors that fly them. The older ones need 1.3 to 1.75 times the time: on 2 January they began 7 of 100 flights, and the last one to come back in 12 of 23 checks
 WARM = 25  # of these do nothing but checks and wait for the next one. The others do runs until a check is asked for
 STAY = 5400  # seconds after the last check was asked for that those wait
 SOON = 900  # So long after the last answer the VMs of a round that is done wait too, as many as fly a check: the next round or check comes
@@ -333,7 +334,7 @@ def check(job):
     forget(db, id - CHECKS)
     db.execute('commit')
     if not job['trial']:  # nobody waits for a trial, so its VMs fetch it when they get its first flight
-        tools(ahead={'at': time.time(), 'due': time.time(), **tools().get('ahead', {}), 'commit': job['commit'], 'data': data, 'program': job['program']})
+        tools(ahead={'at': time.time(), **tools().get('ahead', {}), 'due': time.time(), 'commit': job['commit'], 'data': data, 'program': job['program']})
 
 
 def look(db, name, flight, track):
@@ -1159,7 +1160,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 db.execute('update vm set checker=null where name=?', (vm,))
                 return False
             return True
-        if not lately or not me['result'] or (me['started'] or 0) < now - YOUNG / 2 or (me['cores'] or 0) < CORES[0] or ' family 26 ' not in (me['cpu'] or ''):
+        if not lately or not me['result'] or (me['started'] or 0) < now - YOUNG / 2 or (me['cores'] or 0) < CORES[0] or QUICK not in (me['cpu'] or ''):
             return False
         have = [host for host, in db.execute('select host from vm where checker=1 and left is null and heard > ?', (now - SILENT,))]
         if len(have) >= WARM or me['host'] in have or ' model 2 ' not in me['cpu'] and db.execute("select 1 from run where state='waiting' and language != 'check' limit 1").fetchone():
@@ -1181,8 +1182,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
             if tried and deaths(db, tried['id'])[1]:
                 return {}
             if states != ['done']:
-                slow = (me['cores'] or 0) < CORES[0] or ' family 26 ' not in (me['cpu'] or '')  # these only when nobody better came for a minute
-                if slow and now < next_['at'] + 60 or db.execute("select count(*) from vm where (ahead=? or checker=1) and left is null and heard > ? and not (? and name in (select vm from handed where ended is null and language != 'check'))", (next_['commit'], now - SILENT, next_['program'] is not None)).fetchone()[0] >= CHECKERS + (tried['more'] + len(overdue(db, tried['id'])) if tried else 0):  # once it can be flown, those that are still busy with a run do not count
+                slow = (me['cores'] or 0) < CORES[0] or QUICK not in (me['cpu'] or '')  # these only when nobody better came for a minute since it can be flown
+                if slow and now < next_['due'] + 60 or tried and self.spare(db, vm, tried['id']) or db.execute("select count(*) from vm where (ahead=? or checker=1) and left is null and heard > ? and not (? and name in (select vm from handed where ended is null and language != 'check'))", (next_['commit'], now - SILENT, next_['program'] is not None)).fetchone()[0] >= CHECKERS + (tried['more'] + len(overdue(db, tried['id'])) if tried else 0):  # once it can be flown, those that are still busy with a run do not count
                     return {}
             db.execute('update vm set ahead=? where name=?', (next_['commit'], vm))
         return {'ahead': next_}
@@ -1324,15 +1325,21 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if run['language'] == 'cpp' and not os.path.exists(first):
             os.link(path, first)
 
+    def spare(self, db, vm, id):
+        """Whether this VM leaves the flights of a check to others: its processor is slow, or does not count instructions, so that it cannot tell the cost. It flies when for 20 seconds nobody else has taken one."""
+        cpu = db.execute('select cpu from vm where name=?', (vm,)).fetchone()
+        counts = db.execute("select json_extract(numbers, '$.instructions') from result where vm=? and n >= 0 and flight not like ? order by at desc limit 1", (vm, VIEWS + '%')).fetchone()
+        return bool(cpu and cpu[0] and QUICK not in cpu[0] or counts and counts[0] == 0) and time.time() < 20 + max(
+            db.execute('select began from version where id=?', (id,)).fetchone()[0], db.execute("select max(at) from handed where language='check' and n=?", (id,)).fetchone()[0] or 0)
+
     def of_check(self, db, ready, vm, checked):
         """The flight of this check that this VM should fly now, or None. ready: {program: its towns}."""
         waiting = [dict(r) for r in db.execute("select * from run where language='check' and n=? and state='waiting' and not exists (select 1 from unused where key=run.key and language='check' and vm=? and how in ('died', 'fault'))", (checked['id'], vm))]
         if not ready and not db.execute('select 1 from vm where name=? and result is not null', (vm,)).fetchone() and \
                 db.execute('select count(*) from vm where result is not null and left is null and heard > ?', (time.time() - SILENT,)).fetchone()[0] > len(waiting):
             return None  # it still fetches its files: on 2 January such VMs needed 350 s for a flight, the others 180, and the one with 33 towns held up an answer by 4 minutes
-        counts = db.execute("select json_extract(numbers, '$.instructions') from result where vm=? and n >= 0 and flight not like ? order by at desc limit 1", (vm, VIEWS + '%')).fetchone()
-        if counts and counts[0] == 0 and time.time() < 20 + max(db.execute('select began from version where id=?', (checked['id'],)).fetchone()[0], db.execute("select max(at) from handed where language='check' and n=?", (checked['id'],)).fetchone()[0] or 0):
-            return None  # its processor does not count instructions, so it cannot tell the cost. It flies when for 20 seconds nobody else has taken a flight
+        if self.spare(db, vm, checked['id']):
+            return None
         died = {f for f, in db.execute("select flight from unused where language in ('cpp', 'check') and how in ('failed', 'died') and json_extract(numbers, '$.error') like 'the player ended with -11%'")}
         took = dict(db.execute("select flight, avg(took) from result where language='check' group by flight").fetchall())
         groups = {}

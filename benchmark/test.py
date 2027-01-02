@@ -397,9 +397,22 @@ of = {'id': 9, 'program': 'p', 'name': 'v'}
 db.execute("insert or replace into version(id, name, asked, began) values(9, 'v', 1, ?)", (time.time(),))
 db.execute("insert into result(at, flight, language, n, vm, numbers) values(?, 'f', 'cpp', 0, 'o1', '{\"instructions\": 0}')", (time.time() + 999,))  # its last one
 assert [bool(queue.of_check(db, {}, vm, of)) for vm in ('o0', 'o1')] == [True, False], 'a VM that counts no instructions takes no flight of a check'
+db.execute("update vm set cpu=iif(name='o2', 'AMD EPYC family 25 model 160 stepping 2 x16', 'AMD EPYC family 26 model 2 stepping 1 x16') where name in ('o2', 'o3')")
+assert [bool(queue.of_check(db, {}, vm, of)) for vm in ('o2', 'o3')] == [False, True], 'nor one with a slow processor'
 db.execute('update version set began=began - 21 where id=9')
 db.execute("update handed set at=at - 21 where language='check'")
-assert queue.of_check(db, {}, 'o1', of), 'unless nobody else has come for 20 seconds'
+assert queue.of_check(db, {}, 'o1', of) and queue.of_check(db, {}, 'o2', of), 'unless nobody else has come for 20 seconds'
+had = line.tools()
+line.tools(round={'commit': 'u', 'data': 'd', 'program': 'q'}, ahead={'commit': 'v', 'data': 'd', 'program': 'p', 'at': 1, 'due': time.time() - 30})
+may = lambda vm: bool(queue.ahead(db, vm, False, time.time()))
+assert [may(vm) for vm in ('o2', 'o3')] == [False, True], 'VMs with a slow processor do not get ready for a check that others fly'
+line.tools(ahead={**line.tools()['ahead'], 'due': time.time() - 61})
+db.execute("insert into handed(at, vm, flight, language, n) values(?,'o3','f','check',9)", (time.time(),))
+assert not may('o2'), 'not while others take its flights'
+db.execute("update handed set at=at - 21 where vm='o3' and language='check'")
+assert may('o2'), 'but when nobody else has come they do, so that it never stands still'
+db.execute("delete from handed where vm='o3' and language='check'"), db.execute('update vm set ahead=null')
+line.tools(**{'round': None, 'ahead': None, **had})
 db.execute('delete from version where id=9')
 db.execute('update vm set result=null')
 assert queue.of_check(db, {}, 'fresh0', {'id': 9, 'program': 'p', 'name': 'v'}), 'unless there are no others'
