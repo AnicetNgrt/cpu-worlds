@@ -102,7 +102,9 @@ extern "C" bool peri_civ_prepare(){
     struct Beside {std::thread run;double t=0;std::exception_ptr bad;bool on=false;~Beside(){if(run.joinable())run.join();}} beside;
     if(const char* q="1";q&&*q=='1'){beside.on=true;beside.run=std::thread([&beside]{try{beside.t=peri::cabledraw::warm();}catch(...){beside.bad=std::current_exception();}});}
 #endif
-    bool good=civcity::prepareAll();peri::civcitydraw::settle();std::vector<std::shared_ptr<const civcity::View>> places;if(good)places=peri::civcitydraw::warmLamps();
+    // The ways of the ships need their own files and nothing of the places, and take one core many seconds. The planting, when all places stand, waits for the landing fields.
+    auto ships=std::async(std::launch::async,[]{if(peri::traffic::on())(void)peri::traffic::clearings(0);});
+    bool good=civcity::prepareAll();ships.get();peri::civcitydraw::settle();std::vector<std::shared_ptr<const civcity::View>> places;if(good)places=peri::civcitydraw::warmLamps();
     // Made once and kept, and until now by the first picture that knows the local ground, one thread making and all others waiting:
     // the register of dug soil, the far files, and of every town with small lamps its file of points and their tree.
     if(good){
