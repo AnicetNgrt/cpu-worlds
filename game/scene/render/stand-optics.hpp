@@ -61,6 +61,7 @@ struct StandOptics {
         int axis,sign;
         const Camera& camera;
         float air;
+        TreeRange::Planting plan=TreeRange::planting();
         Context(const Garden& garden):camera(garden.view),air(garden.crownSeason){
             const auto& c=camera;
             for(int i=0;i<3;i++)eye[i]=c.nearEye[i]*1.e6;
@@ -122,22 +123,23 @@ struct StandOptics {
     static_assert(9*TreeRange::side*TreeRange::side*5<65536);
     using Source=StandResidency<TreeRange::Tile>;
     static Source& sources(){static Source data;return data;}
-    static Source::Roots roots(int axis,int sign,int x,int y,Vec sun){
+    static Source::Roots roots(int axis,int sign,int x,int y,Vec sun,TreeRange::Planting plan){
         // A projected tile may already own the roots beyond the nominal
         // local cache. Hold a strong reference while the page reads them.
-        if(auto held=TreeRange::Aside::get(axis,sign,x,y);held&&held->matches(axis,sign,x,y))
+        if(auto held=TreeRange::Aside::get(axis,sign,x,y,plan))
             return Source::Roots(held);
         // Aside keys use three face bits at 60..62. Standalone worlds
         // without civic beds use a separate namespace before publication.
-        const bool published=civ::growthSlot().load(std::memory_order_acquire)!=nullptr;
+        const bool published=plan!=nullptr;
         const uint64_t key=TreeRange::Aside::key(axis,sign,x,y)|(uint64_t(published)<<63);
         if(auto hot=sources().find(key,axis,sign,x,y))return hot;
-        auto fresh=TreeRange::local(axis,sign,x,y,sun);
+        auto fresh=TreeRange::local(axis,sign,x,y,sun,true,TreeRange::Keep{},plan);
         sources().admit(key,*fresh);
         return Source::Roots(fresh);
     }
     struct Page {
         int i,j,axis,sign;
+        TreeRange::Planting owner=nullptr;
         double anchor[3];
         std::vector<Pigment> pigment;
         // A page may outlive both its original tile and its original season.
@@ -165,13 +167,15 @@ struct StandOptics {
         int offset[regions*regions*bands+1]{};
         std::vector<Group> groups;
         std::vector<Slots> membership;
-        bool same(int x,int y,const Context& c)const{return i==x&&j==y&&axis==c.axis&&sign==c.sign;}
+        bool same(int x,int y,const Context& c)const{
+            return i==x&&j==y&&axis==c.axis&&sign==c.sign&&owner==c.plan;
+        }
         IN_LEAVES void generate(int x,int y,const Context& c,Vec sun)
 #ifdef PART_LEAVES
         {
-            i=x;j=y;axis=c.axis;sign=c.sign;
+            i=x;j=y;axis=c.axis;sign=c.sign;owner=c.plan;
             int a=(axis+1)%3,b=(axis+2)%3;
-            auto origin=StandOptics::roots(axis,sign,i,j,sun);
+            auto origin=StandOptics::roots(axis,sign,i,j,sun,owner);
             for(int k=0;k<3;k++)anchor[k]=origin.anchor[k];
             radial=unit({float(anchor[0]),float(anchor[1]),float(anchor[2])});
             east=unit(cross3(radial,std::abs(radial.y)<.9f?Vec{0.f,1.f,0.f}:Vec{1.f,0.f,0.f}));north=cross3(east,radial);
@@ -183,11 +187,11 @@ struct StandOptics {
             std::vector<Crown> lobes;
             std::vector<Box> boxes;
             size_t reserve=origin.trees.size()*5/3;
-            const RootVacancies roots(civ::growthSlot().load(std::memory_order_acquire)!=nullptr);
+            const RootVacancies roots(owner!=nullptr);
             lobes.reserve(reserve);boxes.reserve(reserve);pigment.reserve(reserve);
             for(int row=j-1;row<=j+1;row++)for(int col=i-1;col<=i+1;col++){
                 if((col!=i||row!=j)&&roots.barren(axis,sign,col,row))continue;
-                auto tile=(col==i&&row==j)?origin:StandOptics::roots(axis,sign,col,row,sun);
+                auto tile=(col==i&&row==j)?origin:StandOptics::roots(axis,sign,col,row,sun,owner);
                 if(tile.trees.empty())continue;
                 Vec relative{float(tile.anchor[0]-anchor[0]),float(tile.anchor[1]-anchor[1]),float(tile.anchor[2]-anchor[2])};
                 for(auto& q:tile.trees){
@@ -359,25 +363,23 @@ struct StandOptics {
         // from the shared set. An empty page has zero offsets in every bin.
         struct Hot {
             int i=0,j=0,axis=-1,sign=0;
-            bool published=false;
+            TreeRange::Planting owner=nullptr;
             std::shared_ptr<const Page> content;
         };
         static const Page empty{};
         static thread_local Hot recent[256];
         auto& slot=recent[(i&15)+16*(j&15)];
         auto& current=slot.content;
-        const bool cached=slot.i==i&&slot.j==j&&slot.axis==c.axis&&slot.sign==c.sign;
-        if(cached&&current)return *current;
-        const bool published=civ::growthSlot().load(std::memory_order_acquire)!=nullptr;
-        if(cached&&slot.published==published)return empty;
-        if(RootVacancies(published).neighborhood(c.axis,c.sign,i,j)){
-            slot={i,j,c.axis,c.sign,published,{}};
+        const bool cached=slot.i==i&&slot.j==j&&slot.axis==c.axis&&slot.sign==c.sign&&slot.owner==c.plan;
+        if(cached)return current?*current:empty;
+        if(RootVacancies(c.plan!=nullptr).neighborhood(c.axis,c.sign,i,j)){
+            slot={i,j,c.axis,c.sign,c.plan,{}};
             return empty;
         }
         auto same=[&](const Page& p){return p.same(i,j,c);};
         auto create=[&](Page& p){p.generate(i,j,c,sun);};
         current=Store::bank(i,j).get(i,j,same,create);
-        slot.i=i;slot.j=j;slot.axis=c.axis;slot.sign=c.sign;
+        slot.i=i;slot.j=j;slot.axis=c.axis;slot.sign=c.sign;slot.owner=c.plan;
         return *current;
     }
     // Convolve the projected ellipsoid with the pixel footprint.

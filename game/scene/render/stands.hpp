@@ -162,8 +162,14 @@ struct TreeRange{
         float bowed=0.f;float bow()const{return bowed>0.f?bowed:lean/255.f;}      // bowed: a stem that leans more than its place in a wood asks for (palms)
         uint32_t climate=0;      // one-based, in the padding following bowed
     };
+    // Growth has a single immutable publication. Capture it once per walk.
+    // Neighbouring pages, weak references and retained empty bounds all
+    // have to agree about whether those roots exist.
+    using Planting=const civ::Growth*;
+    static Planting planting(){return civ::growthSlot().load(std::memory_order_acquire);}
     struct Tile {
         int axis,side,i,j;
+        Planting owner=nullptr;
         double anchor[3];
         std::vector<Bough> trees;
         std::vector<landplants::CrownClimate> climates;
@@ -200,7 +206,9 @@ struct TreeRange{
         uint16_t row[TreeRange::side+1]{};
         Vec center;
         float bound;
-        bool matches(int ax,int s,int x,int y)const{return axis==ax&&side==s&&i==x&&j==y;}
+        bool matches(int ax,int s,int x,int y,Planting plan)const{
+            return owner==plan&&axis==ax&&side==s&&i==x&&j==y;
+        }
         bool emptySupport()const{
             constexpr double R=planets[0][0]*1.e6;
             // Away from grazing charts, the radial graph has slope
@@ -308,11 +316,11 @@ struct TreeRange{
             }
             return false;
         }
-        IN_TREES void generate(int ax,int sign,int x,int y,Vec)
+        IN_TREES void generate(int ax,int sign,int x,int y,Vec,Planting growth)
 #ifdef PART_TREES
         {
             collars.reset();
-            axis=ax;side=sign;i=x;j=y;
+            axis=ax;side=sign;i=x;j=y;owner=growth;
             const int a=(axis+1)%3,b=(axis+2)%3;
             constexpr double R=planets[0][0]*1.e6;
             anchor[a]=(i+.5)*width;anchor[b]=(j+.5)*width;
@@ -323,7 +331,6 @@ struct TreeRange{
             trees.clear();climates.clear();positions.clear();std::fill_n(row,TreeRange::side+1,uint16_t(0));
             // The unsigned draw can equal exactly zero. A zero habitat
             // probability must still mean no stem in both solvers.
-            const auto* growth=civ::growthSlot().load(std::memory_order_acquire);
             const bool planted=growth&&!growth->beds.empty()&&growth->near(anchor,1.8*TreeRange::width);
             const RootVacancies roots(growth!=nullptr);
             if(!planted&&(roots.barren(axis,side,i,j)||emptySupport())){
@@ -631,7 +638,7 @@ struct TreeRange{
     // occupied sphere after the tile itself has left the root cache.
     // These are planet-fixed metres, never a camera visibility result.
     struct Footprint {
-        struct Item { int x,y,face; Vec center; float bound; };
+        struct Item { int x,y,face; Vec center; float bound; Planting owner; };
         std::mutex guard;
         int next=0;
         Item slots[16]{};
@@ -639,24 +646,25 @@ struct TreeRange{
             static Footprint rows[4096];
             return rows[mixBits(unsigned(x)*0x93d765ddu+unsigned(y))&4095u];
         }
-        bool get(int x,int y,int face,Item& result){
+        bool get(int x,int y,int face,Item& result,Planting plan){
             std::lock_guard<std::mutex> hold(guard);
-            for(auto& q:slots)if(q.x==x&&q.y==y&&face==q.face){result=q;return true;}
+            for(auto& q:slots)if(q.x==x&&q.y==y&&face==q.face&&q.owner==plan){result=q;return true;}
             return false;
         }
         void remember(const Tile& tile){
             std::lock_guard<std::mutex> hold(guard);
             const int face=tile.side*(1+tile.axis);
-            for(auto& q:slots)if(q.x==tile.i&&q.y==tile.j&&face==q.face)return;
-            slots[next]={tile.i,tile.j,face,tile.center,tile.trees.empty()?-1.f:tile.bound};
+            for(auto& q:slots)if(q.x==tile.i&&q.y==tile.j&&face==q.face&&q.owner==tile.owner)return;
+            slots[next]={tile.i,tile.j,face,tile.center,tile.trees.empty()?-1.f:tile.bound,tile.owner};
             next=(next+1)%16;
         }
     };
-    template<class Active=Keep> static std::shared_ptr<const Tile> local(int ax,int sign,int x,int y,Vec sun,bool retain=true,Active active={}){
+    template<class Active=Keep> static std::shared_ptr<const Tile> local(int ax,int sign,int x,int y,Vec sun,
+            bool retain=true,Active active={},Planting plan=planting()){
         // Two 64 by 64 stands, with the original 8,192 tile budget.
         using Store=Cache<Tile,32,0,8>;
-        auto same=[&](const Tile& t){return t.matches(ax,sign,x,y);};
-        auto create=[&](Tile& t){t.generate(ax,sign,x,y,sun);};
+        auto same=[&](const Tile& t){return t.matches(ax,sign,x,y,plan);};
+        auto create=[&](Tile& t){t.generate(ax,sign,x,y,sun,plan);};
         return Store::bank(x,y).get(x,y,same,create,retain,active);
     }
     // Tiles that a kept picture still holds, found again by their place. This list keeps none of them alive.
@@ -666,11 +674,13 @@ struct TreeRange{
             return uint64_t(ax*2+(sign<0))<<60|uint64_t(uint32_t(x)&0x3fffffffu)<<30|uint64_t(uint32_t(y)&0x3fffffffu);
         }
         static Shelf& shelf(uint64_t k){static Shelf all[64];return all[(k*0x9e3779b97f4a7c15ull)>>58];}
-        static std::shared_ptr<const Tile> get(int ax,int sign,int x,int y){
+        static std::shared_ptr<const Tile> get(int ax,int sign,int x,int y,Planting plan){
             const uint64_t k=key(ax,sign,x,y);auto& s=shelf(k);
             std::lock_guard<std::mutex> hold(s.guard);
             const auto q=s.list.find(k);
-            return q==s.list.end()?nullptr:q->second.lock();
+            auto held=q==s.list.end()?nullptr:q->second.lock();
+            if(held&&!held->matches(ax,sign,x,y,plan))held.reset();
+            return held;
         }
         static void put(const std::shared_ptr<const Tile>& t){
             const uint64_t k=key(t->axis,t->side,t->i,t->j);auto& s=shelf(k);
@@ -1057,6 +1067,7 @@ struct TreeRange{
         };
         std::vector<Visit> visits;
         std::vector<size_t> missing;
+        const auto plan=planting();
         for(int j=jl;j<=jr;j++)for(auto span:scope.row(j,il,ir).walks)for(int i=span.begin;i<=span.end;i++){
             if((i&(garden.shards-1))!=garden.shard)continue;
             double da=(i+.5)*width,db=(j+.5)*width;
@@ -1125,17 +1136,17 @@ struct TreeRange{
             Footprint* record=nullptr;
             Footprint::Item sample;
             auto& bank=Footprint::bin(i,j);
-            if(!bank.get(i,j,sign*(axis+1),sample))record=&bank;
+            if(!bank.get(i,j,sign*(axis+1),sample,plan))record=&bank;
             else if(sample.bound<0.f||clipped(add(at(8360.),sample.center),sample.bound))continue;
-            auto held=local(axis,sign,i,j,garden.sun,false);
-            if(!held)held=Aside::get(axis,sign,i,j);
+            auto held=local(axis,sign,i,j,garden.sun,false,Keep{},plan);
+            if(!held)held=Aside::get(axis,sign,i,j,plan);
             if(!held)missing.push_back(visits.size());
             visits.push_back({i,j,boundary,record,std::move(held)});
         }
         auto make=[&](size_t k){
             auto& visit=visits[missing[k]];
             const auto keep=[&](const Tile&){return !telephoto;};
-            visit.held=local(axis,sign,visit.x,visit.y,garden.sun,true,keep);
+            visit.held=local(axis,sign,visit.x,visit.y,garden.sun,true,keep,plan);
             Aside::put(visit.held);
         };
         if(garden.crew)garden.crew->run(missing.size(),make);
