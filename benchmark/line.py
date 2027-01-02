@@ -50,6 +50,7 @@ UNSTEADY = 'C++ does not draw this flight the same each time'
 PAIR = 2  # right runs that a flight needs in a language before it has a speed
 PRICE = 0.2  # dollars for one VM and hour
 CORES = 0.9, 0.8  # A VM that gets less than this share of its cores in the test of worker.py goes back. Measured in 4 hours: 29 of 100 runs are lost to the host below 0.8, 7 below 0.9, 2 above.
+# A new one with an older processor, see QUICK, goes back as well: 1 in 10 is one, and each would do the work of 0.6 others for three hours.
 # The second counts while fewer than one in GOOD of the new places have the first. While so few have the second either, Boat has nothing better and none goes
 GOOD = 4
 CROWD = 4  # A new VM goes back too when its host already has this many of ours: they would take the time from each other,
@@ -1192,10 +1193,13 @@ class Queue(http.server.BaseHTTPRequestHandler):
     def poor(self, db, me, now):
         """Whether this VM has a bad place and may go. A new one costs next to nothing and goes at once. Of those that have flown STAND of the wanted stay, and those with the least of their cores go first."""
         here = 'left is null and heard > ?'
-        came = [c for c, in db.execute('select cores from vm where first > ? and cores is not null', (now - 900,))]  # as good as they are now, and that is after the first test for most
+        new = [(r['cores'], QUICK in (r['cpu'] or '')) for r in db.execute('select cores, cpu from vm where first > ? and cores is not null', (now - 900,))]
+        came = [cores for cores, _ in new]  # as good as they are now, and that is after the first test for most
         least = CORES[0] if len(came) < 10 else next((c for c in CORES if sum(x >= c for x in came) * GOOD >= len(came)), 0)
         crowd = me['result'] is None and db.execute(f"select count(*) from vm where host=? and name != ? and {here}", (me['host'], me['name'], now - SILENT)).fetchone()[0] >= CROWD
-        if me['cores'] >= least and not crowd and not (least and me['cores'] < BUSY[3] and self.busy(db, me['host'], now)):
+        old = me['result'] is None and me['cpu'] and QUICK not in me['cpu'] and sum(quick for _, quick in new) * GOOD >= len(new) > 0 and \
+            db.execute(f'select count(*) from vm where {here}', (now - SILENT,)).fetchone()[0] > STAND * tools().get('wanted', 0)  # as long as others come, and enough are there
+        if me['cores'] >= least and not crowd and not old and not (least and me['cores'] < BUSY[3] and self.busy(db, me['host'], now)):
             return False
         others = [c for c, in db.execute(f'select coalesce(cores, 1) from vm where {here} and result is not null', (now - SILENT,))]
         return me['result'] is None or sum(c < me['cores'] for c in others) < len(others) - STAND * tools().get('wanted', 0)

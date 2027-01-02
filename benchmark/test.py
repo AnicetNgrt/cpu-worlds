@@ -305,6 +305,16 @@ db.executemany('insert into vm(name, first, heard, cores, tested, host) values(?
 assert [queue.poor(db, db.execute('select * from vm where name=?', (n,)).fetchone(), now) for n in ('bad', 'new', 'new2')] == [False, True, False], 'who flies waits until new VMs have flown, a new one goes at once'
 db.execute("delete from vm where name='bad'"), db.execute("update vm set cores=0.4 where name like 'g%'")
 assert queue.poor(db, db.execute("select * from vm where name='new'").fetchone(), now), 'a new one goes also when many of those at work have it worse'
+db.execute("update vm set cpu=iif(name='new2', 'AMD EPYC family 25 model 160 stepping 2 x16', 'AMD EPYC family 26 model 2 stepping 1 x16')")
+goes_back = lambda name: queue.poor(db, db.execute('select * from vm where name=?', (name,)).fetchone(), now)
+assert goes_back('new2') and not goes_back('new3'), 'a new one with an older processor goes back'
+line.tools(wanted=99)
+assert not goes_back('new2'), 'but not while too few are there'
+line.tools(wanted=20)
+db.execute("update vm set result=? where name='new2'", (now,))
+assert not goes_back('new2'), 'but not one that has flown'
+db.execute("update vm set result=null where name='new2'"), db.execute("update vm set cpu=(select cpu from vm where name='new2') where name like 'new%'")
+assert not goes_back('new2'), 'and none while Boat has nothing better'
 
 for where in ("result where job='x'", "handed where job='x'", "unused where vm='x' and how='stolen' and at > 0", "result where flight='f' and language='cpp' and key='k'", "handed where vm='x' and at > 0"):
     plan = ' '.join(r['detail'] for r in db.execute(f'explain query plan select * from {where}'))
