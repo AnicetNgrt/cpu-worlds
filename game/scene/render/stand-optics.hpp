@@ -51,9 +51,9 @@ struct StandOptics {
         float height,level,leaves;
         Around around;
         float across;
-        Vec root;
+        Vec root,north;
         float visible(Vec offset,Vec d,Vec axis,float width)const{
-            return source->profile.visible(offset,d,axis,bend,across,height,width);
+            return source->profile.aligned(offset,d,axis,north,across,height,width);
         }
     };
     struct Context {
@@ -252,7 +252,7 @@ struct StandOptics {
                         frost.push_back({tile.climates[q.climate-1],bladeSense::paint(q.form,q.hue,0.f,q.family),q.aridity});
                         slot=uint32_t(frost.size());
                     }
-                    pigment.push_back({power,q.terrainNormal,uint32_t(q.form),slot,&shape,q.bend,q.up,q.height,level,1.f-.7f*std::clamp(q.aridity-1.f,0.f,1.f),Around(),1.f/stretch,diff(add(relative,q.base),p)});
+                    pigment.push_back({power,q.terrainNormal,uint32_t(q.form),slot,&shape,q.bend,q.up,q.height,level,1.f-.7f*std::clamp(q.aridity-1.f,0.f,1.f),Around(),1.f/stretch,diff(add(relative,q.base),p),unit(cross3(q.axis,q.bend))});
                     const float middle=dot3(p,this->radial);
                     feet.push_back({dot3(p,east),dot3(p,north),middle-level,middle+.80f*h,r});boxes.push_back({x0,x1,y0,y1,band,touches});
                 }
