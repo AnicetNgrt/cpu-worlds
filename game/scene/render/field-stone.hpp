@@ -154,7 +154,7 @@ inline void lay(const Frame& f,const Intersection& hit,F pixel,F footprint,
     const auto& s=hit.field;
     const V up=hit.up;
     const F cosine=dot(up,normal);
-    F support=mask(sat(room)*(1.f-snow)*(1.f-sat(s.riverWet+s.jet)),resolved>0.f);
+    F support=mask(sat(room)*(1.f-snow)*(1.f-sat(s.riverWet)),resolved>0.f);
     auto active=(support>0.f)&((s.rock>.034f)|(cosine<.56f));
     if(!any(active))return;
     const auto* origin=f.crust.xyz;

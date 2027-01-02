@@ -3180,16 +3180,21 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
             // widening banks. Conserve its width during spreading.
             T focus=ramp((radius*.937f-distance)/(1.f+.51f*radius));
             shock=shock+w*roller*focus;
-            flight=flight+w*air;
+            // The profile also presses on a much broader dry terrace.
+            // Transfer descent and its upstream position over the wet
+            // section only, as on the regional path. Use this reach's
+            // own wetted area before merging coincident channels.
+            const T carried=w*pond;
+            flight=flight+carried*air;
             discharge=discharge+w*diverted.discharge;
             transit=transit+w*diverted.transit;
             if(positive(issued)){
                 T first=t-issued,p=first*(1.f-first);
                 T before=(1.f-first)*arc.k0-first*arc.k1+4.f*p*(arc.sweep+arc.curve*(2.f*first-1.f));
                 T reach=issued*arc.length,side=bend-p*before+diverted.offset;
-                ox=ox+w*(e.x*reach+b.x*side);
-                oy=oy+w*(e.y*reach+b.y*side);
-                oz=oz+w*(e.z*reach+b.z*side);
+                ox=ox+carried*(e.x*reach+b.x*side);
+                oy=oy+carried*(e.y*reach+b.y*side);
+                oz=oz+carried*(e.z*reach+b.z*side);
             }
         }
         dry=dry*(1.f-amount);

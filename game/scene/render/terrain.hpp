@@ -1433,7 +1433,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
         if(!waterOnly&&regionalHerbs::enabled()&&cover::active.roots&&
                        any((resolved>0.f)&(meters>6.174f)&(column.grass+column.trees>0.f))){
                         auto shrub=column.guilds;
-                        F allowed=mask(sat(1.f-s.riverWet-s.jet)*smooth(.21f,.95f,shore),resolved>0.f);
+                        F allowed=mask(sat(1.f-s.riverWet)*smooth(.21f,.95f,shore),resolved>0.f);
                         receiver=regionalHerbs::receive(frame,receiver,n,d,ng,h,allowed,meters,
                                   sqrtF(pixelMeters*footprint),column.grass,column.trees,shrub);
                     }

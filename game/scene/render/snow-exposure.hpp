@@ -47,7 +47,7 @@ struct Margin {
         const terrestrial::Column& c,F height,F rock,F resolved,V& receiver,seedbedLight::Patch& film,
         alpine::Fragment& strata,F footprint,F roots,F shore,F wet){
         const F maskSoil=mask(sat(roots)*(1.f-sat(film.exposed))*
-            (1.f-sat(hit.field.riverWet+hit.field.jet))*smooth(.09f,.74f,shore),resolved>0.f);
+            (1.f-sat(hit.field.riverWet))*smooth(.09f,.74f,shore),resolved>0.f);
         if(!any((maskSoil>0.f)&(c.grass+c.trees>0.f)))return sat(c.frost);
         const F span=sqrtF(hi(1.e-10f,width*footprint));
         const F frost=sat(c.frost);
