@@ -57,7 +57,9 @@ header{top:var(--top)}
 #velocity{gap:2px;flex-wrap:wrap}
 #clearance{margin-left:4px}
 #routes{flex-shrink:0}
-#unhide{position:absolute;top:var(--top);right:var(--edge)}
+#unhide{position:absolute;top:var(--top);right:max(var(--edge),env(safe-area-inset-right));touch-action:manipulation}
+#unhide:not(.active) span{display:none}
+#unhide.active{min-height:max(22px,44px / var(--scale,1));padding-inline:7px;max-width:90%}
 #unhide:not(:focus-visible):not(.active){opacity:0}
 #unhide:hover{opacity:1}
 .reticle{position:absolute;left:round(down,50%,1px);top:round(down,50%,1px);width:1px;height:1px}

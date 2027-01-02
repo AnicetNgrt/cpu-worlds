@@ -139,13 +139,9 @@ window.periLoadMap=(()=>{
       e.preventDefault();e.stopImmediatePropagation();close()
     }
   },true)
-  // The existing menu can also open the view on devices without keyboards.
-  addEventListener('click',e=>{
-    if(on&&e.pointerType==='touch'&&e.target.closest?.('#view,[data-peri-tiles]'))close()
-  })
   return {
     bind(f){send=f;if(on)send({loadMap:1})},
-    next,
+    next,close,
     // H: the map goes too, and nothing comes back
     hide(){if(!on)return false;close(false);eye.hidden=false;return true},
     receive(m){

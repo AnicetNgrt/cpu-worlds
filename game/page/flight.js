@@ -498,7 +498,7 @@ const stats=()=>{
 runs=window.periRuns({
   args,send,ink,read:()=>({flags,blit,composition,streamPreference,rawPointer,shortPulse,
     hw:hw||'default',capabilities,topology:topology(),autoRegions,aimLevel,allowVideo,regionPatience,
-    plane:panel,inspector:inspecting,overlay,keepMeter,vmLimits:machines?.value()}),
+    plane:panel,inspector:inspecting,loadMap:window.periLoadMap?.mode,overlay,keepMeter,vmLimits:machines?.value()}),
   notify:toast,open:()=>setPanel('runs'),close:()=>setPanel(),
   allowed:!bench&&(!/^cpuw-/.test(navigator.userAgent)||navigator.userAgent.startsWith('cpuw-flight-qa'))
 });
@@ -2627,13 +2627,27 @@ function hud(){
   setPanel();
   if(!window.periLoadMap?.hide())$('hud').hidden=!$('hud').hidden;
   $('unhide').hidden=!$('hud').hidden;
-  if($('hud').hidden) showEye();
+  if($('hud').hidden)showEye();
+  runs.settings();
 }
 function showEye(){
-  if(!matchMedia('(pointer:coarse)').matches) return;
+  if(!navigator.maxTouchPoints&&!matchMedia('(any-pointer:coarse)').matches)return;
+  $('unhide').hidden=false;
   $('unhide').classList.add('active');
   clearTimeout(unhideTimer);
-  unhideTimer=setTimeout(()=>$('unhide').classList.remove('active'),2000);
+  unhideTimer=setTimeout(()=>$('unhide').classList.remove('active'),3200);
+}
+function toggleMachines(){
+  window.periLoadMap?.next();
+  if(window.periLoadMap?.mode)showEye();
+  runs.settings();
+}
+function returnToFlight(){
+  window.periLoadMap?.close();
+  if(inspecting)dock(false);
+  $('hud').hidden=false;
+  $('unhide').hidden=true;
+  runs.settings();
 }
 async function fullscreen(){
   try{
@@ -2903,7 +2917,7 @@ function toggleLevel(){
 }
 $('level').onclick=toggleLevel;
 window.periLoadMap?.bind(send);
-$('loadMap').onclick=()=>window.periLoadMap?.next();
+$('loadMap').onclick=toggleMachines;
 // Save the player's last rendered image and the physical camera for that image.
 // Deliberately omit the HUD, client-side turn prediction, peers, IDs and URLs.
 // No capture work until the player invokes Save view.
@@ -2975,7 +2989,7 @@ photo.title='Download the rendered picture and its in-game camera. Nothing is up
 photo.innerHTML=icon('photo')+'Save view<kbd>F8</kbd>';
 $('hide')?.after(photo);
 photo.onclick=e=>{if(e.isTrusted)saveView()};
-const shortcuts={F7:()=>toggle('paint'),Backquote:()=>window.periLoadMap?.next(),IntlBackslash:()=>window.periLoadMap?.next(),KeyZ:toggleLevel,KeyM:()=>toggle('destinations'),KeyG:()=>toggle('cluster'),KeyP:()=>toggle('crew'),Slash:()=>toggle('help'),KeyL:()=>go(data?.target??data?.near,true,true),KeyX:()=>land(),KeyB:dive,KeyJ:flyRiver,BracketLeft:()=>flyBasin('cave'),BracketRight:()=>flyBasin('lake'),KeyU:flyShore,KeyV:flyForest,KeyT:()=>flyPort(),KeyI:()=>flyHaven(),Backslash:()=>flyOutpost(2),KeyY:flyAurora,KeyK:flyBinary,KeyO:flyNadir,KeyF:fullscreen,KeyH:hud,KeyN:toggleNames,KeyR:reset,Escape:()=>{if($('hud').hidden) hud();else if(panel) setPanel();else dock(false)}};
+const shortcuts={F7:()=>toggle('paint'),Backquote:toggleMachines,IntlBackslash:toggleMachines,KeyZ:toggleLevel,KeyM:()=>toggle('destinations'),KeyG:()=>toggle('cluster'),KeyP:()=>toggle('crew'),Slash:()=>toggle('help'),KeyL:()=>go(data?.target??data?.near,true,true),KeyX:()=>land(),KeyB:dive,KeyJ:flyRiver,BracketLeft:()=>flyBasin('cave'),BracketRight:()=>flyBasin('lake'),KeyU:flyShore,KeyV:flyForest,KeyT:()=>flyPort(),KeyI:()=>flyHaven(),Backslash:()=>flyOutpost(2),KeyY:flyAurora,KeyK:flyBinary,KeyO:flyNadir,KeyF:fullscreen,KeyH:hud,KeyN:toggleNames,KeyR:reset,Escape:()=>{if($('hud').hidden) hud();else if(panel) setPanel();else dock(false)}};
 window.addEventListener('keydown',e=>{
   if(e.code==='F6'&&!e.metaKey&&!e.ctrlKey&&!e.altKey){
     e.preventDefault();if(!e.repeat)e.shiftKey?toggle('runs'):runs.changeDeep();return
@@ -3042,11 +3056,16 @@ scene.onpointerdown=e=>{
   if(e.pointerType==='mouse'&&e.button===0&&drag?.id===e.pointerId)endDrag(e);
   if(e.target!==(videoSurface?.el||view)||drag||e.button!==0) return;
   if(panel) setPanel();
-  if($('hud').hidden) showEye();
+  const tap=$('hud').hidden&&e.isPrimary&&(e.pointerType==='touch'||e.pointerType==='pen')
+    ?{x:e.clientX,y:e.clientY,at:e.timeStamp}:null;
   // The window handlers also cover failed capture and canvas replacement.
   try{scene.setPointerCapture(e.pointerId)}catch{}
-  drag={id:e.pointerId,x:e.clientX,y:e.clientY,stamp:e.timeStamp,raw:-1};
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,stamp:e.timeStamp,raw:-1,tap};
 };
+// Pointer capture retargets clicks to the scene. Decide at pointer-up so a
+// single tap works even after the hint fades or the decoder changes canvas.
+// A second finger cancels the tap, as does a drag that comes back to its start.
+window.addEventListener('pointerdown',()=>{if(drag)drag.tap=null},true);
 function pan(e){
   if(!drag||drag.id!==e.pointerId)return;
   // Capture can fail and the button can then be released outside the page.
@@ -3054,6 +3073,7 @@ function pan(e){
   const {clientX:x,clientY:y,timeStamp:t}=e;
   // Process each absolute endpoint once. Coalesced pointermove callbacks
   // can arrive after newer raw samples or precede the matching raw update.
+  if(drag.tap&&Math.hypot(x-drag.tap.x,y-drag.tap.y)>10)drag.tap=null;
   if(t<drag.stamp || (e.type==='pointermove' && t<=drag.raw))return;
   drag.stamp=t;
   if(e.type==='pointerrawupdate')drag.raw=t;
@@ -3072,9 +3092,11 @@ function pan(e){
 function endDrag(e){
   if(drag?.id!==e.pointerId)return;
   if(e.type==='pointerup')pan(e);
+  const exit=drag.tap&&e.type==='pointerup'&&e.timeStamp-drag.tap.at<550&&$('hud').hidden;
   if(shortPulse&&drag.moved)control('',0,{lookEdge:true});
   else if(dx||dy)control();
   drag=null;
+  if(exit)returnToFlight();
 }
 if(rawPointer)window.addEventListener('pointerrawupdate',pan,{passive:true,capture:true});
 window.addEventListener('pointermove',pan,{passive:true,capture:true});
@@ -3119,7 +3141,8 @@ for(const b of all('[data-panel]')) b.onclick=()=>toggle(b.dataset.panel);
 $('exit').onclick=()=>setPanel();
 $('clusterExit').onclick=()=>dock(false);
 $('full').onclick=$('fullHelp').onclick=fullscreen;
-$('hide').onclick=$('unhide').onclick=hud;
+$('hide').onclick=hud;
+$('unhide').onclick=returnToFlight;
 $('names').onclick=toggleNames;
 $('descend').onclick=()=>go(data?.target??data?.near,true,true);
 function delivery(bands,dual=false,automatic=false,source=2){
