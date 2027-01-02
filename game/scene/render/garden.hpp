@@ -895,7 +895,10 @@ struct Garden {
         float half=0.f;
         for(int i=0;i<4;i++)half=std::max(half,std::abs(xs[i]-origin-slope*ys[i]));
         half+=1.75f*(1.f+std::abs(slope));
-        box.order=1.f/std::max(.01f,zmin-.025f);
+        // The clipped patch can be no closer than its nearest corner
+        // or the clipping plane. Pixel support dilates its footprint in
+        // screen space only. Never move a buried edge through the soil.
+        box.order=1.f/std::max(.032f,zmin);
         Line il,ul,vl,wl;
         float first,left,right,past;
         if(!(focal>8192.f)){
@@ -1956,6 +1959,10 @@ struct Garden {
             raw=raw+V(b.side)*curl;
             V normal=raw*(1.f/sqrtF(hi(.000001f,dot(raw,raw))));
             F lifted=.57f+.43f*sat(age);
+            // The coverage kernel extends over a fractional edge.
+            // Retain its perspective UVs, then constrain contact and
+            // shading depth to the actual primitive.
+            if constexpr(!std::is_same_v<Row,F>)n=lo(n,F(b.screen.order));
             F metres=1.f/hi(.0000001f,n*cosRay);
             V p=ray*metres;
             auto& field=foliage::flux;
