@@ -476,6 +476,7 @@ db.execute('rollback to votes'), db.execute('release votes')
 # A check keeps the pictures that most VMs drew, not those of the VM that was the first to end. Here one brings odd ones and two that come later the usual ones
 db.execute('savepoint most')
 check('m1'), check('m2')
+line.check({'commit': 'm3', 'committed': 1, 'code': 'm3', 'program': sha('m2'), 'asked': time.time(), 'maps': [], 'against': 'm2', 'trial': False})  # the very same program as m2
 db.execute("update version set against='m1' where name='m2'")
 of = {name: dict(db.execute("select run.* from run join version on version.id=run.n where language='check' and name=? and flight not like 'views%' order by flight limit 1", (name,)).fetchone()) for name in ('m1', 'm2')}
 
@@ -491,6 +492,10 @@ assert draws('m1', 'vm2', 'usual', b'usual')['kept'] == odd, 'of equals the firs
 assert draws('m1', 'vm2', 'usual', b'usual')['kept'] == odd, 'one VM has one vote'
 assert draws('m1', 'vm3', 'usual', b'usual') == {'marks': ['usual'], 'kept': usual}, 'two against one'
 assert draws('m2', 'vm4', 'usual', b'') == {'marks': ['usual'], 'kept': usual}, 'the same pictures are not sent again'
+db.execute("update result set numbers=json_patch(numbers, ?) where flight=? and language='check'", (json.dumps({'instructions': 5, 'cpu': 'x'}), of['m2']['flight']))
+assert line.look(db, 'm3', of['m2']['flight'], of['m2']['track']) == line.look(db, 'm2', of['m2']['flight'], of['m2']['track']) != None, 'a check whose flights an earlier one flew with the very same program has its pictures'
+cost_of = lambda name: line.spent(db, db.execute('select id from version where name=?', (name,)).fetchone()[0], 'instructions')
+assert cost_of('m3') == cost_of('m2') != {}, 'and its cost'
 of['m2']['n'] = 0
 assert draws('m2', 'vm5', 'usual', b'')['kept'] == usual, 'a version that is forgotten harms nobody'
 db.execute('rollback to most'), db.execute('release most')

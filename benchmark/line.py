@@ -349,8 +349,9 @@ def look(db, name, flight, track):
 
 
 def drew(db, name, flight, track):
-    """The key of the run that the check of this version keeps of a flight. None if there is none."""
-    r = db.execute("select key from result join version on version.id=result.n where language='check' and name=? and flight=? and substr(key, -12)=? and json_extract(numbers, '$.kept') is not null order by at desc limit 1", (name, flight, track[:12])).fetchone()
+    """The key of the run that the check of this version keeps of a flight, also if an earlier one with the very same program flew it. None if there is none."""
+    r = db.execute("""select run.key from run join version on version.id=run.n join result on result.flight=run.flight and result.language='check' and result.key=run.key
+        where run.language='check' and name=? and run.flight=? and substr(run.key, -12)=? and json_extract(numbers, '$.kept') is not null limit 1""", (name, flight, track[:12])).fetchone()
     return r and r['key']
 
 
@@ -418,10 +419,10 @@ def start(towns):
 
 
 def spent(db, id, what):
-    """{flight: what a picture cost} in a check, the middle one of the runs. Cycles stand under (flight, processor model). A VM without a counter says 0."""
-    all_ = {}
-    for flight, cpu, n in db.execute("""select flight, json_extract(numbers, '$.cpu'), json_extract(numbers, '$.' || ?) from result where language='check' and n=?
-        union all select flight, json_extract(numbers, '$.cpu'), json_extract(numbers, '$.' || ?) from unused where language='check' and n=? and how='late'""", (what, id, what, id)):  # late: another VM was a moment faster, but this one tells the cost as well
+    """{flight: what a picture cost} in a check and in those with the very same program, the middle one of the runs. Cycles stand under (flight, processor model). A VM without a counter says 0."""
+    all_, same = {}, json.dumps([r[0] for r in db.execute('select id from version where program=(select program from version where id=?)', (id,))])
+    for flight, cpu, n in db.execute("""select flight, json_extract(numbers, '$.cpu'), json_extract(numbers, '$.' || ?) from result where language='check' and n in (select value from json_each(?))
+        union all select flight, json_extract(numbers, '$.cpu'), json_extract(numbers, '$.' || ?) from unused where language='check' and n in (select value from json_each(?)) and how='late'""", (what, same, what, same)):  # late: another VM was a moment faster, but this one tells the cost as well
         if n and cpu:
             flight = flight.split('~')[0]
             all_.setdefault((flight, cpu.split(' stepping')[0] if what == 'cycles' else ''), []).append(n)
