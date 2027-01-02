@@ -447,10 +447,10 @@ mini = f'{HOME}/mini'
 for d in ('benchmark', 'game/scene', 'game/places', 'bin', 'out/objects', 'out/work'):
     os.makedirs(f'{mini}/{d}')
 with open(f'{HERE}/share.py') as f, open(f'{mini}/benchmark/share.py', 'w') as g:
-    g.write(f.read().replace('MANY = 5', 'MANY = 3'))  # there are no more here
+    g.write(re.sub(r'(?m)^(MANY|ROOM) = .*', lambda m: f"{m[1]} = {dict(MANY=3, ROOM=2)[m[1]]}", f.read()))  # few VMs, and small ones
 for path, text in {'benchmark/player.cpp': '', 'game/places/places.json': '{"places": [{"name": "town"}, {"name": "ship"}], "controls": []}', 'rattle': '', 'bin/dpkg-query': '#!/bin/sh\n', 'bin/ssh': f'#!/bin/sh\nmkdir -p {mini}/away; cd {mini}/away; for last; do :; done; exec sh -c "$last"\n', 'game/build.py': '''
 import json, os, shutil, subprocess, tempfile, time
-GAME = os.path.dirname(os.path.abspath(__file__)); OUT = os.path.dirname(GAME) + '/out'; RATTLE = os.environ['RATTLE']; JOBS = 2
+GAME = os.path.dirname(os.path.abspath(__file__)); OUT = os.path.dirname(GAME) + '/out'; RATTLE = os.environ['RATTLE']
 load = lambda path: json.load(open(f'{GAME}/{path}'))
 tree = lambda folder: {}
 run = lambda cmd, d: subprocess.run(cmd, cwd=d, check=True)

@@ -14,9 +14,9 @@ sys.path.insert(0, f'{TOP}/game')
 import build as game
 
 HOST, _, FOLDER = (os.environ.get('BENCH_MEET') or f':{game.OUT}/meet').rpartition(':')
-ROOM = 10 * game.JOBS  # what one VM compiles at once. game/build.py has measured the memory: a part of the scene needs 3.2 GB, all others 2
+ROOM = max(1, (os.cpu_count() or 1) // 2)  # objects that one VM compiles at once: one for each core and not for each of its two threads. The longest then takes 276 s and not 390, and no build ends before it
+NEEDS = 3.2e9  # bytes of memory for one of them, as game/build.py has measured it for a part of the scene
 GROWS = 10e9  # bytes of memory that stay free for a language that is being built on the same VM
-COSTS = {True: 16, False: 10}  # of this, for a part of the scene or not
 TOOK = f'{game.OUT}/took.json'  # how long each object took last time, as a multiple of measure()
 PACKED = 'said', 'out.o', 'out.rto'  # what comes of one object
 MANY = 5  # VMs among which the fastest is probably found
@@ -175,7 +175,7 @@ def room():
         free = 1024 * int(re.search(r'MemAvailable: +(\d+)', f.read())[1])
     with open('/proc/pressure/memory') as f:
         held = float(re.search(r'some avg10=([0-9.]+)', f.read())[1])
-    return 0 if held > 5 else max(0, min(ROOM, int(10 * (free - GROWS) / 2e9)))
+    return 0 if held > 5 else max(0, min(ROOM, int((free - GROWS) / NEEDS)))
 
 
 class Here:
@@ -252,11 +252,11 @@ def help(vm, own=0):
         at_work = {name: t for name, t in at_work.items() if t.is_alive()}
         # Who helps waits up to 20 seconds for MANY, so that the longest goes to the fastest. The VM that links begins at once, with the shortest.
         # With nothing left to take, the fast ones also make what others are at, the longest first. So does the VM that links: one of the others may be gone
-        n, early = vm.room - sum(COSTS[name.startswith('scene-')] for name in at_work), int(time.time() - began < 20)
+        n, early = vm.room - len(at_work), int(time.time() - began < 20)
         take = f'touch vms/{pace:.3f}-{vm.name}; best=$(ls vms | head -1); n={n}; few=$(( {early} && $(ls vms | wc -l) < {MANY} )); [ $few = 1 -a {own} = 0 ] && exit 0; ' \
-            f'slow=$(awk "BEGIN{{print ({pace:.3f} > 1.3 * ${{best%%-*}} || $few)}}"); cost() {{ case $1 in *-scene-*) c={COSTS[True]};; *) c={COSTS[False]};; esac; [ $n -ge $c ]; }}; ' \
-            'for f in $(if [ $slow = 1 ]; then ls -r todo; else ls todo; fi); do cost $f && mv todo/$f taken/$f 2>/dev/null && cat taken/$f && n=$((n-c)); done; ' \
-            f'[ -z "$(ls todo)" ] && [ $slow = 0 -o {own} = 1 ] && for f in $(ls taken); do [ -e done/${{f#*-}} ] || {{ cost $f && cat taken/$f; }}; done; true'
+            f'slow=$(awk "BEGIN{{print ({pace:.3f} > 1.1 * ${{best%%-*}} || $few)}}"); ' \
+            'for f in $(if [ $slow = 1 ]; then ls -r todo; else ls todo; fi); do [ $n -gt 0 ] && mv todo/$f taken/$f 2>/dev/null && cat taken/$f && n=$((n-1)); done; ' \
+            f'[ -z "$(ls todo)" ] && [ $slow = 0 -o {own} = 1 ] && for f in $(ls taken); do [ -e done/${{f#*-}} ] || cat taken/$f; done; true'
         said = there(at, take)
         if at_work:
             busy = time.time()
@@ -265,9 +265,9 @@ def help(vm, own=0):
             break
         for l in (said or b'').decode().splitlines():
             name, part = json.loads(l)
-            if name not in had and n >= COSTS[name.startswith('scene-')]:
+            if name not in had and n > 0:
                 had.add(name)
-                n -= COSTS[name.startswith('scene-')]
+                n -= 1
                 at_work[name] = threading.Thread(target=one, args=(name, part), daemon=True)
                 at_work[name].start()
         time.sleep(1)
