@@ -198,6 +198,7 @@ check('h')
 while found('h')['passed'] is None:
     assert fly(f'h{time.time()}', lambda flight: {'error': 'the player ended with -11: '})
 assert found('h')['passed'] is False, 'a version that crashes everywhere is refused, also by new VMs'
+assert not line.checking(db) and found('h')['of'] == 6, 'the flights that are left do not count as waiting'
 check('k'), fly('k0'), fly('k1')
 while found('k')['passed'] is None:
     assert [fly(vm, lambda flight: {'error': 'the player ended with 1: '}) for vm in ('k0', 'k1')] != [None, None], 'VMs that did a run well are believed'

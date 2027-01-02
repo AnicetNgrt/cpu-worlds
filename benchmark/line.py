@@ -431,6 +431,8 @@ def checks(db):
         if answered != v['answered']:
             price = cost(db, v)
             db.execute('update version set answered=?, cost=? where id=?', (answered, json.dumps(price), v['id']))
+        if no:  # nobody flies the others any more, and no trial of a new queue waits for them
+            db.execute("update run set state='rests' where language='check' and n=? and state='waiting'", (v['id'],))
         lists = f"{HOME}/sheets/{v['name']}/lists.json"  # from sheets.py
         out.append({'commit': v['name'], 'against': v['against'], 'pictures': json.load(open(lists)) if os.path.exists(lists) else None, 'passed': False if no else True if flown == len(states) else None, 'flown': flown, 'of': len(states), 'died': died if no else [], 'once': [] if no else died, 'notes': notes(db, v['id']), 'cost': price, 'asked': v['asked'], 'began': v['began'],
                     'answered': answered, 'program': v['program'], 'code': v['code'], 'committed': v['committed'], 'trial': bool(v['trial'])})
