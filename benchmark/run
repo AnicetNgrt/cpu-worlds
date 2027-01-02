@@ -23,6 +23,7 @@ HAD = 2  # versions that players had last, whose pictures the queue never delete
 PACE = 0.1  # good runs a minute that a VM is worth its money for, a third of what is normal
 DRY = 1200  # seconds below PACE after which only FEW VMs are kept until it is reached again. On 31 December 350 VMs brought little for two hours and nothing for two more, and that cost over 150 dollars
 FEW = 20
+LOADING = 40  # VMs that may fetch their files at the same time. A new VM gets its disk over the network, from one source for all. On 2 January 250 began within 9 minutes: each got 0.2 to 1.6 MB/s, and after 10 minutes 20 had their files
 LATE = 300  # seconds that too few VMs may work until the page shows an alarm
 MUTE = 300  # seconds that a new VM has until its worker asks for work
 BUILT = f'{PRIVATE}/benchmark-built.json'  # Releases.built, for the next start of this program
@@ -195,6 +196,11 @@ def new(count, private):
         boat('new', '--json', '--count', str(count), '--from', IMAGE, '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', '10800',
              '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', f'job={JOB}',
              '-e', f'CPUW_QUEUE=https://{link}', '-e', f'CPUW_COOKIE={cookie}', '-e', f'CPUW_STARTED={time.time():.0f}', '--setup-file', f.name)
+
+
+def room(vms):
+    """How many new VMs may come now, so that those on their way get their files."""
+    return max(0, LOADING - sum(not v['hydrated'] for v in vms))
 
 
 def delete(vms):
@@ -531,6 +537,7 @@ class Keeper:
             self.leaving.update(v['id'] for v in many)
         delete([v for v in over if v not in near] + end)
         need = max(0, min(most - len(stay) - len(plugs), 3 * most - sum(n for _, n in self.made)))  # in 5 minutes each is replaced twice at most. The queue sends VMs with a bad place back
+        need = min(need, room(there))
         if max(self.rest, self.harm) > time.time():
             need = min(need, 10)
         if now['brake']:
