@@ -4,6 +4,7 @@
 #include <memory>
 #include <new>
 #include <type_traits>
+#include "place.hpp"
 namespace ftl_erase {
 template<class T> struct Flat {
     using type = T;
@@ -30,17 +31,19 @@ template<class T> struct Flat<std::shared_ptr<T>> {
 };
 template<class T> struct Shared : std::false_type {};
 template<class T> struct Shared<std::shared_ptr<T>> : std::true_type {};
-// The town's side: As<&function>::go. An object of a town's own type is returned into memory of the caller.
+// The town's side: As<&function, town, seen>::go. An object of a town's own type is returned into memory of the caller.
 template<class T> constexpr bool own = std::is_class_v<T> && !Shared<T>::value;
-template<auto F, class = void> struct As;
-template<class R, class... A, R (*F)(A...)> struct As<F, std::enable_if_t<!own<R>>> {
+template<auto F, int town, bool seen, class = void> struct As;
+template<class R, class... A, R (*F)(A...), int town, bool seen> struct As<F, town, seen, std::enable_if_t<!own<R>>> {
     static typename Flat<R>::type go(typename Flat<A>::type... a) {
+        if constexpr (seen) ftl_place::seen(town);
+        const ftl_place::At here(town);
         if constexpr (std::is_void_v<R>) F(Flat<A>::in(a)...);
         else return Flat<R>::out(F(Flat<A>::in(a)...));
     }
 };
-template<class R, class... A, R (*F)(A...)> struct As<F, std::enable_if_t<own<R>>> {
-    static void go(void* to, typename Flat<A>::type... a) { new (to) R(F(Flat<A>::in(a)...)); }
+template<class R, class... A, R (*F)(A...), int town, bool seen> struct As<F, town, seen, std::enable_if_t<own<R>>> {
+    static void go(void* to, typename Flat<A>::type... a) { const ftl_place::At here(town); new (to) R(F(Flat<A>::in(a)...)); }
 };
 // The other side: a cast to Call<type of the function pointer> in the place of one to that type.
 template<class F, class = void> struct Call;

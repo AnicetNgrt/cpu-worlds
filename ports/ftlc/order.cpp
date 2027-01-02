@@ -10,6 +10,9 @@
 // nothing: StoneView::ground was Garden's Layer::ground, and so the number 1. For a member function it takes any data of that name. One line for
 // each use: file, begin, end, and the text that says it.
 //
+// And each call of a function that the unit only declares, each stream that it reads from and what each thread of a cable runs: the same, for the
+// notes of place.hpp.
+//
 // And each float that becomes an unsigned number: file, begin, end, and what goes round it.
 //
 // And each vector of 32 bytes that a function takes by value. FTLC takes it apart into four registers at the call, and the function writes it
@@ -120,7 +123,7 @@ struct Effects {
 };
 
 struct Find : RecursiveASTVisitor<Find> {
-    ASTContext& c; SourceManager& sm; Effects effects; std::set<std::pair<unsigned, unsigned>> seen, wrapped; unsigned missed = 0;
+    ASTContext& c; SourceManager& sm; Effects effects; std::set<std::pair<unsigned, unsigned>> seen, wrapped; unsigned missed = 0, classes = 0;
     explicit Find(ASTContext& a) : c(a), sm(a.getSourceManager()) {}
 
     struct Reads : RecursiveASTVisitor<Reads> {
@@ -134,8 +137,34 @@ struct Find : RecursiveASTVisitor<Find> {
         }
     };
 
+    // in.read(...) of a stream becomes ftl_place::stream(in).read(...), see place.hpp.
+    bool VisitCXXMemberCallExpr(CXXMemberCallExpr* e) {
+        const CXXMethodDecl* m = e->getMethodDecl();
+        if (!m || m->getNameAsString() != "read" || m->getParent()->getNameAsString() != "basic_istream") return true;
+        auto* callee = dyn_cast<MemberExpr>(e->getCallee()->IgnoreParens());
+        if (callee->isArrow()) miss(e, "a stream read through a pointer"); else wrap(callee->getBase(), "ftl_place::stream");
+        return true;
+    }
+    void wrap(const Expr* e, const char* with) {
+        const CharSourceRange whole = Lexer::makeFileCharRange(CharSourceRange::getTokenRange(e->getSourceRange()), sm, c.getLangOpts());
+        if (whole.isInvalid()) { miss(e, "a macro, around what belongs into another"); return; }
+        const FileEntry* file = sm.getFileEntryForID(sm.getFileID(whole.getBegin()));
+        const unsigned b = sm.getFileOffset(whole.getBegin()), n = sm.getFileOffset(whole.getEnd());
+        if (!file || !StringRef(file->tryGetRealPathName()).starts_with(folder) || !wrapped.insert({file->getUID() * 0x10000000u + b, n}).second) return;
+        llvm::outs() << "{\"file\":\"" << file->tryGetRealPathName() << "\",\"begin\":" << b << ",\"end\":" << n << ",\"wrap\":\"" << with << "\"}\n";
+    }
+    bool TraverseCXXRecordDecl(CXXRecordDecl* r) { ++classes; const bool on = RecursiveASTVisitor::TraverseCXXRecordDecl(r); --classes; return on; }
     bool VisitCallExpr(CallExpr* e) {
-        if (!calls) return true;
+        // f(...) that this unit only declares is another part's: ftl_away(f(...)), see place.hpp. Not inside of a class: of one that two parts have,
+        // FTLC wants the same text in both. And a thread of a cable belongs to the cable.
+        const FunctionDecl* f = e->getDirectCallee();
+        if (!calls) {
+            if (!classes && f && !f->isDefined() && !f->hasAttr<WeakAttr>() && !f->getTemplateInstantiationPattern() && !f->getBuiltinID() && !sm.isInSystemHeader(f->getLocation()) && !isa<CXXMethodDecl>(f)) wrap(e, "ftl_away");
+            return true;
+        }
+        if (auto* m = dyn_cast_or_null<CXXMethodDecl>(f); m && e->getNumArgs() && m->getNameAsString() == "emplace_back")
+            if (auto* list = dyn_cast<ClassTemplateSpecializationDecl>(m->getParent()))
+                if (auto* of = list->getTemplateArgs()[0].getAsType()->getAsCXXRecordDecl(); of && of->getQualifiedNameAsString() == "std::thread") wrap(e->getArg(0), "ftl_place::same");
         unsigned first = 0;
         if (auto* o = dyn_cast<CXXOperatorCallExpr>(e)) { if (o->getOperator() != OO_Call) return true; first = 1; }
         if (e->getNumArgs() < first + 2) return true;
@@ -157,7 +186,6 @@ struct Find : RecursiveASTVisitor<Find> {
         const FileEntry* file = sm.getFileEntryForID(sm.getFileID(sm.getExpansionLoc(e->getBeginLoc())));
         if (!file || !StringRef(file->tryGetRealPathName()).starts_with(folder)) return true;
         unsigned b, n;
-        const FunctionDecl* f = e->getDirectCallee();
         const FunctionProtoType* type = nullptr;
         if (f) type = f->getType()->getAs<FunctionProtoType>();
         std::string line;

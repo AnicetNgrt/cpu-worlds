@@ -23,9 +23,20 @@ def macros(flags):
     return lambda name: given.get(name, '1' if wide and name.startswith('__AVX512') else '')
 
 
+def bare(text):
+    """Without the notes of place.hpp: who calls a part from outside has one, and the part itself has none."""
+    while (at := text.find('ftl_away(')) >= 0:
+        deep, end = 1, at + 9
+        while deep:
+            deep += (text[end] == '(') - (text[end] == ')')
+            end += 1
+        text = text[:at] + text[at + 9:end - 1] + text[end:]
+    return text
+
+
 def functions(text, settings, scopes):
     """{full name with its arguments: contents} of a file that is brought in inside these scopes, and [(file, scopes)] that it brings in"""
-    text = SKIP.sub(plain, text)
+    text = bare(SKIP.sub(plain, text))
     found, files, scopes, begin, at = {}, [], list(scopes), 0, 0
     pieces = list(PIECE.finditer(text))
     def end(i):  # the piece that closes the one at i

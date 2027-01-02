@@ -22,9 +22,13 @@ FASTER = {'nanite.cpp': 'city/kit/civ/structure/steps.hpp'}
 # The controls and the traffic read this one from the settings, the scene has it fixed. All units are one program here, and of equal names FTLC takes the first.
 SCREEN = '-Dscreen=screen_{}'
 UNITS = {}  # what was compiled, for twins.py
+# What game/build.py joins, so that nothing new of it is left out here in silence, as the store for large blocks once was.
+STORE = {'new', 'newv', 'newa', 'newav', 'mmap', 'mmap64', 'munmap', 'fread', 'stream', 'getenv', 'exit'}
+STEPS = {'scene', 'entry', 'draw', 'deal', 'land', 'traffic', 'cable', 'core', 'places-place-seen', 'places-place-store', 'places-places-table', 'places-places'}
+PLACE = {'slot', 'name', 'folder', 'unit', 'units', 'includes', 'exports', 'flags', 'paired', 'build_root', 'generator'}
 WRAP = f"""
 #include "{HERE}/erase.hpp"
-#define FTL_OUT(NAME,F) extern "C" void* const NAME=(void*)&ftl_erase::As<F>::go;
+#define FTL_OUT(NAME,F,...) extern "C" void* const NAME=(void*)&ftl_erase::As<F,__VA_ARGS__>::go;
 """
 
 
@@ -54,9 +58,11 @@ def player(name, text):
         text = text.replace('process_vm_readv(', 'syscall(310,')
     text = text.replace('tcp_info way{};', 'struct {unsigned tcpi_rtt, tcpi_rttvar, tcpi_min_rtt, tcpi_total_retrans;} way{};').replace('TCP_INFO', '11')
     if name == 'player.cpp':
+        text = adapt.replace_once(text, 'int main(int argc, char** argv) {', 'int main(int argc, char** argv) { ftl_place::town = ftl_place::none;')
         text = '#include "../ftlc_work.hpp"\n' + text + f'\n#include "{HERE}/absent.hpp"\nvoid ftl_table_ready();\nstatic const int ftl_started = (ftl_table_ready(), 0);\n'
     if name == 'flight-memory.hpp':  # only one form of each: the others lead to these or to a pair of their own
         text = re.sub(r'(?m)^void\*? operator (new|delete)(\[\])?\([^)]*,[^)]*\)\s*noexcept\{.*\n|^void\* operator new(\[\])?\([^)]*,[^)]*\)\{.*\n', '', text)
+        text = adapt.replace_once(text, 'bool fail=false){\n', 'bool fail=false){\n    if(ftl_place::asked(n,align))if(void* p=ftl_place::block(n,align))return p;\n')
     return adapt.adapt(name, text)
 
 
@@ -84,7 +90,7 @@ def put(folder, files, change=lambda name, text: text):
 def compile(name, folder, flags, unit):
     UNITS[name] = folder, unit, flags
     out = f'{WORK}/{name}.o'
-    r = subprocess.run([FTLC, '-j', '1', '-fstrict-std', '-include', f'{HERE}/wide.hpp', '-include', f'{HERE}/choose.hpp', '-include', f'{HERE}/same.hpp', f'-I{WORK}/primes', '-include', f'{HERE}/table.hpp', *(f for f in flags if f not in DROP and not f.startswith('-fno-builtin')), '-c', unit, '-o', out],
+    r = subprocess.run([FTLC, '-j', '1', '-fstrict-std', '-include', f'{HERE}/wide.hpp', '-include', f'{HERE}/choose.hpp', '-include', f'{HERE}/same.hpp', f'-I{WORK}/primes', '-include', f'{HERE}/table.hpp', '-include', f'{HERE}/place.hpp', *(f for f in flags if f not in DROP and not f.startswith('-fno-builtin')), '-c', unit, '-o', out],
                        cwd=folder, capture_output=True, text=True, errors='replace')  # it cuts long lines of the source inside a letter
     if r.returncode:
         raise RuntimeError(f'{name}: {r.stderr[-2500:]}')
@@ -164,7 +170,7 @@ def outside(p, file):
     return (f'#include <cstdlib>\nextern "C" char* civ{slot}_getenv(const char*);extern "C" [[noreturn]] void civ{slot}_exit(int);\n'
             f'namespace std{{using ::civ{slot}_getenv;using ::civ{slot}_exit;}}\n#define getenv civ{slot}_getenv\n#define exit civ{slot}_exit\n#include "{file}"\n{WRAP}'
             'static unsigned ftl_blocked(const civcity::View& v,const civcity::Probe& p,int n){return civcity::blocked(v,p,n);}  // it has two of them\n' +
-            ''.join(f"FTL_OUT(civ{slot}_{e},&{'ftl_blocked' if e == 'blocked' else 'civcity::' + e})\n" for e in p['exports']))
+            ''.join(f"FTL_OUT(civ{slot}_{e},&{'ftl_blocked' if e == 'blocked' else 'civcity::' + e},{slot},{str(e in ('prepare', 'distant')).lower()})\n" for e in p['exports']))
 
 
 def faster(main, unit):
@@ -223,7 +229,7 @@ def town(p, flags):
     as_clang(top, files, root, unit, flags)
     with open(f'{unit}.town.cpp', 'w') as f:
         f.write(outside(p, os.path.basename(unit)))
-    return [compile(name, root, [*flags, *(f'-D{n}={n}_{slot}' for n in OWN)], f'{unit}.town.cpp')]
+    return [compile(name, root, [*flags, '-DFTL_PLACE', *(f'-D{n}={n}_{slot}' for n in OWN)], f'{unit}.town.cpp')]
 
 
 def part(name, files, change, flags, unit, own=()):
@@ -265,7 +271,7 @@ def flags_of(command):
 
 
 def controls():
-    """The part that chooses among the towns. A town's functions come as variables here, see outside()."""
+    """The part that chooses among the towns, and the store for large blocks, see place.hpp. A town's functions come as variables here, see outside()."""
     t, jobs = game.load('places/places.json'), []
     files = game.load('places/controls/files.json')
     with open(f"{game.GAME}/{files['places.cpp']}") as f:
@@ -282,12 +288,17 @@ def controls():
 void ftl_table_ready(){for(int i=0;i<civCopyCount;++i)for(void** f=&civCopies[i].prepare;f<=&civCopies[i].hasLampsAt;++f)if(*f)*f=*(void**)*f;}
 '''
         elif name == 'places.cpp':
-            text = calls(text.replace('extern const CivCopy civCopies[]', 'extern CivCopy civCopies[]'))
+            text = calls(re.sub(r'(?<!\w)::read\(', 'ftl_read(', text).replace('extern const CivCopy civCopies[]', 'extern CivCopy civCopies[]'))
             if '\nbool middle(const View& v,' in text:  # versions before a3e6be3b have none, and the round flies them too
                 text = adapt.replace_once(text, '\nbool middle(const View& v,', f'\nbool {inner()}::middle(const View& v,')
+        elif name == 'place-store.cpp':  # what its own threads need is not for the store, and the player has its own delete
+            text = re.sub(r'(?ms)^#ifndef PLACE_WORKER\n.*?^#endif', '', text)
+            text = adapt.replace_once(text, 'if(al>__STDCPP_DEFAULT_NEW_ALIGNMENT__)return ::operator new(n,std::align_val_t(al));return ::operator new(n);}', 'return nullptr;}')  # the player's own new goes on, see flight-memory.hpp
+            text = re.sub(r'(?m)^(void\* \w+\(void\*\)\{)', r'\1ftl_place::town=ftl_place::none;', text)
+            text += '\nextern "C" size_t placeSize(const void* p)noexcept{const size_t d=uintptr_t(p)-uintptr_t(whole);return ours(p)?size_t(ranges[d/WIDE].pages[d%WIDE/PAGE])*PAGE:0;}\n'
         return adapt.city(name, re.sub(r'\bEVP_', 'ftl_EVP_', text.replace('#include <openssl/evp.h>', f'#include "{HERE}/evp.hpp"')))
     put(f'{WORK}/controls', files, change)
-    return [compile('controls-' + c['source'][:-4], f'{WORK}/controls', [*c['flags'], SCREEN.format('controls')], c['source']) for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')]
+    return [compile('controls-' + c['source'][:-4], f'{WORK}/controls', [*c['flags'], SCREEN.format('controls'), *(['-DFTL_STORE', '-DSEEK_DATA=3', '-DSEEK_HOLE=4'] if c['source'] == 'place-store.cpp' else [])], c['source']) for c in t['controls'] if c['source'] != 'place-seen.cpp']
 
 
 @contextlib.contextmanager
@@ -316,6 +327,11 @@ def main(out):
     os.makedirs(WORK, exist_ok=True)
     steps, t = game.steps(), game.load('places/places.json')
     draw = steps['draw'][1]
+    unknown = {*game.STORE.values()} - STORE | {s for s in steps if not s.startswith('sim-')} - STEPS - {p['name'] for p in t['places']} | {k for p in t['places'] for k in p} - PLACE
+    with open(f'{game.GAME}/scene/scene.names') as f:
+        unknown |= {w.split('_', 1)[1] for w in f.read().split()[1::2]} - STORE
+    if unknown:
+        sys.exit(f"game/build.py joins something that ports/ftlc does not know: {', '.join(sorted(unknown))}. See STORE, STEPS and PLACE in build.py.")
     order.tool(WORK)
     primes()
     headers, link = libraries(), [FTLC, '-O3', '-ferror-limit=400', *os.environ.get('FTLC_LINK', '').split()]
@@ -330,10 +346,10 @@ def main(out):
     shutil.rmtree(last, ignore_errors=True)
     jobs = {p['name']: (town, p, p.get('flags', t['flags'])) for p in t['places']}
     jobs['controls'] = (controls,)
-    jobs['scene'] = part, 'scene', steps['scene'][0], adapt.adapt, [*flags_of(steps['scene'][1]), '-DPERI_SKY_ASM_OFF'], 'render/scene.cpp'
+    jobs['scene'] = part, 'scene', steps['scene'][0], adapt.adapt, [*flags_of(steps['scene'][1]), '-DPERI_SKY_ASM_OFF', '-DFTL_PLACE', '-DFTL_AWAY=none'], 'render/scene.cpp'
     jobs['traffic'] = part, 'traffic', steps['traffic'][0], adapt.city, [*flags_of(steps['traffic'][1]), SCREEN.format('traffic')], 'render/traffic-draw.cpp', ('civ', 'craft')
     jobs['cable'] = cable, *steps['cable'][:2], ('civ', 'craft', 'peri_fine', 'civtree', 'wheelstore')
-    jobs['player'] = part, 'player', game.player()[0], player, [*flags_of(draw), '-I.', f'-I{headers}'], 'server/player.cpp'
+    jobs['player'] = part, 'player', game.player()[0], player, [*flags_of(draw), '-I.', f'-I{headers}', '-DFTL_AWAY=scene'], 'server/player.cpp'
     jobs['core'] = part, 'core', {'core.cpp': '../ports/ftlc/core.cpp'}, adapt.city, ['-O2'], 'core.cpp'
     jobs['maths'] = maths.objects, FTLC, game.OUT, f'{WORK}/maths'
     jobs['heap'] = (heap,)
@@ -363,7 +379,7 @@ def main(out):
     # The scene before the traffic, as in the C++ link: they share headers, and the scene's are the ones that count.
     first = ['heap', 'maths', 'controls', *(p['name'] for p in t['places']), 'scene', 'cable', 'traffic', 'core', 'player']
     for n in jobs if only else ():  # the other parts as the last build left them
-        objects.setdefault(n, [f"{WORK}/controls-{c['source'][:-4]}.o" for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')] if n == 'controls' else [f'{WORK}/{n}.o'])
+        objects.setdefault(n, [f"{WORK}/controls-{c['source'][:-4]}.o" for c in t['controls'] if c['source'] != 'place-seen.cpp'] if n == 'controls' else [f'{WORK}/{n}.o'])
     with room(34):  # it takes 30
         r = subprocess.run([*link, *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
     if r.returncode:

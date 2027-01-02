@@ -91,6 +91,7 @@ class Pool {
     bool stopping=false;
     const void* closure=nullptr;
     Invoke invoke=nullptr;
+    int town=ftl_place::none;  // the note of the one who gives the work, see place.hpp
     static void* start(void* opaque){
         Helper* h=static_cast<Helper*>(opaque);
         h->owner->loop(h->rank);
@@ -106,9 +107,10 @@ class Pool {
             seen=generation;
             const void* data=closure;
             const Invoke f=invoke;
+            const int giver=town;
             hold.unlock();
             active=&lane;
-            f(data,lane);
+            {const ftl_place::At here(giver);f(data,lane);}
             active=nullptr;
             hold.lock();
             if(--waiting==0)complete.notify_one();
@@ -157,6 +159,7 @@ public:
             std::lock_guard<std::mutex> hold(gate);
             closure=&body;
             invoke=&call<Body>;
+            town=ftl_place::town;
             waiting=created;
             ++generation;
         }
