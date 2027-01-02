@@ -36,9 +36,11 @@ try{
   await r.message({at:5,settings:{id:1,palette:'map',width:480}})
   for(let n=1;n<=4;n++){
     camera.writeUInt32LE(n,24)
-    if(n===4){world[3]=9;await r.message({at:7,settings:{id:2,palette:'map',width:480,ditherWidth:0}})}
+    const queued=r.settings
+    if(n===3)await r.message({at:7,settings:{id:2,palette:'map',width:480,ditherWidth:0}})
+    if(n===4)world[3]=9
     const v={...pose,frame:n,seq:n,t:10+n/20,batch:n}
-    const x={v,world,camera,at:performance.now(),asked:performance.now(),settings:r.settings}
+    const x={v,world,camera,at:performance.now(),asked:performance.now(),settings:queued}
     r.begun(x,n)
     r.drawn(x,{cpu:3,ms:2,areas:[{vm:3,w:960,h:540,x:0,y:0,ms:3}]})
     r.sent(v,108)
@@ -53,6 +55,11 @@ try{
       assert(gunzipSync(await partial.arrayBuffer()).toString().includes('"kind":"camera"'))
     }
   }
+  c.sent=4
+  await r.message({marker:true,at:29})
+  const marked=notes.find(x=>x.marked===4)
+  assert(marked.ms>=0)
+  await r.message({samples:[{type:'js',at:34,stacks:[['draw@210 ← frame@87',33]]}]})
   await r.message({deep:true})
   assert(profileState().deep)
   await pause(90)
@@ -67,7 +74,12 @@ try{
   for(const key of [book,other,'sensitive'])assert(!all.includes(key))
   const log=all.trimEnd().split('\n').map(s=>JSON.parse(s))
   assert.equal(log.at(-1).code,1006)
-  for(const k of ['camera','draw','send','page'])assert.equal(log.filter(v=>v.kind===k).length,4)
+  for(const k of ['camera','draw','send'])assert.equal(log.filter(v=>v.kind===k).length,4)
+  assert.equal(log.filter(v=>v.sample?.type==='present').length,4)
+  assert.equal(log.find(v=>v.kind==='marker').frame,4)
+  const [record]=await folder.recent()
+  assert.equal(record.marker,marked.ms)
+  assert(record.hot.some(s=>s.role==='page'&&s.name==='draw@210'&&s.count===33))
   assert(log.some(v=>v.kind==='gatewayCode'&&v.nodes.length))
   assert.deepEqual(log.find(v=>v.kind==='control').input,{keys:['KeyW'],seq:1,dx:.2,dy:-.3})
   assert.equal(log.filter(v=>v.kind==='world').length,2)

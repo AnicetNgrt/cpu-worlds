@@ -8,8 +8,8 @@ import {sendNote} from './flight-log.mjs'
 
 const now=()=>performance.now()
 export async function* track(path,start,end,limit){
-  const palettes=new Map()
-  let settings
+  const palettes=new Map(),byId=new Map()
+  let latest
   for await(const row of rows(path,0,limit)){
     if(row.ms>end)return
     if(row.kind==='palette'){
@@ -17,11 +17,13 @@ export async function* track(path,start,end,limit){
       if(!colors)palettes.set(row.id,colors=[])
       if(colors.length===row.offset)colors.push(...row.colors)
     }else if(row.kind==='settings'){
-      settings=row.value
+      latest=row.value
+      byId.set(latest.id,latest)
     }else if(row.kind==='camera'&&row.ms>=start){
       const camera=Buffer.from(row.raw,'base64')
       if(camera.length!==736||camera.readUInt32LE(0)!==row.pose.w||camera.readUInt32LE(4)!==row.pose.h)
         throw Error('Camera format changed')
+      const settings=byId.get(row.settings)??latest
       yield {row,camera,settings,colors:palettes.get(settings?.palette)}
     }
   }

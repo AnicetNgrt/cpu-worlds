@@ -133,6 +133,12 @@ export class Flight {
           this.journal.summary.shown++
           if(Number.isFinite(row.displayInterval))this.perSecond.push(row.displayInterval)
         }
+        if(row.type==='js'&&Array.isArray(row.stacks)){
+          for(const stack of row.stacks){
+            if(!Array.isArray(stack)||typeof stack[0]!=='string'||!Number.isSafeInteger(stack[1])||stack[1]<1||stack[1]>500)continue
+            this.hottest('page',stack[0].split(' ← ')[0].slice(0,90),stack[1])
+          }
+        }
         this.add('page',{sample:row})
       }
     }else if(typeof msg.deep==='boolean'){
@@ -140,8 +146,9 @@ export class Flight {
       if(msg.deep)this.lastDeep=now()
       this.switchDeep(msg.deep)
     }else if(msg.marker===true){
+      const ms=this.journal.summary.marker=now()-this.start
       this.add('marker',{frame:c.sent,at:msg.at})
-      send(this,{marked:c.sent})
+      send(this,{marked:c.sent,ms})
     }else if(msg.list){
       if(this.listing)return
       this.listing=true
