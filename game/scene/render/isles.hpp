@@ -397,6 +397,9 @@ IN_FRAME Ground crag(const Isle& s,F u,F v,F width,bool centre=false,bool full=f
 #else
 ;
 #endif
+// Both a root at one site and a ray across the island stand on
+// the same thickness of clasts above the coral bed.
+inline F retainedClasts(F coral){return 1.f-.92f*coral;}
 // Sets the height of the ground (over the sea) where an island stands. head: the height without it. Returns the island's share.
 template<bool slopes> inline F raise(const double* xyz,V p,F width,F& head,V* g,F& sand,F* rib=nullptr,F* cool=nullptr,Far* far=nullptr){
     const auto& all=chart();
@@ -461,14 +464,25 @@ inline V beds(V rock,const double* xyz,V p,F up,F width,F wall){
 inline F soil(F h){return smooth(2.9f,4.4f,h);}
 // Palms and the first creepers stand on the sand itself, above the highest wash.
 inline F shrub(F h){return smooth(1.55f,3.3f,h);}
+// A planted root and the integrated ground use the same height and
+// the same dry or cool establishment curve. On a low beach the palms
+// can claim a larger fraction than the exposed soil.
+inline F initialGrowth(F head,F chill){
+    return sel(chill>0.f,smooth(5.f,16.f,head),shrub(head));
+}
+inline float livingShare(float head,float green,double x,double y,double z){
+    if(green>=1.f)return green;
+    return std::max(green,float(biosphere::islandGrove(x,y,z,head).share));
+}
 // The same for one point, for roots, seeds and stones. out: green share, island share, height over the sea. False: no island here.
 inline bool Chart::living(double x,double y,double z,float* out){
     static thread_local double old[3]{};static thread_local float kept[3]{};static thread_local bool cold=false;static thread_local float crest=0;
     if(old[0]!=x||old[1]!=y||old[2]!=z){old[0]=x;old[1]=y;old[2]=z;kept[0]=kept[1]=kept[2]=0;cold=false;
         const double k=1.e7/std::sqrt(x*x+y*y+z*z),q[3]={x*k,y*k,z*k};
-        if(chart().cell[at(q[0],q[1],q[2])]){F head(-4000.f),sand(0),chill(0),ribs(0);const F w=raise<false>(q,V(0.f),F(0.f),head,nullptr,sand,&ribs,&chill),g=w*sel(chill>0.f,smooth(5.f,16.f,head),shrub(head));
+        if(chart().cell[at(q[0],q[1],q[2])]){F head(-4000.f),sand(0),chill(0),ribs(0);const F w=raise<false>(q,V(0.f),F(0.f),head,nullptr,sand,&ribs,&chill),g=initialGrowth(head,chill);
             float a[sizeof(F)/4];std::memcpy(a,&g,sizeof a);kept[0]=a[0];std::memcpy(a,&w,sizeof a);kept[1]=a[0];std::memcpy(a,&head,sizeof a);kept[2]=a[0];
-            std::memcpy(a,&chill,sizeof a);cold=a[0]>0.f;std::memcpy(a,&ribs,sizeof a);crest=a[0];if(kept[1]>0.f&&!cold)kept[0]=std::max(kept[0],kept[1]*float(biosphere::islandGrove(x,y,z,kept[2]).share));}}
+            std::memcpy(a,&chill,sizeof a);cold=a[0]>0.f;std::memcpy(a,&ribs,sizeof a);crest=a[0];if(kept[1]>0.f&&!cold)kept[0]=livingShare(kept[2],kept[0],x,y,z);
+            kept[0]*=kept[1];}}
     out[0]=kept[0];out[1]=kept[1];out[2]=kept[2];biosphere::islandCool=cold;biosphere::islandRib=crest;return kept[1]>0.f;
 }
 inline double ecologyRamp(double a){a=std::clamp(a,0.,1.);return a*a*(3.-2.*a);}
@@ -484,9 +498,26 @@ template<class T,class Pools> inline void settle(Pools& g,T green,T share_){
     const auto put=[&](auto& v,float want){v=v+(green*T(want)-v)*share_;};
     put(g.conifer,0.f);put(g.deciduous,.06f);put(g.humid,.76f);put(g.savanna,.05f);put(g.grass,.10f);put(g.tundra,0.f);put(g.scrub,.02f);put(g.sedges,.06f);
 }
+template<class Pools> inline void settle(V n,Pools& g,const double* origin,V dp){
+    // Use the very same metre chart as the hit. Converting a normal to
+    // a ten-million-metre float coordinate drops up to a metre of detail
+    // before the first vegetation test, at any camera magnification.
+    F head(-4000.f),sand(0),chill(0);
+    const F w=raise<false>(origin,dp,F(0.f),head,nullptr,sand,nullptr,&chill);
+    if(!any(w>0.f))return;
+    F green=initialGrowth(head,chill);
+    unsigned palms=(chill<.5f)&(w>0.f)&(green<1.f);
+    while(palms){
+        const int i=__builtin_ctz(palms);palms&=palms-1u;
+        green.v[i]=livingShare(head.v[i],green.v[i],origin[0]+dp.x.v[i],
+                                      origin[1]+dp.y.v[i],origin[2]+dp.z.v[i]);
+    }
+    if(any((chill<.5f)&(w>0.f)))settle<F>(g,green,mask(w,chill<.5f));
+    if(any(chill>0.f))settleCool<F>(g,green,mask(w,chill>0.f),sq(biosphere::latitude(n)));
+}
 template<class Pools> inline void settle(V n,Pools& g){
-    const double zero[3]={0,0,0};F head(-4000.f),sand(0),chill(0);const F w=raise<false>(zero,n*1.e7f,F(8.f),head,nullptr,sand,nullptr,&chill);if(!any(w>0.f))return;
-    if(any((chill<.5f)&(w>0.f)))settle<F>(g,soil(head),mask(w,chill<.5f));if(any(chill>0.f))settleCool<F>(g,smooth(5.f,16.f,head),mask(w,chill>0.f),sq(biosphere::latitude(n)));
+    constexpr double zero[3]={};
+    settle(n,g,zero,n*1.e7f);
 }
 }
 namespace rockCoast {

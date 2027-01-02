@@ -101,7 +101,7 @@ struct Stencil {
         return f;
     }
 };
-IN_FRAME Field region(V n,F footprint=0.f)
+IN_FRAME Field region(V n,F footprint,const double* origin,V dp)
 #ifdef PART_FRAME
 {
     Field f=ready()?Stencil(n).fetch<true>():Field{0,0,0,0,0,0,0,0};
@@ -109,9 +109,18 @@ IN_FRAME Field region(V n,F footprint=0.f)
         const F w=1.f-.97f*dunes::barren(n);
         for(F* v:{&f.conifer,&f.deciduous,&f.humid,&f.savanna,&f.grass,&f.tundra,&f.scrub,&f.sedges})*v=*v*w;
     }
-    if(isles::on())isles::settle(n,f);
+    if(isles::on())isles::settle(n,f,origin,dp);
     settle(n,f,footprint);
     return f;
+}
+#else
+;
+#endif
+IN_FRAME Field region(V n,F footprint=0.f)
+#ifdef PART_FRAME
+{
+    constexpr double zero[3]={};
+    return region(n,footprint,zero,n*1.e7f);
 }
 #else
 ;

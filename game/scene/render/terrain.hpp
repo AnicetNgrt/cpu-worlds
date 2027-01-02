@@ -966,7 +966,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     // Every field of the column has its value here, as after sample(). What the
                     // slot does not hold follows from the place alone. A new field belongs here too.
                     column.air=air;column.elevation=archive->elevation;
-                    column.guilds=ecology::region(n,footprint);
+                    column.guilds=ecology::region(n,footprint,frame.crust.xyz,hit.dp);
                     landplants::day(n,footprint).dress(column);
                     recruitment=alluvial::restore(column.guilds,frame,s,n,h,hit.dp,hit.t*1.e6f);
                     seeded=recruitment;fromStore=true;
@@ -986,7 +986,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     }
                 }else{
                     strataDetail();
-                    auto guilds=ecology::region(n,footprint);
+                    auto guilds=ecology::region(n,footprint,frame.crust.xyz,hit.dp);
                     const auto continent=[&](terrestrial::Column& column,V& exposed){
                         column=terrestrial::sample<true>(n,air,guilds);
                         exposed=terrestrial::close(column,frame,hit.dp,sqrtF(pixelMeters*footprint),shore);

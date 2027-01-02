@@ -20,9 +20,11 @@ inline thread_local bool islandCool=false;      // set by islandLife for the poi
 struct Grove {double low,share;};      // low: 1 on the beach, 0 in the wood; share: 1 inside a group
 inline Grove islandGrove(double x,double y,double z,double h){
     const auto ease=[](double t){t=std::min(1.,std::max(0.,t));return t*t*(3.-2.*t);};
+    const double low=ease((8.-h)/3.),open=low*ease((h-.55)/.5);
+    if(!(open>0.))return {low,0.};
     const double k=1.e7/std::sqrt(x*x+y*y+z*z);x*=k;y*=k;z*=k;
     const double m=(std::sin(x/13.1+y/17.3+2.1*std::sin(z/41.))+std::sin(y/11.7-z/15.9+1.9*std::sin(x/53.))+std::sin(z/12.3-x/19.1+2.3*std::sin(y/47.)))/3.;
-    const double low=ease((8.-h)/3.);return {low,low*ease((h-.55)/.5)*ease((m-.12)/.35)};
+    return {low,open*ease((m-.12)/.35)};
 }
 using Header=plates::Header;
 struct Map {

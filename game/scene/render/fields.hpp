@@ -1726,9 +1726,14 @@ struct Frame {
         // A thin mobile mantle can relax the texture of the parent rock.
         // Keep the hydraulic origin registered on the older rock.
         // A thin layer above that rock must not move any wet contact.
+        float islandBed=1.f;
         if(id==0&&isles::on()){const double foot[3]={x*scale,y*scale,z*scale};F head=F(float(built-7790.)),sand=0;
             const F got=isles::raise<false>(foot,V(0.f),F(0.f),head,nullptr,sand);
-            if(any(got>0.f)){islandShare=got.v[0];float one[sizeof(F)/4];std::memcpy(one,&head.v,sizeof one);built=7790.+double(one[0]);surface=std::clamp(built,sea,surfaceCeiling);bedOffset=float(built-surface);}
+            if(any(got>0.f)){
+                islandShare=got.v[0];islandBed=isles::retainedClasts(sand).v[0];
+                float one[sizeof(F)/4];std::memcpy(one,&head.v,sizeof one);built=7790.+double(one[0]);
+                surface=std::clamp(built,sea,surfaceCeiling);bedOffset=float(built-surface);
+            }
         }
         if(id==0&&relief::on()&&plates::pelagos().bed&&!islandShare){
             const double free=basin::ramp(1.-2.*valleyShare);
@@ -1767,6 +1772,9 @@ struct Frame {
                 load=rests*(1.-rolled)*basin::ramp(1.-2.*valleyShare)*support*recent*
                      (eroded.fraction*eroded.sheet.mantle.settlement);
             }
+            // Only the relief of the loose bed and its fractures is
+            // lost in the sand. The inherited load remains unchanged.
+            if(islandShare)dry*=islandBed;
             beforeFracture=std::min(surfaceCeiling,surface+dry*loose-load);
             surface=beforeWall=std::min(surfaceCeiling,surface+dry*(loose+fracture)-load);
             if(walls_){
@@ -3426,7 +3434,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
         F edge=sat(((layer-datum.low)-ground.pool.head-.25f)*(1.f/3.2f));
         F exposed=still*ease(edge),unload=exposed*deposit.release;
         if(id==0&&isles::on()&&any(islet>0.f)){      // no crust of clasts on coral sand
-            const F keep=1.f-.92f*mask(coral,islet>0.f);loose=loose*keep;mantle=mantle*keep;joints.h=joints.h*keep;joints.gradient=joints.gradient*keep;
+            const F keep=isles::retainedClasts(mask(coral,islet>0.f));loose=loose*keep;mantle=mantle*keep;joints.h=joints.h*keep;joints.gradient=joints.gradient*keep;
         }
         // Restore the bed at the mean of the three fine bands (7.53,
         // 1.85, .432 m) with the same transfer as the exposed bank.
