@@ -8,6 +8,7 @@ import collections, concurrent.futures, functools, hashlib, itertools, json, mat
 
 sys.path.append(f'{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/translate')
 import by_hand
+import registers, shorter
 
 UNITS = os.path.expanduser(os.environ.get('CPUW_TRANSLATE', '~/cpuw-translate')) + '/units'
 WHOLE = 'floor', 'ceil', 'ftrunc', 'rint', 'round', 'sitofp', 'uitofp'
@@ -172,7 +173,7 @@ class Function:
 
     def chains(self):
         """Lanes that are inserted one after the other into the same vector become one step."""
-        reads = collections.Counter()
+        reads = self.reads = collections.Counter()
         for b in self.blocks.values():
             for a in [a for op in b['ops'] for a in op['args']] + self.last(b['term']):
                 if a[0] == 'r':
@@ -560,6 +561,8 @@ class Function:
             return f'({v(0)} {dict(add="+", sub="-", mul="*")[c]} {v(1)})' if n else f'{v(0)}.wrapping_{c}({v(1)})'
         if c in ('and', 'or', 'xor'):
             return f'({v(0)} {dict(zip(("and", "or", "xor"), "&|^"))[c]} {v(1)})'
+        if c == 'fmul' and args[0][0] == 'r' and args[1][0] == 'k' and {int(x) for x in many(args[1])} == {2 << 29 if e == 'f32' else 2 << 61}:
+            return f'({v(0)} + {v(0)})'
         if c in ('fadd', 'fsub', 'fmul', 'fdiv') or (c == 'frem' and not n):
             return f'({v(0)} {dict(fadd="+", fsub="-", fmul="*", fdiv="/", frem="%")[c]} {v(1)})'
         if c == 'fneg':
@@ -1036,12 +1039,19 @@ class Function:
         else:
             self.tree(t)
 
+    def steps(self, a, made):
+        """What a jump goes by. Of several tests each jumps by itself, where joining them first took the compiler 8 instructions for 4."""
+        if a[0] == 'r' and a[1] in made and self.reads[a[1]] == 1:
+            return '(' + {'and': ' && ', 'or': ' || '}[made[a[1]]['op']].join(self.steps(x, made) for x in made[a[1]]['args']) + ')'
+        return self.value(a)
+
     def body(self, b):
         before, self.out = self.out, []
         for op in self.blocks[b]['ops']:
             self.assign(op)
         self.out = before + later(self.out)
         end = self.blocks[b]['term']
+        made = {op['to'][0]: op for op in self.blocks[b]['ops'] if op['op'] in ('and', 'or') and self.types[op['to'][0]] == 'i1'}
         if end['op'] == 'ret':
             args = [self.value(a, usual(m) if m and f == 'i1' else None) for a in end['args'] for m, f in [parts(self.kind(a))]]
             self.say('return' + (' ' + args[0] if len(args) == 1 else ' (' + ', '.join(args) + ')' if args else '') + ';')
@@ -1050,7 +1060,7 @@ class Function:
         elif end['op'] == 'br':
             self.jump(b, end['edge'])
         elif end['op'] == 'cbr':
-            self.say(f'if {self.value(end["cond"])} {{')
+            self.say(f'if {self.steps(end["cond"], made)} {{')
             self.jump(b, end['yes'])
             self.say('} else {')
             self.jump(b, end['no'])
@@ -1102,6 +1112,7 @@ class Function:
             more = align if align > 64 else 0
             self.say(f'let mut room: MaybeUninit<{"Room" if align > 16 else "Small"}<{size + more}>> = MaybeUninit::uninit();')  # here, because what is declared in a block ends with it
             self.say('let room: u64 = ' + (f'(room.as_mut_ptr() as usize as u64).wrapping_add({align - 1}u64) & !{align - 1}u64;' if more else 'room.as_mut_ptr() as usize as u64;'))
+        start = len(self.out)
         for r in sorted(self.outside):
             make = lambda: (self.type(r), self.value(['k', self.types[r], '0'], self.wide.get(r)))
             for half, (kind, text) in zip('ab', self.each(make)) if self.halved(r) else [('', make())]:
@@ -1120,11 +1131,12 @@ class Function:
             self.say('_ => stop(), } }')
         else:
             self.tree(self.first)
-        self.say('}')
-        return '\n'.join(self.out) + '\n'
-
-
-WRITES = re.compile(r'\b(st|stb|storem|storec|storec16|scatter|copy|copy_all|shift|fill|fill_all)(::<[^(]*>)?\(|Atomic|atomic|@c|stop\(')
+        body, size, table = (self.out[start:], 0, []) if self.tangled else registers.placed(shorter.shorter(self.out[start:]))
+        first = [f'#[repr(align(32))] struct Table_@n@ ([u32; {len(table)}]);', f'static TABLE_@n@: Table_@n@ = Table_@n@ ([' + ', '.join(f'{x}u32' for x in table) + ']);'] if table else []
+        more = [f'let table: u64 = (&raw const TABLE_@n@) as usize as u64;'] if table else []
+        if size:
+            more += [f'let mut hold: MaybeUninit<Room<{size}>> = MaybeUninit::uninit();', 'let hold: u64 = hold.as_mut_ptr() as usize as u64;']
+        return '\n'.join(first + self.out[:start] + more + body + ['}']) + '\n'
 
 
 def later(lines):
@@ -1143,10 +1155,10 @@ def later(lines):
         m = re.match(r'(?:let )?(r\d+b)\b[^=]*= ', line)
         text = line[m.end():] if m else line
         reads = list(dict.fromkeys(re.findall(r'\br\d+b\b', text)))
-        if m and not WRITES.search(text):
+        if m and not shorter.WRITES.search(text):
             waiting[m[1]] = line, reads, 'ld' in text or 'gather' in text or 'load' in text
             continue
-        if WRITES.search(line):
+        if shorter.WRITES.search(line):
             reads += [name for name, w in waiting.items() if w[2]]
         for r in reads:
             if r in waiting:
@@ -1220,8 +1232,10 @@ def piece(job):
 def kept(jobs, pool, folder):
     """(unit, functions) for each piece of each unit. A unit's text is kept until its stream or this program changes."""
     os.makedirs(folder, exist_ok=True)
-    with open(__file__, 'rb') as f:
-        program = f.read()
+    program = b''
+    for path in __file__, registers.__file__, shorter.__file__:
+        with open(path, 'rb') as f:
+            program += f.read()
     todo = []
     for unit, pieces in jobs:
         stream = hashlib.sha256(program)
@@ -1438,7 +1452,7 @@ class Program:
 
                 def refer(m):
                     if m[1] == 'n':
-                        return self.title[one] + ('(u: u64, ' if shared else '(')
+                        return self.title[one] + (m[2] and ('(u: u64, ' if shared else '('))
                     i, open = int(m[1]), m[2] or ''
                     kind, name = f.refs[i][0], f.refs[i][1:]
                     if kind == 'd':
