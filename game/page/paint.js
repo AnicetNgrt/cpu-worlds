@@ -31,9 +31,18 @@ window.periPaint=function(args,request){
   let width=args.has('pixels')?Number(args.get('pixels')):args.has('bench')?0:stored.width
   if(!sizes.includes(width))width=0
   let selected=find(args.get('palette'))||find(stored.palette)||films[0]
-  const mode=args.has('dither')?Number(args.get('dither')):stored.dither
-  let dither=[0,1,2].includes(mode)?mode:1
-  const modes=$('ditherModes').querySelectorAll('button')
+  const option=(key,fallback)=>args.has(key)?Number(args.get(key)):fallback
+  const percent=(n,min,fallback)=>Number.isInteger(n)&&n>=min&&n<=100?n:fallback
+  const old=n=>n===0?0:n===2?36:24
+  let samples=option('samples',stored.samples)
+  if(![1,4,8,16].includes(samples))samples=4
+  let edges=percent(option('edges',stored.edges),1,10)
+  const prior=args.has('dither')?old(option('dither')):stored.ditherWidth??old(stored.dither)
+  let dither=percent(option('ditherWidth',prior),0,24)
+  const sampleButtons=$('sampleChoices').querySelectorAll('button')
+  const edgeRange=$('inkEdges'),ditherRange=$('inkDither')
+  const side=()=>Math.ceil(Math.sqrt(samples))
+  const settings=()=>({pixelWidth:width*side(),pixelSamples:samples,edgePercent:edges})
   let last=width||(sizes.includes(stored.last)?stored.last:480)
   let shader,paper,press,context,reduced,loading,shown
   const screen=document.createElement('canvas')
@@ -42,14 +51,35 @@ window.periPaint=function(args,request){
   const paletteList=$('inkChoices'),grid=$('pixelSizes'),box=$('lospecSlug')
   const notice=$('inkNotice'),trigger=document.querySelector('[data-panel="paint"]')
   const panel=$('paint'),rate=$('paintPerf')
-  let updateAt=0,unpaintAt=0
+  let updateAt=0,unpaintAt=0,cameraPending=false
+  function cameraStatus(frame){
+    const source=width*side()
+    cameraPending=!!width&&(frame?.w!==source||frame.pixelSamples!==samples||
+      samples>1&&frame.edgePercent!==edges)
+    const label=$('sampleCost')
+    const text=!width?'Pick a size or a palette to start.':cameraPending?
+      'Updating '+sizeLabel(source)+'…':'The cluster renders '+sizeLabel(source)+'.'
+    if(label.textContent!==text)label.textContent=text
+  }
   function persist(){
-    try{localStorage.setItem(store,JSON.stringify({width,last,dither,palette:selected.id,saved}))}
+    try{localStorage.setItem(store,JSON.stringify({width,last,ditherWidth:dither,samples,edges,palette:selected.id,saved}))}
     catch{notice.textContent='This palette works for this flight. Browser storage is full or disabled.'}
   }
   function format(){
     for(const b of grid.querySelectorAll('button'))b.setAttribute('aria-pressed',+b.dataset.width===width)
-    for(const b of modes)b.setAttribute('aria-pressed',+b.dataset.dither===dither)
+    for(const b of sampleButtons)b.setAttribute('aria-pressed',+b.dataset.samples===samples)
+    for(const b of grid.querySelectorAll('[data-width]:not([data-width="0"])'))
+      b.title='Render '+sizeLabel(side()*b.dataset.width)+' on the cluster'
+    edgeRange.value=edges
+    edgeRange.disabled=samples===1
+    ditherRange.value=dither
+    cameraStatus(shown?.[0])
+    $('inkEdgeValue').value=edges+'%'
+    $('inkDitherValue').value=dither?dither+'%':'0% · Off'
+    edgeRange.setAttribute('aria-valuetext',edges+' percent of edges')
+    ditherRange.setAttribute('aria-valuetext',dither?dither+' percent':'Off')
+    $('inkEdgeHint').textContent=samples===1?'Every pixel already uses one sample.':
+      edges===100?'Use one sample on every depth edge.':'Use one sample on the closest '+edges+'% of edges.'
     for(const b of paletteList.children)b.setAttribute('aria-pressed',width>0&&selected.id===b.dataset.ink)
     trigger.classList.toggle('painted',!!width)
     trigger.title=width?selected.name+' · '+sizeLabel(width)+' (F7)':'Pixel art (F7)'
@@ -82,19 +112,33 @@ window.periPaint=function(args,request){
       if(w)last=w
       // Keep the last crisp picture until a full-size packet replaces it.
       else unpaintAt=performance.now()+900
-      request({pixelWidth:2*w})
+      request(settings())
     }
     persist();format()
     if(width&&shown)paint(...shown)
   }
-  for(const b of modes)b.onclick=()=>{
-    dither=+b.dataset.dither
-    choose(width||last)
+  function tune(count,nearest,band){
+    const camera=count!==samples||nearest!==edges&&count>1
+    const repaint=band!==dither
+    samples=count;edges=nearest;dither=band
+    if(!width)return choose(last)
+    if(camera)request(settings())
+    persist();format()
+    if(repaint&&shown)paint(...shown)
+  }
+  for(const b of sampleButtons)b.onclick=()=>tune(+b.dataset.samples,edges,dither)
+  edgeRange.oninput=()=>tune(samples,+edgeRange.value,dither)
+  ditherRange.oninput=()=>tune(samples,edges,+ditherRange.value)
+  $('resetInk').onclick=()=>tune(4,10,24)
+  for(const range of [edgeRange,ditherRange]){
+    range.addEventListener('keydown',e=>{
+      if(/^(Arrow|Page|Home$|End$)/.test(e.code))e.stopPropagation()
+    })
+    range.addEventListener('pointerup',()=>setTimeout(()=>range.blur()))
   }
   for(const w of [0,...sizes]){
     const b=document.createElement('button')
     b.type='button';b.dataset.width=w
-    if(w)b.title='Average four samples from '+sizeLabel(2*w)+' per pixel'
     b.textContent=w?sizeLabel(w):'Original · 1920 × 1080'
     b.onclick=()=>choose(w)
     grid.append(b)
@@ -163,6 +207,7 @@ window.periPaint=function(args,request){
   if(width)prime(selected)
   function paint(frame,copy,fps){
     shown=[frame,copy,fps]
+    if(cameraPending)cameraStatus(frame)
     if(!panel.hidden&&performance.now()>=updateAt){
       const n=frame.workers?.length
       rate.textContent=(fps?Math.round(fps)+' FPS':'')+(n&&fps?' · '+n+(n===1?' VM':' VMs'):'')
@@ -178,25 +223,27 @@ window.periPaint=function(args,request){
     const h=width*9/16
     // Keep the last complete picture during an encoder handoff. Never
     // invent extra samples by scaling a packet from a different raster.
-    if(frame.w!==2*width||frame.h!==2*h)return
-    if(!shader){
-      if(!press||screen.width!==width){
-        screen.width=width;screen.height=h
-        paper=document.createElement('canvas');paper.width=2*width;paper.height=2*h
-        press=paper.getContext('2d',{alpha:false,willReadFrequently:true})
-        reduced=press.createImageData(width,h)
-        context=screen.getContext('2d',{alpha:false})
-      }
-      shader=compile(selected,width,h)
+    const scale=side()
+    if(frame.w!==scale*width||frame.h!==scale*h||frame.pixelSamples&&frame.pixelSamples!==samples)return
+    if(!press||paper.width!==frame.w){
+      paper=document.createElement('canvas');paper.width=frame.w;paper.height=frame.h
+      press=paper.getContext('2d',{alpha:false,willReadFrequently:true})
     }
+    if(!reduced||screen.width!==width){
+      screen.width=width;screen.height=h
+      reduced=press.createImageData(width,h)
+      context=screen.getContext('2d',{alpha:false})
+    }
+    if(!shader)shader=compile(selected,width,h)
     press.imageSmoothingEnabled=false
     const glow=copy(press,frame.w,frame.h)
     const sample=press.getImageData(0,0,frame.w,frame.h)
-    context.putImageData(shader(average(sample,reduced),glow,dither),0,0)
+    context.putImageData(shader(average(sample,reduced,samples,frame.edgeSamples),glow,dither,scale),0,0)
     if(!screen.isConnected)$('status').before(screen)
   }
   return {
-    get sourceWidth(){return 2*width},
+    get sourceWidth(){return side()*width},
+    get request(){return width?settings():{}},
     paint,
     get surface(){return screen.isConnected?screen:null}
   }

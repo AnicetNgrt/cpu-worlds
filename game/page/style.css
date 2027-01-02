@@ -555,8 +555,19 @@ nav [data-panel=paint].painted{border-color:var(--accent);color:#ffc49c}
 #paint button[aria-pressed=true]{color:#ffb38f;background:#ff905511;border-color:var(--accent)}
 #pixelSizes button{font:500 13px/1.3 var(--mono);letter-spacing:-.03em}
 #pixelSizes button:first-child{grid-column:span 2;font:500 15px/1.2 Funnel,Arial,sans-serif}
-#ditherModes{display:grid;grid-template-columns:1fr 1.4fr 1fr;gap:7px}
-#paint #ditherModes button{font-size:14px;padding:8px 4px}
+#paint #sampleHead{margin:15px 0 0}
+#sampleChoices{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+#sampleChoices button{font:500 14px/1.2 var(--mono)}
+#paint #resetInk{background:none;border:0;padding:0 3px;min-height:32px;color:#ffad84;font-size:13px}
+#paint #resetInk:hover{text-decoration:underline}
+#sampleCost,.inkRange small{font:inherit;font-size:13px;color:var(--muted);line-height:1.35;letter-spacing:0;text-transform:none}
+#sampleCost{margin-top:7px;font-variant-numeric:tabular-nums}
+.inkRange{display:grid;grid-template-columns:1fr auto;align-items:center;margin-top:15px;font-size:15px}
+.inkRange output{color:#ffb38f;font:500 14px var(--mono)}
+.inkRange small,#paint .inkRange input{grid-column:1/-1}
+#paint .inkRange input{accent-color:var(--accent);padding:0;margin:0;min-height:32px;border:none;background:none;cursor:pointer;touch-action:pan-y}
+#paint .inkRange input:disabled{cursor:default}
+.inkRange:has(:disabled) :is(label,output){color:var(--muted)}
 #inkChoices{grid-template-columns:minmax(0,1fr)}
 #inkChoices button{display:grid;text-align:left;grid-template-columns:minmax(0,1fr) max-content;gap:7px}
 #inkChoices span:first-child{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

@@ -6,19 +6,34 @@ const window={}
 for(const name of ['mixtures','pigment'])
   compileFunction(readFileSync(new URL('../page/'+name+'.js',import.meta.url),'utf8'),['window'])(window)
 const {films,compile,average}=window.periPigment
-// Compare every channel with four scalar additions. Include unaligned
-// row lengths, byte offsets, extremes, carries and half-integers.
-for(const [w,h] of [[1,1],[13,17],[480,270]]){
-  const input=new Uint8ClampedArray(16*w*h+8).subarray(4,-4)
+// Compare every byte with an independent scalar mean. Include byte
+// offsets, odd target widths, all sample positions and half-integers.
+for(const [w,h] of [[1,1],[13,17],[480,270]])for(const samples of [1,4,8,16]){
+  const side=Math.ceil(Math.sqrt(samples)),area=side*side
+  const input=new Uint8ClampedArray(4*area*w*h+8).subarray(4,-4)
   const output=new Uint8ClampedArray(4*w*h+8).subarray(4,-4)
   for(let i=0;i<input.length;i++)input[i]=i%4===3?255:((i*i*17+i*31+(i>>4))&255)
-  const before=input.slice()
-  average({data:input},{width:w,height:h,data:output})
-  assert.deepEqual(input,before)
-  for(let y=0;y<h;y++)for(let x=0;x<w;x++)for(let k=0;k<4;k++){
-    const i=y*16*w+8*x+k,s=8*w
-    const expected=Math.round((input[i]+input[i+4]+input[i+s]+input[i+s+4])/4)
-    assert.equal(output[4*(y*w+x)+k],expected)
+  const before=input.slice(),keys=[]
+  for(let i=0;i<w*h;i+=3)if(samples>1){
+    const q=i/3%area
+    if(samples!==8||q!==4)keys.push(area*i+q)
+  }
+  for(const edges of [[],keys]){
+    const picks=new Map(edges.map(key=>[Math.floor(key/area),key%area]))
+    average({data:input},{width:w,height:h,data:output},samples,Uint32Array.from(edges))
+    assert.deepEqual(input,before)
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+      const pixel=y*w+x,hit=picks.get(pixel)
+      for(let k=0;k<4;k++){
+        let sum=0
+        for(let v=0;v<side;v++)for(let u=0;u<side;u++){
+          const at=v*side+u
+          if(hit!==undefined?at!==hit:samples===8&&at===4)continue
+          sum+=input[((y*side+v)*w*side+x*side+u)*4+k]
+        }
+        assert.equal(output[4*pixel+k],Math.round(sum/(hit!==undefined?1:samples)))
+      }
+    }
   }
 }
 function check(palette){
@@ -42,7 +57,7 @@ function check(palette){
   shade({data:next})
   assert.deepEqual(next,data)
   if(allowed.size>1)assert(used.size>1)
-  for(const mode of [0,1,2]){
+  for(const mode of [0,1,24,36,73,100]){
     const input=original.slice()
     shade({data:input},undefined,mode)
     const p=new Uint32Array(input.buffer)
@@ -51,7 +66,7 @@ function check(palette){
       assert(x>0&&p[i-1]===c||x+1<w&&p[i+1]===c||p[i-w]===c||p[i+w]===c||
         mode&&(x>0&&(p[i-w-1]===c||p[i+w-1]===c)||x+1<w&&(p[i-w+1]===c||p[i+w+1]===c)))
     }
-    if(palette.id&&mode!==1)assert.notDeepEqual(input,data)
+    if(palette.id&&mode!==24)assert.notDeepEqual(input,data)
   }
 }
 for(const film of films)check(film)
@@ -92,8 +107,8 @@ assert(transitions.size>1)
     }
     const paint=m=>new Uint32Array(shade({data:src.slice()},undefined,m).data.buffer)
     const solid=paint(0)
-    return [1,2].map(mode=>{
-      const ink=paint(mode),reach=mode===1?4:6
+    return [24,36,100,1,8,16].map(mode=>{
+      const ink=paint(mode),reach=mode<=24?4:mode===36?6:step+1
       let count=0
       for(let i=0;i<ink.length;i++){
         if(ink[i]===solid[i])continue
@@ -111,7 +126,8 @@ assert(transitions.size>1)
   for(const axis of [(x,y)=>x,(x,y)=>y,(x,y)=>x+y]){
     const tight=band(4,axis),mid=band(10,axis),open=band(18,axis)
     for(const m of [0,1])assert(tight[m]>0&&tight[m]<mid[m]&&mid[m]<open[m])
-    assert(open[0]<open[1])
-    assert.deepEqual(band(18,axis,[0,255]),[0,0])
+    assert(open[0]<open[1]&&open[1]<open[2])
+    assert(open[3]<open[4]&&open[4]<open[5]&&open[5]<open[0])
+    assert.deepEqual(band(18,axis,[0,255]),[0,0,0,0,0,0])
   }
 }

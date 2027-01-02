@@ -124,11 +124,22 @@
         <section id="paint" aria-label="Pixel art settings" hidden>
           <div class="line"><h2 class="cap" id="rasterTitle">Output resolution</h2><span id="paintPerf"></span></div>
           <div id="pixelSizes" role="group" aria-labelledby="rasterTitle"></div>
-          <h2 class="cap" id="ditherTitle">Dithering</h2>
-          <div id="ditherModes" role="group" aria-labelledby="ditherTitle">
-            <button type="button" data-dither="0" title="Use solid colors">Off</button>
-            <button type="button" data-dither="1" title="Blend neighboring steps with fine patterns that follow the light">Adaptive</button>
-            <button type="button" data-dither="2" title="Blend a wider strip along the same color boundaries">Wider</button>
+          <div class="line" id="sampleHead"><h2 class="cap" id="sampleTitle">Samples per pixel</h2><button type="button" id="resetInk">Reset</button></div>
+          <div id="sampleChoices" role="group" aria-labelledby="sampleTitle">
+            <button type="button" data-samples="1">1</button>
+            <button type="button" data-samples="4">4</button>
+            <button type="button" data-samples="8">8</button>
+            <button type="button" data-samples="16">16</button>
+          </div>
+          <div id="sampleCost" role="status"></div>
+          <div class="inkRange">
+            <label for="inkEdges">Nearest edges</label><output for="inkEdges" id="inkEdgeValue"></output>
+            <input type="range" id="inkEdges" min="1" max="100" step="1" value="10" aria-describedby="inkEdgeHint">
+            <small id="inkEdgeHint">Use one sample on the closest edges.</small>
+          </div>
+          <div class="inkRange">
+            <label for="inkDither">Dither width</label><output for="inkDither" id="inkDitherValue"></output>
+            <input type="range" id="inkDither" min="0" max="100" step="1" value="24">
           </div>
           <h2 class="cap" id="inkTitle">Palette</h2>
           <div id="inkChoices" role="group" aria-labelledby="inkTitle"></div>

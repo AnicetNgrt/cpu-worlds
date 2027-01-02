@@ -1602,7 +1602,7 @@ function connect(){
     history.length=0;
     canAVC=false;
     send({...capabilities,elastic:elastic&&!multi,bands:0,codecs:['jpeg'],ping:lastDisplay,
-      ...(ink.sourceWidth?{pixelWidth:ink.sourceWidth}:{}),
+      ...ink.request,
       ...(recovering?{pause:document.hidden,keyframe:true}:{})});
     control();
     if(document.hidden) send({pause:true});
@@ -1930,7 +1930,16 @@ function connect(){
         }
         return;
       }
-      const payload=new Uint8Array(bytes,4+n);
+      let payload=new Uint8Array(bytes,4+n);
+      if(frame.edgeCount){
+        const count=Math.ceil(frame.edgeCount*frame.edgePercent/100);
+        if(count*4>payload.length||count>frame.w*frame.h/4)return requestKey();
+        // The header length can be unaligned. Keep the small list with
+        // this decoded frame, without retaining the encoded picture.
+        const value=new Uint32Array(payload.slice(0,count*4).buffer);
+        Object.defineProperty(frame,'edgeSamples',{value});
+        payload=payload.subarray(count*4);
+      }
       if(codec==='video')return player.push(packet,payload);
       if(frame.shard){
         packet.started=performance.now();

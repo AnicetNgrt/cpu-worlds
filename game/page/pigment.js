@@ -143,21 +143,46 @@ function prepare(p,signal){
     }catch{finish()}
   })
 }
-// Four fully lit source samples per game pixel. Sum alternating byte
-// lanes independently, with enough space to avoid carries. Round each
-// channel once. Source and output are opaque RGBA, with no interpolation.
-function average(source,target){
+// Sample the fully lit camera. Add alternating byte lanes independently,
+// leaving room for 16 full-intensity values. Round each channel only once.
+function average(source,target,samples=4,nearest){
   const {width:w,height:h,data:dst}=target,src=source.data
-  const from=new Uint32Array(src.buffer,src.byteOffset,w*h*4)
+  if(samples===1){dst.set(src);return target}
+  const side=samples===4?2:samples===8?3:4,area=side*side
+  const from=new Uint32Array(src.buffer,src.byteOffset,w*h*area)
   const into=new Uint32Array(dst.buffer,dst.byteOffset,w*h)
-  const stride=2*w,mask=0x00ff00ff,round=0x00020002
-  for(let y=0,k=0;y<h;y++){
-    for(let x=0,i=2*y*stride;x<w;x++,i+=2){
-      const a=from[i],b=from[i+1],c=from[i+stride],d=from[i+stride+1]
-      const lo=(a&mask)+(b&mask)+(c&mask)+(d&mask)+round
-      const hi=((a>>>8)&mask)+((b>>>8)&mask)+((c>>>8)&mask)+((d>>>8)&mask)+round
-      into[k++]=((lo>>>2)&mask)|(((hi>>>2)&mask)<<8)
+  const stride=side*w,mask=0x00ff00ff,round=0x00010001*(samples>>1)
+  if(side===2){
+    for(let y=0,k=0;y<h;y++){
+      for(let x=0,i=2*y*stride;x<w;x++,i+=2){
+        const a=from[i],b=from[i+1],c=from[i+stride],d=from[i+stride+1]
+        const lo=(a&mask)+(b&mask)+(c&mask)+(d&mask)+round
+        const hi=((a>>>8)&mask)+((b>>>8)&mask)+((c>>>8)&mask)+((d>>>8)&mask)+round
+        into[k++]=((lo>>>2)&mask)|(((hi>>>2)&mask)<<8)
+      }
     }
+  }else{
+    const shift=side===3?3:4
+    for(let y=0,k=0;y<h;y++){
+      for(let x=0,i=side*y*stride;x<w;x++,i+=side){
+        let lo=round,hi=round
+        for(let row=0,j=i;row<side;row++,j+=stride){
+          for(let col=0;col<side;col++){
+            if(side===3&&row===1&&col===1)continue
+            const v=from[j+col]
+            lo+=v&mask
+            hi+=(v>>>8)&mask
+          }
+        }
+        into[k++]=((lo>>>shift)&mask)|(((hi>>>shift)&mask)<<8)
+      }
+    }
+  }
+  // On a selected edge keep the closest surface. A sparse pass avoids a
+  // branch per pixel in the main loop and never blends two surfaces here.
+  if(nearest)for(let j=0;j<nearest.length;j++){
+    const key=nearest[j],i=key/area|0,q=key%area
+    if(i<into.length)into[i]=from[((i/w|0)*side+(q/side|0))*stride+(i%w)*side+q%side]
   }
   return target
 }
@@ -178,13 +203,44 @@ function paper(w,h){
   return {veil,ink}
 }
 
+// Fill wide fringes from both directions, stopping at changes of ink.
+// This chamfer pass keeps rays with slightly different slopes from
+// leaving long, isolated streaks. A distance of 10 is one grid step.
+function extend(base,w,h,{left,source}){
+  const end=w*h-1
+  for(const step of [1,-1]){
+    const dy=w*step
+    for(let y=1;y<h-1;y++){
+      let i=step===1?y*w+1:end-y*w-1
+      for(let x=1;x<w-1;x++,i+=step){
+        const a=base[i]
+        let k=i,v=left[i]
+        const l=i-step,u=i-dy
+        if(left[l]-10>v&&base[l]===a){v=left[l]-10;k=l}
+        if(left[u]-10>v&&base[u]===a){v=left[u]-10;k=u}
+        if(left[u-1]-14>v&&base[u-1]===a){v=left[u-1]-14;k=u-1}
+        if(left[u+1]-14>v&&base[u+1]===a){v=left[u+1]-14;k=u+1}
+        if(k!==i){left[i]=v;source[i]=source[k]}
+      }
+    }
+  }
+}
+
 // Trace the flat runs on both sides of each cut in the solid picture.
 // A narrow run sets a tighter limit on the band, even if the other ink
 // extends to the horizon. Store proposals separately so one edge cannot
 // change the spacing or direction measured at the next edge.
-function borders(base,tone,cell,priority,draft,points,w,h,wider,stride,table,ends){
+function borders(base,tone,cell,priority,draft,points,w,h,percent,stride,table,ends,wide){
+  // Percent of the shorter run on either side of the boundary. Preserve
+  // the old 4 and 6 pixel caps at 24 and 36 percent. Above that, let
+  // broad gradients open up to their full width at the end of the dial.
+  const fraction=percent*.01
+  const reach=percent<=36?Math.max(18,Math.ceil(.5/fraction)):Math.ceil(18*64/Math.max(1,100-percent))
+  const axial=Math.max(1,Math.round(reach*fraction))
+  const diagonal=Math.round(axial*Math.SQRT1_2),oblique=Math.round(axial*2/Math.sqrt(5))
   let used=0
   priority.fill(0)
+  if(wide)wide.left.fill(0)
   function mark(i,rank,color){
     if(!priority[i])points[used++]=i
     else if(priority[i]<=rank)return
@@ -202,7 +258,7 @@ function borders(base,tone,cell,priority,draft,points,w,h,wider,stride,table,end
     const slope=before-after,s=Math.abs(slope)>>1
     if(slope<0)cross=-cross
     if(s)room=Math.min(room,side)
-    room=Math.min(18,room)
+    room=Math.min(reach,room)
     let n=1
     for(;n<room;n++){
       const t=axis*n+cross*((n*s+1)>>1)
@@ -211,8 +267,9 @@ function borders(base,tone,cell,priority,draft,points,w,h,wider,stride,table,end
     if(n<3)return
     // Both the run and the band use the same normal steps. Convert only
     // the physical cap, since diagonal steps are longer than axial ones.
-    const limit=s===2?(wider?4:3):s===1?(wider?5:4):wider?6:4
-    const width=Math.min(limit,Math.round(n*(wider?.36:.24)))
+    const limit=s===2?diagonal:s===1?oblique:axial
+    const width=Math.min(limit,Math.round(n*fraction))
+    if(!width)return
     const ca=cell[i]>>4,cb=cell[j]>>4
     const na=(ca/count)|0,nb=(cb/count)|0
     const ma=ca%count,mb=cb%count
@@ -226,7 +283,12 @@ function borders(base,tone,cell,priority,draft,points,w,h,wider,stride,table,end
     const at=16*(count*middle+tip)
     const dark=tone[i]===tone[j]?a<b:tone[i]<tone[j]
     const first=dark?a:b,last=dark?b:a,mask=pairs[tip]
-    for(let k=0;k<width;k++){
+    if(wide&&width>6){
+      const distance=Math.min(10*axial,Math.round(width*(s===2?14:s?11:10)))
+      if(wide.left[i]<distance){wide.left[i]=distance;wide.source[i]=(j<<4)|(tip<<1)|dark}
+      if(wide.left[j]<distance){wide.left[j]=distance;wide.source[j]=(i<<4)|(tip<<1)|!dark}
+    }
+    for(let k=0;k<Math.min(6,width);k++){
       const t=axis*k+cross*((k*s+1)>>1),l=i-t,r=j+t
       const x=cell[l]&15,y=cell[r]&15
       const outer=k>0&&k===width-1
@@ -248,6 +310,14 @@ function borders(base,tone,cell,priority,draft,points,w,h,wider,stride,table,end
       const i=row+x,p=base[i]
       if(p!==base[i+1]&&x>=2&&x<w-3)cut(i,1,w,Math.min(x+1,w-1-x),height)
       if(p!==base[i+w]&&y>=2&&y<h-3)cut(i,w,1,Math.min(y+1,h-1-y),Math.min(x+1,w-x))
+    }
+  }
+  if(wide){
+    extend(base,w,h,wide)
+    for(let i=0;i<base.length;i++)if(wide.left[i]>0&&!priority[i]){
+      const recipe=wide.source[i],p=base[i],q=base[recipe>>>4]
+      const dark=recipe&1,mask=pairs[(recipe>>1)&7][dark?2:0]
+      mark(i,7,mask[cell[i]&15]?(dark?q:p):(dark?p:q))
     }
   }
   return used
@@ -300,7 +370,8 @@ function compile(palette,w,h){
   const tone=new Uint8ClampedArray(area),track=new Uint8Array(area)
   const accents=new Uint32Array(area),cell=new Uint32Array(area)
   const draft=new Uint32Array(area),priority=new Uint8Array(area)
-  return function shade(image,glow,dither=1){
+  let spread
+  return function shade(image,glow,dither=24,side=2){
     const src=image.data,pixels=new Uint32Array(src.buffer,src.byteOffset,area)
     for(let i=0,p=0;i<area;i++,p+=4){
       const r=src[p],g=src[p+1],b=src[p+2],hi=Math.max(r,g,b)
@@ -318,7 +389,7 @@ function compile(palette,w,h){
       }
     }
     let points=0
-    const energy=glow?.data,cols=glow?.width
+    const energy=glow?.data,cols=glow?.width,center=(side-1)>>1
     for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
       const v=tone[i],l=x?tone[i-1]:v,r=x+1<w?tone[i+1]:v
       const u=y?tone[i-w]:v,d=y+1<h?tone[i+w]:v
@@ -326,9 +397,8 @@ function compile(palette,w,h){
       const lap=4*v-l-r-u-d
       const delta=Math.max(l,r,u,d)-Math.min(l,r,u,d)
       const peak=v-Math.max(l,r,u,d),pit=Math.min(l,r,u,d)-v
-      // The game sends light above display white on its own 8-sample
-      // grid, now four output pixels. Images without a light channel still carry local contrast.
-      const k=4*((y>>2)*cols+(x>>2))
+      // Light above display white is recorded every eight camera pixels.
+      const k=4*(((y*side+center)>>3)*cols+((x*side+center)>>3))
       const radiant=energy&&v>150&&(energy[k]+energy[k+1]+energy[k+2]>12)
       let m,stroke
       if(radiant||peak>31||v>=210&&lap>52){
@@ -361,7 +431,9 @@ function compile(palette,w,h){
     }
     join(pixels,tone,track,w,h)
     if(dither){
-      const used=borders(pixels,tone,cell,priority,draft,accents,w,h,dither===2,custom?slots:256,table,ends)
+      const wide=dither>36
+      if(wide&&!spread)spread={left:new Int16Array(area),source:new Uint32Array(area)}
+      const used=borders(pixels,tone,cell,priority,draft,accents,w,h,dither,custom?slots:256,table,ends,wide&&spread)
       print(pixels,priority,draft,accents,used,w)
       join(pixels,tone,track,w,h,accents,used)
     }

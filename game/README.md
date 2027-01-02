@@ -53,9 +53,13 @@ This runs the gateway's own movement code: menu trip, walk, dive from 3000 km an
 
 ## Pixel art
 
-Open **Pixel art** in the top bar or press F7. The resolution you pick is the final pixel grid. The cluster draws twice that width and height. The page averages each 2 × 2 block of fully lit colors before matching inks. Picking a palette first starts at 480 × 270. Choose **Original** to return to the normal 1080p view. These settings are local to the browser. F8 downloads the painted PNG at the selected resolution with the camera embedded.
+Press F7 or open **Pixel art** in the top bar. Pick an output resolution and a palette, or paste a Lospec link or slug. Picking a palette first starts at 480 × 270. Choose **Original** to return to the normal 1080p view. F8 downloads the painted PNG at the selected resolution with the camera embedded. Flight controls and menus stay at screen resolution.
 
-The same workers draw the scene and light it. Pick a film palette or paste a Lospec link or slug. **Adaptive** mixes two or three inks along the boundaries between solid colors. The band narrows where color changes are close together along the gradient. **Wider** spreads the band farther on the same one-pixel grid. **Off** shows the solid inks. Every pixel in the picture is from the chosen palette, with a same-color neighbor. Flight controls and menus stay at screen resolution.
+- **Samples per pixel** averages fully lit colors before matching inks. One draws the chosen grid directly. Four uses a 2 × 2 square. Eight uses the perimeter of a 3 × 3 square. Sixteen uses a 4 × 4 square. The menu shows the actual resolution the cluster draws. Larger cameras cost more time.
+- **Nearest edges** keeps the foreground sharp. A depth jump inside a sample square marks an edge. The cluster ranks these pixels by distance across the whole frame. On the closest 1–100% it uses just the nearest sample. At one sample per pixel this control has no effect.
+- **Dither width** runs from 0% for solid inks to 100% for the widest blend. Where two ink colors meet on a gradient, the band follows the shorter run of solid color on either side, measured along the gradient. Tight steps get narrow bands. Patterns stay on a one-pixel grid. Every output pixel has a same-color neighbor and belongs to the palette.
+
+**Reset** restores four samples, the nearest 10% and a 24% band. The browser remembers your choices. A link can set them with `samples=4&edges=10&ditherWidth=24` in the fragment. Older `dither=0`, `1` and `2` links select 0%, 24% and 36% respectively.
 
 The player uses the camera glow and the direction and contrast of highlights to distinguish diffuse light, rough surfaces, reflections, bright spots and fine contours. This estimates the material from its appearance. The stream carries no per-pixel material ID. The brush pattern stays fixed to the pixel grid as frames change.
 
