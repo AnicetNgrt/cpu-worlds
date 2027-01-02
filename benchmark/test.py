@@ -61,6 +61,8 @@ turn('and stays there', [], [], checks=[('a', True), ('r', True)], live='other',
 turn('no language is built for a version that is being checked', ['sheets a r'], [], checks=[('a', None), ('r', True)], asks='1 a.ask\n')
 turn('the versions that passed come next, the first of them first', ['blood a', 'odin a'], [], checks=[('b', True), ('a', True), ('r', True)])
 turn('then the last one', ['blood b', 'odin b'], [], checks=[('b', True), ('a', True), ('r', True)], built={**old, 'blood a': [MINE, 'x'], 'odin a': [MINE, 'x']})
+turn('a new program is built first for what players have', ['blood a', 'odin r'], [], checks=[('a', True), ('r', True)], built=new, open_=9000)
+turn('and that ends a build for a later version', ['blood a', 'stop odin'], [], checks=[('a', True), ('r', True)], built=new, building={'odin': 'a'}, open_=9000)
 turn('a round that has just begun does not wait for the build of another version', ['stop blood', 'odin r'], [], checks=[('a', True), ('r', True)], built={}, building={'blood': 'a'}, flies=())
 turn('a build for a version that nobody will have ends', ['stop blood', 'odin a'], [], checks=[('a', True), ('r', True)], building={'blood': 'b'})
 

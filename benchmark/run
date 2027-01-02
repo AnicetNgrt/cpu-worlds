@@ -375,9 +375,9 @@ class Releases:
             if had_ and had_ != wrong.get(l) and now['commit'] in wanted and (now['ports'].get(l), programs.get(l)) != (had_, sha) and (not flies or flown['waiting'] + flown['running'] < NEARLY or programs[l] == sha):
                 self.want(private, now['commit'], {'cpp': now['program'], l: sha}, {l: had_})
                 print(f"{l} {had_} flies {now['commit']}{', with the same program as before' * (programs.get(l) == sha)}", flush=True)
-            # The round goes first for a language that has flown nothing in it. The others are first made ready for the versions that players get next, in their order
-            next_ = next((c for c in sorted(wanted, key=lambda c: c != now['commit'] or l in programs) if at != wrong.get(l) and (l, c, at) not in self.bad and self.built.get(f'{l} {c}', [None])[0] != at), None)
-            if (busy := self.building.get(l)) and (busy not in wanted or next_ == now['commit'] != busy and l not in programs):
+            # What players have goes first. Then a language is made ready for the versions that passed after it, in their order: some of these never open
+            next_ = next((c for c in sorted(wanted, key=lambda c: c != now['commit']) if at != wrong.get(l) and (l, c, at) not in self.bad and self.built.get(f'{l} {c}', [None])[0] != at), None)
+            if (busy := self.building.get(l)) and (busy not in wanted or next_ == now['commit'] != busy):
                 self.ended.add(l)
                 stop(private[f'BENCH_BUILD_VM_{l.upper()}'], l)
             elif next_:
