@@ -5,7 +5,7 @@ ONLY=scene,gorge build.py OUT   compiles only these again, to try a change. FTLC
 FTLC links only what FTLC compiled, and puts all units together before it makes machine code. So what game/build.py does with
 objects is done here with names: each town gets its own namespaces, and a table of its functions under the number of its slot.
 """
-import concurrent.futures as cf, contextlib, fcntl, hashlib, json, math, os, re, shutil, subprocess, sys
+import concurrent.futures as cf, fcntl, hashlib, json, math, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
@@ -301,25 +301,20 @@ void ftl_table_ready(){for(int i=0;i<civCopyCount;++i)for(void** f=&civCopies[i]
     return [compile('controls-' + c['source'][:-4], f'{WORK}/controls', [*c['flags'], SCREEN.format('controls'), *(['-DFTL_STORE', '-DSEEK_DATA=3', '-DSEEK_HOLE=4'] if c['source'] == 'place-store.cpp' else [])], c['source']) for c in t['controls'] if c['source'] != 'place-seen.cpp']
 
 
-@contextlib.contextmanager
 def room(gigabytes):
-    """So much memory for the link. What is missing is added as swap and goes away afterwards; without it the system kills the link, and says so nowhere that a log shows.
-    Gives what comes before the link's command. A session of ssh may be allowed no swap, whatever the machine has, so the link then counts as the system's."""
+    """What comes before the link's command so that it has so much memory. Without that the system kills it, and says so nowhere that a log shows.
+    What is missing is added as swap and goes away when this program has ended, however it ends. A session of ssh may be allowed no swap, so the link counts as the system's."""
     with open('/proc/meminfo') as f:
-        memory, spare = (int(line.split()[1]) / 2**20 for line in f if line.startswith(('MemAvailable:', 'SwapFree:')))
-    free, swap = memory + spare, f'{WORK}/swap'
-    more, outside = math.ceil(gigabytes - free), ['sudo', '-n', 'systemd-run', '--scope', '-q', '--slice=system.slice', f'--uid={os.getuid()}', f'--gid={os.getgid()}']
-    if more <= 0:
-        yield outside if memory < gigabytes else []
-        return
-    try:
-        for c in (['rm', '-f', swap], ['fallocate', '-l', f'{more}G', swap], ['chmod', '600', swap], ['mkswap', swap], ['swapon', swap]):
+        free, spare = (int(line.split()[1]) / 2**20 for line in f if line.startswith(('MemAvailable:', 'SwapFree:')))
+    if free >= gigabytes:
+        return []
+    more, swap = math.ceil(gigabytes - free - spare), f'{WORK}/swap-{os.getpid()}'
+    if more > 0:
+        for c in (['systemd-run', '--collect', '-q', 'sh', '-c', f'tail --pid={os.getpid()} -f /dev/null; swapoff {swap}; rm -f {swap}'],
+                  ['fallocate', '-l', f'{more}G', swap], ['chmod', '600', swap], ['mkswap', swap], ['swapon', swap]):
             if (r := subprocess.run(['sudo', '-n', *c], capture_output=True, text=True)).returncode:
-                sys.exit(f'FTLC needs {gigabytes} GB of memory and swap for the link, {free:.0f} GB are free, and {more} GB more swap could not be made: {" ".join(c)}: {r.stderr.strip()}')
-        yield outside
-    finally:
-        for c in ['swapoff', swap], ['rm', '-f', swap]:
-            subprocess.run(['sudo', '-n', *c], capture_output=True)
+                sys.exit(f'The link needs {more} GB more swap, and that could not be made: {" ".join(c)}: {r.stderr.strip()}')
+    return ['sudo', '-n', 'systemd-run', '--scope', '-q', '--slice=system.slice', f'--uid={os.getuid()}', f'--gid={os.getgid()}']
 
 
 def main(out):
@@ -382,8 +377,7 @@ def main(out):
     first = ['heap', 'maths', 'controls', *(p['name'] for p in t['places']), 'scene', 'cable', 'traffic', 'core', 'player']
     for n in jobs if only else ():  # the other parts as the last build left them
         objects.setdefault(n, [f"{WORK}/controls-{c['source'][:-4]}.o" for c in t['controls'] if c['source'] != 'place-seen.cpp'] if n == 'controls' else [f'{WORK}/{n}.o'])
-    with room(34) as outside:  # it takes 31
-        r = subprocess.run([*outside, *link, *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
+    r = subprocess.run([*room(40), *link, *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)  # it takes 31
     if r.returncode:
         sys.exit(r.stderr[-60000:] + ('The system killed the link. Something beside it took the memory.' if r.returncode in (-9, 137) else ''))
     shutil.copy(f'{TOP}/game/settings/worker.json', out)
