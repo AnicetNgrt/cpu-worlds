@@ -69,8 +69,6 @@ struct Lanes : __m512 {
 struct F {
     Lanes v;
 ''')
-        # Set on every way that can be taken, but not on one that only looks possible: there FTLC gives the value of an earlier turn of the loop. So none starts without a value.
-        text=replace_once(text,'    F() = default;\n','    F() {v=_mm512_setzero_ps();}\n')
         text=replace_once(text,'    F(float x): v(_mm512_set1_ps(x)) {}\n','    F(float x) {v=_mm512_set1_ps(x);}\n')
         text=replace_once(text,'    F(__m512 x): v(x) {}\n','''    F(__m512 x) {v=x;}
     F(Gnu x) {__builtin_memcpy(&v,&x,sizeof v);}

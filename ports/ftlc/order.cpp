@@ -237,6 +237,12 @@ struct Find : RecursiveASTVisitor<Find> {
     }
     static bool anyType(QualType t) { return isa<TemplateTypeParmType, DependentNameType>(t.getCanonicalType()); }
     static bool plain(QualType t) { return t->isArithmeticType() || t->isEnumeralType(); }
+    // The scene's F and V, one or three vectors. One without a value gets a 0, which costs nothing in a register; an array of them stays empty.
+    bool lanes(const CXXRecordDecl* r) {
+        if (c.getTypeAlign(c.getRecordType(r)) != 512 || c.getTypeSize(c.getRecordType(r)) > 3 * 512) return false;
+        for (const CXXConstructorDecl* m : r->ctors()) if (m->getNumParams() == 1 && m->getParamDecl(0)->getType()->isSpecificBuiltinType(BuiltinType::Float)) return true;
+        return false;
+    }
     // What gives the vectors in a struct their 0, by name; what the struct sets up itself stays.
     std::string zeros(const CXXRecordDecl* r) {
         std::string all;
@@ -298,7 +304,8 @@ struct Find : RecursiveASTVisitor<Find> {
         else {
             auto* r = t->getAsCXXRecordDecl();
             if (!r || t->isDependentType() || !(r = r->getDefinition()) || c.getTypeSize(t) > 8 * 1024) return true;
-            if (r->isAggregate()) text = zeros(r);
+            if (lanes(r)) text = "(0.f)";
+            else if (r->isAggregate()) text = zeros(r);
             else if (r->hasTrivialDefaultConstructor() && r->isTriviallyCopyable() && c.getTypeAlign(t) >= 128) text = "=" + zero;
             if (text.empty()) return true;
         }
