@@ -1126,7 +1126,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 db.execute('update vm set checker=null where name=?', (vm,))
                 return False
             return True
-        if not lately or (me['started'] or 0) < now - YOUNG / 2 or (me['cores'] or 0) < CORES[0] or ' family 26 ' not in (me['cpu'] or ''):
+        if not lately or not me['result'] or (me['started'] or 0) < now - YOUNG / 2 or (me['cores'] or 0) < CORES[0] or ' family 26 ' not in (me['cpu'] or ''):
             return False
         have = [host for host, in db.execute('select host from vm where checker=1 and left is null and heard > ?', (now - SILENT,))]
         if len(have) >= WARM or me['host'] in have or ' model 2 ' not in me['cpu'] and db.execute("select 1 from run where state='waiting' and language != 'check' limit 1").fetchone():
@@ -1290,6 +1290,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
     def of_check(self, db, ready, vm, checked):
         """The flight of this check that this VM should fly now, or None. ready: {program: its towns}."""
         waiting = [dict(r) for r in db.execute("select * from run where language='check' and n=? and state='waiting' and not exists (select 1 from unused where key=run.key and language='check' and vm=? and how in ('died', 'fault'))", (checked['id'], vm))]
+        if not ready and not db.execute('select 1 from vm where name=? and result is not null', (vm,)).fetchone() and \
+                db.execute('select count(*) from vm where result is not null and left is null and heard > ?', (time.time() - SILENT,)).fetchone()[0] > len(waiting):
+            return None  # it still fetches its files: on 2 January such VMs needed 350 s for a flight, the others 180, and the one with 33 towns held up an answer by 4 minutes
         died = {f for f, in db.execute("select flight from unused where language in ('cpp', 'check') and how in ('failed', 'died') and json_extract(numbers, '$.error') like 'the player ended with -11%'")}
         took = dict(db.execute("select flight, avg(took) from result where language='check' group by flight").fetchall())
         groups = {}
@@ -1306,7 +1309,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 return r
         if mine not in groups:
             seconds = {t[0]: t[-1] for t in known_towns()}
-            share = {t: sum(took.get(r['flight'].split('~')[0], 80) for r in v) / (there.get(t, 0) + 1) for t, v in groups.items()}
+            share = {t: (sum(took.get(r['flight'].split('~')[0], 80) for r in v) + (t not in there) * start(t)) / (there.get(t, 0) + 1) for t, v in groups.items()}
             since = dict(db.execute("select towns, ? - min(at) from handed join run using(flight, language, n) where language='check' and n=? group by towns", (time.time(), checked['id'])).fetchall())
             # Else others are done with it before this VM is ready. But they have to get ready too: on 2 January 31 VMs had just begun, and 200 others were sent away
             share = {t: s for t, s in share.items() if t not in there or s > min(since[t], sum(seconds[town] for town in t.split(',') if town) / 6)}
