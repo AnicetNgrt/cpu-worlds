@@ -52,6 +52,7 @@ template<class T,class Scalar> struct Integral {
     T total;
     Scalar area;
     constexpr Integral operator+(const Integral& rhs)const{return {total+rhs.total,area+rhs.area};}
+    constexpr Integral operator*(Scalar w)const{return {total*w,area*w};}
     constexpr T value()const{return total*(Scalar(1)/area);}
 };
 template<class T,class Scalar> constexpr Integral<T,Scalar> integrate(const T& value,Scalar area){
