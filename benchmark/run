@@ -77,13 +77,13 @@ def key_of(vm):
 
 @contextlib.contextmanager
 def door_of(private, vm):
-    """The builder VM may reach this VM meanwhile. Gives the options of its ssh."""
-    mine = f'cpuw-{threading.get_ident()}'
-    boat('ssh', vm, f"mkdir -p ~/.ssh && echo '{key_of(private['BUILDER_VM'])} {mine}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys")
+    """The builder VM may reach this VM meanwhile. Gives the options of its ssh. What a keeper that was ended has left open is shut by the next one after an hour."""
+    mine, file = f'cpuw-{time.time():.0f}-{threading.get_ident()}', '~/.ssh/authorized_keys'
+    boat('ssh', vm, f"""mkdir -p ~/.ssh && flock ~/.ssh sh -c 'touch {file}; chmod 600 {file}; old=$(awk -F"[ -]" "/ cpuw-[0-9]+-[0-9]+\\$/ && \\$(NF-1) < {time.time() - 3600:.0f} {{print \\$(NF-1)}}" {file}); for t in $old; do sed -i "/ cpuw-$t-/d" {file}; done; echo "{key_of(private['BUILDER_VM'])} {mine}" >> {file}'""")
     try:
         yield '-i ~/.ssh/cpuw -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes'
     finally:
-        boat('ssh', vm, f"sed -i '/ {mine}$/d' ~/.ssh/authorized_keys")
+        boat('ssh', vm, f"flock ~/.ssh sed -i '/ {mine}$/d' {file}")
 
 
 def send(private, vm, to, *parts):
