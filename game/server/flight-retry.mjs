@@ -3,14 +3,14 @@
 // are left alone. For a sealed world, use the native replay in game/draw.
 import {readFile} from 'node:fs/promises'
 import {performance} from 'node:perf_hooks'
-import {rows,isFlight} from './flight-store.mjs'
+import {seekRows,isFlight} from './flight-store.mjs'
 import {sendNote} from './flight-log.mjs'
 
 const now=()=>performance.now()
 export async function* track(path,start,end,limit){
   const palettes=new Map(),byId=new Map()
   let latest
-  for await(const row of rows(path,0,limit)){
+  for await(const row of seekRows(path,start,limit)){
     if(row.ms>end)return
     if(row.kind==='palette'){
       let colors=palettes.get(row.id)
@@ -58,7 +58,7 @@ export async function startRetry(c,msg){
     if(msg.retry===c.log.journal.id)await c.log.journal.flush()
     const source=JSON.parse(await readFile(path+'/summary.json'))
     if(c.refly!==r)return
-    r.track=track(path,start,until,source.chunks)
+    r.track=track(path,Math.min(start,source.lastCameraMs??Infinity),until,source.chunks)
     await more(c,r)
     if(c.refly!==r)return
     c.log.add('retry',{source:r.id,start,until,release:source.release})

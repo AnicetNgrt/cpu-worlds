@@ -42,7 +42,7 @@ export class Flight {
     this.codeSamples=0;this.ranges=[]
     this.hot=new Map();this.lost=0;this.deep=false
     this.lastDeep=-Infinity
-    this.perSecond=[]
+    this.perSecond=[];this.worstGap=0
     this.putInputs=sources.preserve||preserve
     this.add('start',{schema:1,id:this.journal.id,trip:this.journal.summary.trip,started:this.journal.summary.started,
       at:this.start,clientTime:safeDate(msg.at),page:safeId(msg.page),physicsHz:120,config:cfg,server:info(),world})
@@ -133,7 +133,10 @@ export class Flight {
         if(!clean(row)||!Number.isFinite(row.at))continue
         if(row.type==='present'&&Number.isInteger(row.frame)){
           this.journal.summary.shown++
-          if(Number.isFinite(row.displayInterval))this.perSecond.push(row.displayInterval)
+          if(Number.isFinite(row.displayInterval)){
+            this.perSecond.push(row.displayInterval)
+            if(row.displayInterval>this.worstGap){this.worstGap=row.displayInterval;this.slowFrame=row.frame}
+          }
         }
         if(row.type==='js'&&Array.isArray(row.stacks)){
           for(const stack of row.stacks){
@@ -149,8 +152,10 @@ export class Flight {
       this.switchDeep(msg.deep)
     }else if(msg.marker===true){
       const ms=this.journal.summary.marker=now()-this.start
-      this.add('marker',{frame:c.sent,at:msg.at})
-      send(this,{marked:c.sent,ms})
+      const frame=Number.isSafeInteger(msg.frame)&&msg.frame>0&&msg.frame<=c.sent?msg.frame:c.sent
+      this.journal.summary.markerFrame=frame
+      this.add('marker',{frame,at:msg.at})
+      send(this,{marked:frame,ms})
     }else if(msg.list){
       if(this.listing)return
       this.listing=true
@@ -168,7 +173,7 @@ export class Flight {
         for(let i=0;i<data.length;i+=span){
           const group=data.slice(i,i+span)
           const worst=group.reduce((a,b)=>a.max>b.max?a:b)
-          points.push([group.at(-1).time,Math.min(...group.map(x=>x.fps)),worst.max,group.some(x=>x.deep)?1:0,worst.time])
+          points.push([group.at(-1).time,Math.min(...group.map(x=>x.fps)),worst.max,group.some(x=>x.deep)?1:0,worst.time,worst.slowFrame])
         }
         send(this,{chart:msg.chart,points})
       }finally{this.loading=false}
@@ -191,7 +196,9 @@ export class Flight {
     const deep=!!this.deep&&!this.client.pause
     if(deep)s.profiled+=dt/1000
     s.longestGapMs=Math.max(s.longestGapMs??0,Math.round(a.at(-1)??0))
-    return {time:Math.round(t),frame:this.frames,fps,p95:quantile(a,.95),max:Math.round(a.at(-1)??0),deep}
+    const slowFrame=this.slowFrame
+    this.worstGap=0;this.slowFrame=null
+    return {time:Math.round(t),frame:this.frames,fps,p95:quantile(a,.95),max:Math.round(a.at(-1)??0),slowFrame,deep}
   }
   second(gateway){
     const c=this.client,mark=this.mark(),s=this.journal.summary
@@ -210,7 +217,12 @@ export class Flight {
   end(code){
     this.add('end',{code})
     this.journal.summary.codeSamples=this.codeSamples
-    detach(this)
-    return this.journal.close(this.mark())
+    this.endAt=stamp()
+    if(this.deep)this.ranges.at(-1)[1]=this.endAt
+    const tail=detach(this),mark=this.mark()
+    if(!tail)return this.journal.close(mark)
+    this.journal.summary.ended=true
+    this.journal.flush(mark)
+    return tail.then(()=>this.journal.close())
   }
 }

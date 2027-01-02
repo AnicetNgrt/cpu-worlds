@@ -10,6 +10,7 @@ import {promisify} from 'node:util'
 import {Readable} from 'node:stream'
 import {pipeline} from 'node:stream/promises'
 import {clip} from './flight-pack.mjs'
+import {inspect} from './flight-focus.mjs'
 
 const compress=promisify(gzip),decompress=promisify(gunzip)
 const day=86400000, GiB=2**30
@@ -54,12 +55,22 @@ export class Journal {
     this.lines=[]
     this.length=0
     this.serial=0
+    this.span={}
   }
   fail(){
     if(!this.failed){this.failed=true;this.onFailure?.()}
   }
   add(row){
     if(this.failed||this.closed)return
+    const span=this.span
+    span.end=Math.floor(row.ms||0)
+    if(row.kind==='camera'){
+      span.first??=row.frame
+      span.last=row.frame
+      span.at=this.summary.lastCameraMs=span.end
+    }else if(row.kind==='world')span.world=1
+    else if(row.kind==='palette'||row.kind==='start'||row.kind==='settings'||row.kind==='config')span.setup=1
+    else if(row.kind==='machines'||row.kind==='machineCode')span.probes=1
     const s=JSON.stringify(row)+'\n'
     this.lines.push(s)
     this.length+=s.length
@@ -69,13 +80,16 @@ export class Journal {
     if(this.failed||this.closed||!this.lines.length)return this.queue
     if(this.backlog>12*1024*1024){this.fail();return this.queue}
     const n=this.serial++,text=this.lines.join(''),state={...this.summary,chunks:n+1}
+    const range=JSON.stringify({n,...this.span})+'\n'
+    this.span={}
     this.backlog+=text.length
     this.lines=[];this.length=0
     this.queue=this.queue.then(async()=>{
       if(this.failed)return
       const data=await compress(text,{level:2})
       await atomic(this.path+'/'+index(n),data)
-      this.summary.bytes+=data.length
+      await appendFile(this.path+'/ranges.jsonl',range,{mode:0o600})
+      this.summary.bytes+=data.length+range.length
       this.summary.chunks=n+1
       if(mark)await appendFile(this.path+'/timeline.jsonl',JSON.stringify({...mark,n})+'\n',{mode:0o600})
       await atomic(this.path+'/summary.json',JSON.stringify({...state,bytes:this.summary.bytes}))
@@ -90,11 +104,42 @@ export class Journal {
   }
 }
 
+async function* member(path,n){
+  const text=(await decompress(await readFile(path+'/'+index(n)),{maxOutputLength:8*1024*1024})).toString()
+  for(const s of text.trimEnd().split('\n'))if(s)yield JSON.parse(s)
+}
 export async function* rows(path,start=0,last=Infinity){
   const summary=await parsed(path+'/summary.json')
-  for(let n=start;n<Math.min(last,summary.chunks);n++){
-    const text=(await decompress(await readFile(path+'/'+index(n)),{maxOutputLength:8*1024*1024})).toString()
-    for(const s of text.trimEnd().split('\n'))if(s)yield JSON.parse(s)
+  for(let n=start;n<Math.min(last,summary.chunks);n++)yield* member(path,n)
+}
+
+// Skip hours of poses when seeking, keeping every preceding settings change
+// and the latest world update. For inspection, follow packets that may have
+// come back after the last frame. Older releases have no chunk directory.
+export async function* seekRows(path,at,count,focus){
+  const directory=await quietly(async()=>(await readFile(path+'/ranges.jsonl','utf8')).trimEnd().split('\n').map(l=>JSON.parse(l)))
+  if(!directory||directory.length<count||!directory.length||directory.some((r,i)=>r.n!==i)){
+    yield* rows(path,0,count)
+    return
+  }
+  count??=directory.length
+  const head=directory.slice(0,count)
+  const target=head.find(c=>focus?.frame?c.last>=focus.frame:c.at>=at)??head.findLast(c=>c.last)
+  if(!target)return
+  const first=focus?head.findIndex(c=>c.end>=target.at-1800):target.n
+  const world=head.findLast(c=>c.n<first&&c.world)?.n
+  for(const c of head){
+    if(c.n<first){
+      if(!c.setup&&c.n!==world&&!(focus&&c.probes&&c.end>=target.at-7000))continue
+      for await(const row of member(path,c.n)){
+        if(['palette','settings','config','start'].includes(row.kind)||c.n===world&&row.kind==='world'||
+           focus&&row.kind==='machines')yield row
+      }
+    }else if(!focus||c.n===target.n||c.end<=target.at+4000)yield* member(path,c.n)
+    else if(c.end>target.at+15000)break
+    else if(c.probes)for await(const row of member(path,c.n)){
+      if(row.kind==='machines'||row.kind==='machineCode')yield row
+    }
   }
 }
 export async function timeline(path){
@@ -105,21 +150,33 @@ export async function timeline(path){
 // The key travels only inside a same-origin POST body, never in the link,
 // metadata or an access log. An ID is not a capability. No upload or arbitrary
 // view can be played. A download can only contain that browser's own runs.
-let packing=0
+let packing=0,inspecting=0
 export async function download(req,res,root=folder){
   try{
     if(req.method!=='POST'||req.headers['content-type']!=='application/json'||
        req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')throw Error()
     let body=''
     for await(const b of req){body+=b;if(body.length>256)throw Error()}
-    const {book,id,from}=JSON.parse(body),path=shelf(book,root).path(id)
+    const {book,id,from,focus}=JSON.parse(body),path=shelf(book,root).path(id)
     const s=await parsed(path+'/summary.json')
     if(s.id!==id)throw Error()
+    if(focus!==undefined){
+      if(inspecting>=3){res.writeHead(429).end();return}
+      if(!Number.isSafeInteger(focus.at)||focus.at<0||focus.frame!==undefined&&(!Number.isSafeInteger(focus.frame)||focus.frame<1))throw Error()
+      inspecting++
+      try{
+        const result=await inspect(s,focus,seekRows(path,focus.at,s.chunks,focus))
+        res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'private, no-store'})
+        res.end(JSON.stringify(result))
+        return
+      }finally{inspecting--}
+    }
     if(from!==undefined){
       if(packing>=2){res.writeHead(429).end();return}
       packing++
       try{
-        const {length,stream}=await clip(root,s,from,rows(path,0,s.chunks))
+        const at=Math.min(from,s.lastCameraMs??Infinity)
+        const {length,stream}=await clip(root,s,at,seekRows(path,at,s.chunks))
         res.writeHead(200,{'Content-Type':'application/x-tar','Cache-Control':'private, no-store','Content-Length':length,
           'Content-Disposition':'attachment; filename="replay-'+id+'-'+from+'.tar"'})
         await pipeline(Readable.from(stream()),res)
