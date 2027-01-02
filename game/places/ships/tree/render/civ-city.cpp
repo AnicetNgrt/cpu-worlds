@@ -14,6 +14,7 @@ extern "C" __attribute__((weak)) int peri_still_sample(const float* forward,doub
 #include "civ-piece.hpp"
 #include "civ-scatter.hpp"
 #include "civ-footprint.hpp"
+#include "civ-solar-contact.hpp"
 #include "civ-radiance.hpp"
 #include "civ-city.hpp"
 #include "civ-fixture.hpp"
@@ -639,7 +640,7 @@ static float disc(const View& v,int k,P from,int rays){
 static float discOf(const View& v,int k,P from,int rays,double far){
     if(!(far>0))far=v.reach;const P s=v.sun[k];if(rays<2)return blocked(v,from,s,far)?0.f:1.f;
     const P a=(std::abs(s.y)<.9?P{0,1,0}:P{1,0,0}).cross(s).unit(),b=s.cross(a);int seen=0;
-    for(int i=0;i<rays;++i){const double r=v.radius[k]*std::sqrt((i+.5)/rays),q=2.399963*i;seen+=!blocked(v,from,(s+a*(r*std::cos(q))+b*(r*std::sin(q))).unit(),v.reach);}
+    for(int i=0;i<rays;++i){const double r=v.radius[k]*std::sqrt((i+.5)/rays),q=2.399963*i;seen+=!blocked(v,from,(s+a*(r*std::cos(q))+b*(r*std::sin(q))).unit(),far);}
     return float(seen)/rays;
 }
 static double bodyShare(double wide,double far,double pixel);
@@ -1083,7 +1084,24 @@ static unsigned traceFixture(const View& v,const Rays& r_,int lanes,Hits& out){
             }
         }
         {
-            out.main[i]=flat.dot(v.sun[0])>0?disc(v,0,from,v.rays):0.f;out.second[i]=flat.dot(v.sun[1])>0?disc(v,1,from,std::max(1,v.rays/2)):0.f;if(own)out.main[i]*=float(form.out[0]),out.second[i]*=float(form.out[1]);
+            if(own&&form.spread>=0.){
+                const auto saved=civcity::lens;
+                const auto light=[&](int k){
+                    if(flat.dot(v.sun[k])<=0.)return 0.f;
+                    const auto ask=[&](P a,P b){return blocked(v,a,b,v.reach)?0.:1.;};
+                    const double open=peri::solarContact::transmitted(from,flat,d,t,r.pixel[i],
+                        v.right,v.over,v.sun[k],v.radius[k],ask,k?v.rays/2:v.rays);
+                    // open() has already projected the stellar diameter onto
+                    // each wire and cage. Apply that transfer once, as in disc().
+                    const double veil=open>0.&&!v.forms->empty()?thinned(v,from,v.sun[k],v.reach):1.;
+                    return float(open*veil*form.out[k]);
+                };
+                out.main[i]=light(0);
+                out.second[i]=light(1);
+                civcity::lens=saved;
+            }else{
+                out.main[i]=flat.dot(v.sun[0])>0?disc(v,0,from,v.rays):0.f;out.second[i]=flat.dot(v.sun[1])>0?disc(v,1,from,std::max(1,v.rays/2)):0.f;if(own)out.main[i]*=float(form.out[0]),out.second[i]*=float(form.out[1]);
+            }
             if(!own&&!plain()&&!thin&&!piece.isWood&&(!piece.isMetal||piece.use.as==metal::Ribbed))for(int k=0;k<2;++k)if(float& free=(k?out.second:out.main)[i];free>0){   // joints and ledges shade the wall they are part of
                 const P s_=v.sun[k],in{s_.dot(h.ax[0]),s_.dot(h.ax[1]),s_.dot(h.ax[2])};
                 free*=float(piece.isMetal?metal::lit(piece.body,h.local,h.ln.unit(),in,px,h.key,weather,piece.use):onWay&&v.test&4?1.:onWay?way::lit(*plate,spot,h.ln.unit(),in,px,weather,paved):wall::lit(h.mat,h.local,h.ln.unit(),in,px,h.key,weather,cause));
