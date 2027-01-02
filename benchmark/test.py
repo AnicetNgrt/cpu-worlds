@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """benchmark/test.py   tries the rules of the keeper and of the queue, without a VM. It takes seconds and ends with an error if one does not hold."""
-import ast, collections, hashlib, importlib.util, inspect, os, re, shutil, subprocess, sys, tempfile, time
+import ast, collections, hashlib, importlib.util, inspect, json, os, re, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ['CPUW_BENCH'] = HOME = tempfile.mkdtemp()
@@ -362,6 +362,14 @@ line.NEXT, queue.of_check = False, seen
 db.execute("update run set state='waiting' where language='check'")
 db.execute("update vm set heard=?, result=iif(name like 'o%', 1, null)", (time.time(),))
 assert [bool(queue.of_check(db, held, vm, {'id': 9, 'program': 'p', 'name': 'v'})) for held, vm in (({}, 'fresh0'), ({'x': ''}, 'fresh0'), ({}, 'o0'))] == [False, True, True], 'no flight of a check for a VM that still fetches its files'
+of = {'id': 9, 'program': 'p', 'name': 'v'}
+db.execute("insert or replace into version(id, name, asked, began) values(9, 'v', 1, ?)", (time.time(),))
+db.execute("insert into result(at, flight, language, n, vm, numbers) values(?, 'f', 'cpp', 0, 'o1', '{\"instructions\": 0}')", (time.time() + 999,))  # its last one
+assert [bool(queue.of_check(db, {}, vm, of)) for vm in ('o0', 'o1')] == [True, False], 'a VM that counts no instructions takes no flight of a check'
+db.execute('update version set began=began - 21 where id=9')
+db.execute("update handed set at=at - 21 where language='check'")
+assert queue.of_check(db, {}, 'o1', of), 'unless nobody else has come for 20 seconds'
+db.execute('delete from version where id=9')
 db.execute('update vm set result=null')
 assert queue.of_check(db, {}, 'fresh0', {'id': 9, 'program': 'p', 'name': 'v'}), 'unless there are no others'
 db.execute("delete from run where language='check'")
@@ -501,4 +509,25 @@ assert made.returncode == 0 and os.path.exists(f'{mini}/away/at/out/log'), f'a V
 open(f'{mini}/bad', 'w').close()
 made = share()
 assert made.returncode and 'returned non-zero' in made.stderr, 'an object that does not compile ends the build'
+# What cleans up leaves a version alone that somebody ordered to keep, also when its flights are flown no more, and forgets others as old
+base = line.database()
+for table in ('version', 'run', 'result'):
+    base.execute(f'delete from {table}')
+os.makedirs(f'{HOME}/right', exist_ok=True)
+for i, name in enumerate(('kept', 'gone', *(f'late{k}' for k in range(line.CHECKS)))):
+    program = f'{i:012}' * 5
+    base.execute("insert into version(id, name, program, asked, trial) values(?,?,?,?,0)", (i + 1, name, program, i + 1))
+    base.execute("insert into run(flight, language, n, key, state) values('f', 'check', ?, ?, 'done')", (i + 1, line.key_of(program, program, 'old track' * 3)))
+    base.execute("insert into result(at, flight, language, n, key, numbers) values(1, 'f', 'check', ?, ?, ?)", (i + 1, line.key_of(program, program, 'old track' * 3), json.dumps({'kept': name, 'marks': []})))
+    open(f'{HOME}/right/{name}', 'w').close()
+    os.utime(f'{HOME}/right/{name}', (1, 1))
+line.tools(whole=['kept'])
+line.tidy(base, [], set())
+assert os.listdir(f'{HOME}/right') == ['kept']
+line.forget(base, 2)
+assert [[r[0] for r in base.execute(f'select {what} order by 1')][:2] for what in ('id from version', "n from run where language='check'")] == [[1, 3]] * 2
+line.tools(whole=[])
+line.tidy(base, [], set())
+assert os.listdir(f'{HOME}/right') == []
+
 print('all rules hold')

@@ -272,6 +272,7 @@ class Releases:
         self.trying = False  # whether the check that is being prepared is a trial
         self.said, self.asking, self.queued = 0, None, None  # when the log told last what a check waits for; the version whose check is being prepared; the last one whose check is in the queue, which `checks` of the same turn may not know yet
         self.had = []  # the last HAD versions that players had, the newest first
+        self.whole = None  # the versions of which the queue was told to keep everything
         self.trouble = {}  # what failed when it was last tried: it stands in the alarm
         self.building = {}  # {language: the version that its program is being built for}
         self.ended = set()  # languages whose build turn() ends, 'cpp' only for a trial
@@ -361,6 +362,9 @@ class Releases:
                     self.ended.add('cpp')  # a trial is being built, and this one is for players
                     stop(private['BENCH_CHECK_VM'], 'cpp')
                 break
+        if (whole := private.get('BENCH_WHOLE', '').split()) != self.whole:
+            line(private, 'whole', *whole)
+            self.whole = whole
         languages = languages_of(private)
         for c in checks:
             if f"{c['commit']}.ask" in files:

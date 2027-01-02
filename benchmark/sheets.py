@@ -227,7 +227,7 @@ def make(old, new):
                 break
             time.sleep(3)
     shutil.rmtree(folder + '.all')
-    for past in sorted((os.path.join(line.HOME, 'sheets', d) for d in os.listdir(f'{line.HOME}/sheets')), key=os.path.getmtime)[:-line.CHECKS]:
+    for past in sorted((os.path.join(line.HOME, 'sheets', d) for d in os.listdir(f'{line.HOME}/sheets') if d not in line.tools().get('whole', [])), key=os.path.getmtime)[:-line.CHECKS]:
         shutil.rmtree(past)
     print(json.dumps({**lists, 'pixels': len(pixels)}))
 

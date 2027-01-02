@@ -329,8 +329,7 @@ def check(job):
         track, towns = flights[flight]
         for k in range(1, times + 1):
             db.execute('insert into run(flight, language, n, key, program, track, towns) values(?,?,?,?,?,?,?)', (f'{flight}~{k}', 'check', id, key_of(job['program'], job['program'], track), job['program'], track, towns))
-    db.execute("delete from run where language='check' and n <= ?", (id - CHECKS,))
-    db.execute('delete from version where id <= ?', (id - CHECKS,))
+    forget(db, id - CHECKS)
     db.execute('commit')
     if not job['trial']:  # nobody waits for a trial, so its VMs fetch it when they get its first flight
         tools(ahead={'at': time.time(), 'due': time.time(), **tools().get('ahead', {}), 'commit': job['commit'], 'data': data, 'program': job['program']})
@@ -470,16 +469,24 @@ def want(job):
                               'began': old['began'] if old.get('program') == cpp else began})
 
 
+def forget(db, last):
+    """Old checks up to this number go, except those of versions that stay whole."""
+    db.execute('delete from version where id <= ? and name not in (select value from json_each(?))', (last, json.dumps(tools().get('whole', []))))
+    db.execute("delete from run where language='check' and n <= ? and n not in (select id from version)", (last,))
+
+
 def tidy(db, had, flying):
     """Deletes pictures. Those of the round stay, of the versions that players had last, so that they can go back at any time, and of the versions that were checked last,
-    with those that they are compared with. Of a flight that is no longer flown they are of no use."""
+    with those that they are compared with. Of a flight that is no longer flown they are of no use. A version that somebody ordered to keep, BENCH_WHOLE in the private env, stays whole."""
+    whole = tools().get('whole', [])
     there = [f for f in os.scandir(f'{HOME}/right') if f.stat().st_mtime < time.time() - NEW] if os.path.isdir(f'{HOME}/right') else []
     versions = db.execute('select name, program, against, trial, asked from version order by asked desc').fetchall()
     late = [v for v in versions if not v['trial']][:KEEP] + [v for v in versions if v['trial'] and v['asked'] > time.time() - 86400]
-    names = {*had, *(name for v in late for name in (v['name'], v['against']))}
+    names = {*had, *whole, *(name for v in late for name in (v['name'], v['against']))}
     stay = [v['program'][:12] for v in versions if v['name'] in names]
+    always = {v['program'][:12] for v in versions if v['name'] in whole}
     kept = {sha for sha, key in db.execute(f'''select json_extract(numbers, '$.kept'), key from (select language, key, numbers from result union all select language, key, numbers from unused)
-            where language in ('cpp', 'check') and (key in (select key from run where language='cpp') or substr(key, 4, 12) in ({','.join('?' * len(stay))}))''', stay) if key[-12:] in flying}
+            where language in ('cpp', 'check') and (key in (select key from run where language='cpp') or substr(key, 4, 12) in ({','.join('?' * len(stay))}))''', stay) if key[-12:] in flying or key[3:15] in always}
     for f in there:
         if f.name not in kept:
             os.remove(f.path)
@@ -1293,6 +1300,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if not ready and not db.execute('select 1 from vm where name=? and result is not null', (vm,)).fetchone() and \
                 db.execute('select count(*) from vm where result is not null and left is null and heard > ?', (time.time() - SILENT,)).fetchone()[0] > len(waiting):
             return None  # it still fetches its files: on 2 January such VMs needed 350 s for a flight, the others 180, and the one with 33 towns held up an answer by 4 minutes
+        counts = db.execute("select json_extract(numbers, '$.instructions') from result where vm=? and n >= 0 and flight not like ? order by at desc limit 1", (vm, VIEWS + '%')).fetchone()
+        if counts and counts[0] == 0 and time.time() < 20 + max(db.execute('select began from version where id=?', (checked['id'],)).fetchone()[0], db.execute("select max(at) from handed where language='check' and n=?", (checked['id'],)).fetchone()[0] or 0):
+            return None  # its processor does not count instructions, so it cannot tell the cost. It flies when for 20 seconds nobody else has taken a flight
         died = {f for f, in db.execute("select flight from unused where language in ('cpp', 'check') and how in ('failed', 'died') and json_extract(numbers, '$.error') like 'the player ended with -11%'")}
         took = dict(db.execute("select flight, avg(took) from result where language='check' group by flight").fetchall())
         groups = {}
@@ -1498,6 +1508,8 @@ if __name__ == '__main__':
         print('{}')
     elif do == 'alarm':
         print(json.dumps(tools(alarm=rest[0])))
+    elif do == 'whole':
+        tools(whole=rest)
     elif do == 'start':
         have = tools()
         for old in {have.get('start_before')} - {None, have.get('start'), *rest}:  # 3 GB each. New VMs may still fetch the last one
