@@ -77,28 +77,15 @@ struct Quad {
 #ifdef CIV_FOUR
 // Four numbers at once. Same operations in the same order as the plain lines, so the same bits; the fourth lane is never read.
 namespace four {
-inline __m256d three(const P& p,double fourth){return _mm256_blend_pd(_mm256_permute4x64_pd(_mm256_loadu_pd(&p.x-1),0x39),_mm256_set1_pd(fourth),8);}      // needs a number of the same record before p
 // (a.u, a.v, a.w) for three axes that lie one after another, with something of the same record behind them
 struct Axes {__m256d x,y,z;explicit Axes(const P& u){const double* k=&u.x;const __m256d a=_mm256_loadu_pd(k),b=_mm256_loadu_pd(k+3),c=_mm256_loadu_pd(k+6);const __m256d ab0=_mm256_unpacklo_pd(a,b),ab1=_mm256_unpackhi_pd(a,b),ab2=_mm256_permute2f128_pd(a,b,0x31);
         x=_mm256_insertf128_pd(ab0,_mm256_castpd256_pd128(c),1);y=_mm256_permute2f128_pd(ab1,_mm256_permute_pd(c,5),0x20);z=_mm256_permute2f128_pd(_mm256_unpacklo_pd(ab2,_mm256_permute2f128_pd(b,b,0x31)),c,0x30);}
     __m256d of(const P& a)const{return _mm256_add_pd(_mm256_add_pd(_mm256_mul_pd(_mm256_set1_pd(a.x),x),_mm256_mul_pd(_mm256_set1_pd(a.y),y)),_mm256_mul_pd(_mm256_set1_pd(a.z),z));}};
 }
-// A plain box: the general lines below, written out for its six planes.
-inline bool meetBox(const Solid& q,const P& o,const P& dir,double from,double to,double& t,P& normal){
-    const four::Axes A(q.u);const __m256d h=four::three(q.h,1),p=_mm256_div_pd(A.of(o-q.c),h),d=_mm256_div_pd(A.of(dir),h),one=_mm256_set1_pd(1),none=_mm256_setzero_pd(),minus=_mm256_set1_pd(-0.);
-    const __m256d r=_mm256_sub_pd(one,p),l=_mm256_add_pd(one,p),flat=_mm256_cmp_pd(_mm256_andnot_pd(minus,d),_mm256_set1_pd(1e-15),_CMP_LT_OQ);
-    if(_mm256_movemask_pd(_mm256_and_pd(flat,_mm256_or_pd(_mm256_cmp_pd(r,none,_CMP_LT_OQ),_mm256_cmp_pd(l,none,_CMP_LT_OQ))))&7)return false;
-    const __m256d x=_mm256_div_pd(r,d),y=_mm256_div_pd(l,_mm256_xor_pd(d,minus)),in=_mm256_blendv_pd(_mm256_blendv_pd(y,x,d),_mm256_set1_pd(-1e30),flat),out=_mm256_blendv_pd(_mm256_blendv_pd(x,y,d),_mm256_set1_pd(1e30),flat);
-    alignas(32) double i[4],e[4];_mm256_store_pd(i,in);_mm256_store_pd(e,out);double a=-1e30;int k=-1;for(int j=0;j<3;++j)if(i[j]>a){a=i[j];k=j;}const double b=std::min(std::min(e[0],e[1]),std::min(e[2],1e30));
-    if(!(b>a)||b<=from||a>=to||!(a>from)||k<0)return false;
-    alignas(32) double w[4];_mm256_store_pd(w,d);P n;const double s=w[k]<0?1:-1;(k==0?n.x:k==1?n.y:n.z)=s;t=a;normal=(q.u*(n.x/q.h.x)+q.v*(n.y/q.h.y)+q.w*(n.z/q.h.z)).unit();return true;
-}
 #endif
 // First entry into the solid after `from`. A ray that starts inside solid matter finds nothing.
 inline bool meet(const Solid& q,P o,P dir,double from,double to,double& t,P& normal){
-#ifdef CIV_FOUR
-    if(q.kind==Box)return meetBox(q,o,dir,from,to,t,normal);
-#endif
+    if(q.kind==Box)return boxEntry<Span>(q,o,dir,from,to,t,normal);
     const P e=o-q.c,p{e.dot(q.u)/q.h.x,e.dot(q.v)/q.h.y,e.dot(q.w)/q.h.z},d{dir.dot(q.u)/q.h.x,dir.dot(q.v)/q.h.y,dir.dot(q.w)/q.h.z};
     const double* k=q.s;Span s;
     if(q.kind==Limb){                                             // steps by the distance to the bar, shortened for its taper

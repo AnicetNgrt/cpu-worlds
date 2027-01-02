@@ -118,6 +118,7 @@ inline bool marked(const Solid& q){return q.kind==Oval&&q.s[7]<0;}
 }
 // First entry into the solid after `from`. A ray that starts inside solid matter finds nothing.
 inline bool meet(const Solid& q,P o,P dir,double from,double to,double& t,P& normal){
+    if(q.kind==Box)return boxEntry<Span>(q,o,dir,from,to,t,normal);
     const P e=o-q.c,p{e.dot(q.u)/q.h.x,e.dot(q.v)/q.h.y,e.dot(q.w)/q.h.z},d{dir.dot(q.u)/q.h.x,dir.dot(q.v)/q.h.y,dir.dot(q.w)/q.h.z};
     const double* k=q.s;Span s;
     if(q.kind==Tube){                                             // step along by the distance to the bar; the distance is exact, so nothing is jumped over
