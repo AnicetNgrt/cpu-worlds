@@ -65,7 +65,8 @@ BESIDE = 1000  # runs from this number on are C++ that flew beside another langu
 NOT_ITS_FAULT = (75, -9)  # how a player ends when its VM is at fault: 75 when the disk does not give a page (place-store.cpp), -9 when memory runs out or worker.py ends it
 SIGNALS = (-4, -6, -7, -8, -11, -14)  # how it ends when the fault is its own: a crash, or -14 when a picture took too long
 SLOW = 600  # seconds after which a VM that never gave a result is counted as slow, with what it waits for
-LONG = 150  # seconds after which a flight of a check is also given to another VM
+LONG = 150  # seconds after which a flight of a check is also given to another VM. Whoever is first counts, and the others are stopped
+EXTRA = 250  # times at most in one check, so that a version that hangs everywhere does not take all VMs
 CHECKERS = 125  # VMs that fly a check. Its 250 flights take about 22,000 seconds, and getting towns ready takes up to 140: that is 6 minutes, with 50 it was 12
 WARM = 25  # of these do nothing but checks and wait for the next one. The others do runs until a check is asked for
 STAY = 5400  # seconds after the last check was asked for that those wait
@@ -386,6 +387,16 @@ def deaths(db, id):
             struck.add(r['vm'])
     out = [{'flight': f, 'picture': int((re.findall(r'PLAYER picture (\d+)', v[-1][1]) or [0])[-1]), 'why': v[-1][1], 'vms': len({vm for vm, _ in v})} for f, v in died.items()]  # picture: the last one that was drawn
     return out, len(struck) > 1 or any(d['vms'] > 1 for d in out)
+
+
+def overdue(db, id):
+    """The flights of a check that the last VM has had for longer than LONG and that another one may take, the longest wait first. In 22 checks of 2 January
+    the last flight was nearly always one whose first VM needed 1.4 to 5 times the usual time. None when others took so many already, see EXTRA."""
+    given = "from handed as h where h.flight=run.flight and h.language='check' and h.n=run.n"
+    flights = [dict(r) for r in db.execute(f"select *, (select max(at) {given}) as given, (select count(*) {given}) as times from run where language='check' and n=?", (id,))]
+    if sum(max(0, r['times'] - 1) for r in flights) >= EXTRA:
+        return []
+    return sorted((r for r in flights if r['state'] == 'running' and r['given'] and r['given'] < time.time() - LONG), key=lambda r: r['given'])
 
 
 def notes(db, id):
@@ -1065,7 +1076,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         checker = self.checker(db, vm, now)
         said = self.ahead(db, vm, checker, now) if say.get('code') == Queue.worker else {}  # an older worker.py may not know how to fetch it
         if self.path == '/still':  # a run that was given up while its VM could not be heard goes on, unless another VM has it by now
-            going = [run['language'] == 'check' or run['n'] >= BESIDE and run['program'] == tools()['round']['program'] or
+            going = [bool(self.mine(db, run, vm)) if run['language'] == 'check' else run['n'] >= BESIDE and run['program'] == tools()['round']['program'] or
                      db.execute("select 1 from (select how from handed where vm=? and flight=? and language=? and n=? order by at desc limit 1) where how is null or how='lost'", (vm, run['flight'], run['language'], run['n'])).fetchone() and self.mine(db, run, vm)  # its result can come before this question
                      for run in say['runs']]
             for run in (r for r in going if r and r is not True):
@@ -1166,12 +1177,12 @@ class Queue(http.server.BaseHTTPRequestHandler):
         me = db.execute('select * from vm where name=?', (vm,)).fetchone()
         if me['ahead'] != next_['commit']:
             states = [r['state'] for r in db.execute("select distinct state from run where language='check' and n=(select id from version where name=?)", (next_['commit'],))]
-            tried = db.execute('select id from version where name=?', (next_['commit'],)).fetchone()
+            tried = db.execute("select id, (select count(*) from handed where language='check' and n=id and ended is null) - (select count(*) from run where language='check' and n=id and state='running') as more from version where name=?", (next_['commit'],)).fetchone()
             if tried and deaths(db, tried['id'])[1]:
                 return {}
             if states != ['done']:
                 slow = (me['cores'] or 0) < CORES[0] or ' family 26 ' not in (me['cpu'] or '')  # these only when nobody better came for a minute
-                if slow and now < next_['at'] + 60 or db.execute("select count(*) from vm where (ahead=? or checker=1) and left is null and heard > ? and not (? and name in (select vm from handed where ended is null and language != 'check'))", (next_['commit'], now - SILENT, next_['program'] is not None)).fetchone()[0] >= CHECKERS:  # once it can be flown, those that are still busy with a run do not count
+                if slow and now < next_['at'] + 60 or db.execute("select count(*) from vm where (ahead=? or checker=1) and left is null and heard > ? and not (? and name in (select vm from handed where ended is null and language != 'check'))", (next_['commit'], now - SILENT, next_['program'] is not None)).fetchone()[0] >= CHECKERS + (tried['more'] + len(overdue(db, tried['id'])) if tried else 0):  # once it can be flown, those that are still busy with a run do not count
                     return {}
             db.execute('update vm set ahead=? where name=?', (next_['commit'], vm))
         return {'ahead': next_}
@@ -1346,9 +1357,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
             mine = next((t for t in ready.values() if share.get(t, 0) > 0.6 * share[mine]), mine) if share else None
         if mine in groups:
             return max(groups[mine], key=lambda r: (r['flight'].split('~')[0] in died, took.get(r['flight'].split('~')[0], 80)))
-        again_ = db.execute("select 1 from handed where vm=? and language='check' and n=? and how='done'", (vm, checked['id'])).fetchone()
-        for r in busy:  # no flight waits that this VM should take. It is ready for what a slow one has begun, or has read the program at least. Whoever is first counts
-            if r['towns'] == ready.get(checked['program']) and not waiting or again_ and r['given'] < time.time() - LONG:
+        # No flight waits that this VM should take. It helps with one that takes long, best with one that it is ready for, but not if a VM on the same host is at it
+        for r in sorted(overdue(db, checked['id']), key=lambda r: r['towns'] != ready.get(checked['program'])):
+            if not db.execute("select 1 from handed join vm on vm.name=handed.vm where flight=? and language='check' and n=? and ended is null and (name=? or host=(select host from vm where name=?))", (r['flight'], r['n'], vm, vm)).fetchone():
                 return r
 
     def pick(self, db, players, vm, said, checker):

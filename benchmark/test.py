@@ -177,6 +177,27 @@ assert collections.Counter(fly(f'vm{i}', over=False)[0] for i in range(6)) == {'
 assert fly('holds', holds=['b'], over=False)[0] == 'b', 'a VM stays with the version whose program it holds'
 assert [fly(f'more{i}', over=False)[0] for i in range(5)].count('t') == 0 and fly('last', over=False)[0] == 't', 'a trial comes last'
 db.execute("update run set state='done'")
+# A flight that takes long goes to a second VM on another host, also to one that has not flown in this check. Whoever is first counts, and the other is stopped
+check('s')
+id = db.execute("select id from version where name='s'").fetchone()['id']
+for name, host in (('s0', 'A'), *((f's{i}', 'B') for i in range(1, 6)), ('same', 'A'), ('other', 'C'), ('third', 'D')):
+    db.execute("insert or replace into vm(name, first, heard, host, result) values(?,?,?,?,1)", (name, time.time(), time.time(), host))
+assert all(fly(f's{i}', over=i > 0) for i in range(6)) and not line.overdue(db, id)
+assert fly('other', over=False) is None, 'not before its time, also when nothing else waits'
+db.execute("update handed set at=at - 1 - ? where vm='s0'", (line.LONG,))
+late = line.overdue(db, id)
+assert len(late) == 1 and fly('same', over=False) is None and fly('s0', over=False) is None, 'its host may be what is slow'
+still = lambda vm: bool(queue.mine(db, {k: late[0][k] for k in ('flight', 'language', 'n', 'key')}, vm))
+assert fly('other', over=False) == ('s', late[0]['flight']) and fly('third', over=False) is None and still('s0') and still('other'), 'one at a time'
+db.execute("update handed set at=at - 1 - ? where vm='other'", (line.LONG,))
+had, line.EXTRA = line.EXTRA, 1
+assert fly('third', over=False) is None, 'a version that hangs everywhere does not get all VMs'
+line.EXTRA = had
+assert fly('third') == ('s', late[0]['flight']) and not still('s0') and not still('other') and not line.overdue(db, id), 'the others are stopped'
+db.execute("update run set state='done' where language='check'")
+for name in ('s0', 's1', 's2', 's3', 's4', 's5', 'same', 'other', 'third'):
+    db.execute('delete from vm where name=?', (name,)), db.execute('delete from handed where vm=?', (name,))
+
 # Many VMs share the same towns while those who were first still get ready, and few when they fly already
 with open(f'{HOME}/towns', 'w') as f:
     f.write('slow 0 0 0 0 0 1200\n')
