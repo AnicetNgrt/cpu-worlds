@@ -71,8 +71,7 @@ fleet.fed -= run['DRY'] + 1
 assert fleet.fewer(dry, 400) == run['FEW'], 'few VMs are kept when few results come'
 assert (fleet.fewer({**dry, 'brought': 2, 'vms': 20}, 400), fleet.fewer(dry, 400)) == (400, 400), 'all come back when the few bring what is normal'
 
-new_, full = {'hydrated': False}, {'hydrated': True}
-assert [run['room'](v) for v in ([], [full] * 400, [full] * 90 + [new_] * 30, [new_] * 300)] == [40, 40, 10, 0], 'the fleet grows only as fast as new VMs get their files'
+assert [run['room'](*v) for v in ((0, 0), (400, 0), (120, 30), (40, 40), (300, 250))] == [40, 400, 60, 0, 0], 'the fleet grows as fast as those that have their files can give them on'
 
 # The queue, with two flights that need no town
 spec = importlib.util.spec_from_file_location('line', f'{HERE}/line.py')
