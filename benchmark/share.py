@@ -9,7 +9,7 @@ TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, f'{TOP}/game')
 import build as game
 
-HOST, _, FOLDER = os.environ.get('BENCH_MEET', f':{game.OUT}/meet').rpartition(':')
+HOST, _, FOLDER = (os.environ.get('BENCH_MEET') or f':{game.OUT}/meet').rpartition(':')
 ROOM = 10 * game.JOBS  # what one VM compiles at once. game/build.py has measured the memory: a part of the scene needs 3.2 GB, all others 2
 COSTS = {True: 16, False: 10}  # of this, for a part of the scene or not
 TOOK = f'{game.OUT}/took.json'  # how long each object took last time, as a multiple of measure()
@@ -57,10 +57,16 @@ class Shared:
         self.one, game.make_object = game.make_object, self.make_object
         game.ROOM, game.SCENE_JOBS = threading.BoundedSemaphore(1000), 1000  # here they only wait
         there('~' if HOST else '/', f'rm -rf {FOLDER} && mkdir -p {self.at}.new/todo {self.at}.new/taken {self.at}.new/made {self.at}.new/done {self.at}.new/vms && mv {self.at}.new {self.at}')
+        threading.Thread(target=self.give).start()
         self.thread = threading.Thread(target=self.meet)
         self.thread.start()
         self.own = subprocess.Popen([sys.executable, os.path.abspath(__file__), 'own'], stdout=sys.stderr)
         return self
+
+    def give(self):
+        """The source for the VMs that help."""
+        pack = subprocess.run(['tar', 'c', '--exclude=__pycache__', '-C', TOP, 'game', 'benchmark'], check=True, capture_output=True).stdout
+        there(FOLDER, 'cat > source.new && mv source.new source.tar', pack)
 
     def __exit__(self, *_):
         self.over = True

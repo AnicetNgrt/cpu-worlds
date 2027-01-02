@@ -172,13 +172,15 @@ def languages_of(private):
     return sorted(l for l in {d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()} - {'cpp'} if f'BENCH_BUILD_VM_{l.upper()}' in private)
 
 
-def share(private, language, commit, meet):
-    """The build VM of a language compiles for C++ too while it has nothing to build itself, see share.py. Its next build waits until that is over."""
-    vm = private[f'BENCH_BUILD_VM_{language.upper()}']
+def share(private, language, meet):
+    """The build VM of a language compiles for C++ too while it has nothing to build itself, see share.py. Its next build waits until that is over.
+    It gets the source from where the VMs meet: the builder VM watches over the game and is not to send it five times."""
+    there, folder = meet.split(':bench/', 1)[0].replace('[', '').replace(']', ''), meet.rpartition(':')[2]
+    take = f"""set -o pipefail; for i in $(seq 40); do rm -rf bench/at/cpp && mkdir -p bench/at/cpp
+        ssh -n -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes {there} 'cat {folder}/source.tar' 2>/dev/null | tar x -C bench/at/cpp 2>/dev/null && [ -e bench/at/cpp/benchmark/share.py ] && break
+        sleep 2; done; BENCH_MEET='{meet}' exec python3 bench/at/cpp/benchmark/share.py"""
     try:
-        send(private, vm, commit, ['game'], 'bench/at/cpp')
-        send(private, vm, git('rev-parse', 'HEAD').strip(), ['benchmark'], 'bench/at/cpp')
-        boat('ssh', vm, f'{meet} flock -n -s bench/{language}.lock python3 bench/at/cpp/benchmark/share.py; true')
+        boat('ssh', private[f'BENCH_BUILD_VM_{language.upper()}'], f'flock -n -s bench/{language}.lock bash -c {shlex.quote(take)}; true')
     except RuntimeError as e:
         print(f'The VM of {language} does not help C++: {str(e)[-300:]}', flush=True)
 
@@ -193,13 +195,14 @@ def program(private, language, commit, at_port='-'):
     free, STAGE[language] = time.time(), 'its source'
     meet = ''
     if language == 'cpp':
-        meet = f"BENCH_MEET='user@[{address(private['BENCH_VM'])}]:bench/objects'"
+        meet = f"user@[{address(private['BENCH_VM'])}]:bench/objects"
+        boat('ssh', private['BENCH_VM'], 'rm -rf bench/objects')  # what a build that was ended has left
         for name in languages_of(private):
-            threading.Thread(target=share, args=(private, name, commit, meet), daemon=True).start()
+            threading.Thread(target=share, args=(private, name, meet), daemon=True).start()
     send(private, vm, commit, ['game'], at)
     send(private, vm, git('rev-parse', 'HEAD').strip(), ['benchmark', 'ports'], at)
     sent, STAGE[language] = time.time(), 'C++' if language == 'cpp' else 'its build'
-    made = json.loads(boat('ssh', vm, f'echo {commit} {at_port} $$ > bench/{language}.builds; {meet} python3 {at}/benchmark/line.py make /home/user/{at} {language}; r=$?; rm -f bench/{language}.builds; exit $r').strip().splitlines()[-1])
+    made = json.loads(boat('ssh', vm, f'echo {commit} {at_port} $$ > bench/{language}.builds; BENCH_MEET={shlex.quote(meet)} python3 {at}/benchmark/line.py make /home/user/{at} {language}; r=$?; rm -f bench/{language}.builds; exit $r').strip().splitlines()[-1])
     line(private, 'library', language, made['library'])
     sha = made['program']
     built, STAGE[language] = time.time(), 'the way to the queue'
