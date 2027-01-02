@@ -114,6 +114,74 @@ private:
             }
             if(!discard)keep(next,q);
         }
+        // A wall cut by many overlapping silhouettes may already have
+        // hundreds of visible pieces. Keep the vertex lists of all
+        // untouched pieces in place. IDs retain the original mask and
+        // fragment order, including for exactly coplanar sources.
+        std::vector<Extent> bounds;
+        std::vector<Id> visible,after,spare;
+        bool indexed=false;
+        bool occlude(Plane front,Plane delta,const Face& mask){
+            if(!indexed){
+                if(cells.size()<=4){
+                    divide(delta,&mask.region,true);
+                    return !cells.empty();
+                }
+                indexed=true;bounds.clear();spare.clear();
+                visible.resize(cells.size());
+                for(Id i=0;i<cells.size();++i){
+                    bounds.push_back(extent(cells[i],front));
+                    visible[i]=i;
+                }
+            }
+            const auto& g=mask.bounds;
+            // The broad bounds only nominate an early rejection.
+            // Certify it against the same half-spaces as cut(). A
+            // nearly collinear mask can have a narrower bounding box
+            // than its rounded clipping planes. Preserve all uncertain
+            // cases, including zero-length sides, for the exact cut.
+            const auto separate=[](const Plane& p,const Extent& q){
+                const double pad=64.*std::numeric_limits<double>::epsilon()*
+                    (std::abs(p.a)+std::abs(p.b)+std::abs(p.c));
+                return p.a+p.b*(p.b>0.?q.left:q.right)+p.c*(p.c>0.?q.top:q.bottom)>pad;
+            };
+            const auto separated=[&](const Extent& q){
+                if(separate(delta,q))return true;
+                for(unsigned j=0;j<mask.region.n;++j)
+                    if(separate(side(mask.region,j),q))return true;
+                return false;
+            };
+            after.clear();
+            for(auto i:visible){
+                const auto& q=bounds[i];
+                if((q.farDepth<g.nearDepth||q.right<g.left||g.right<q.left||
+                   q.bottom<g.top||g.bottom<q.top)&&separated(q)){
+                    after.push_back(i);continue;
+                }
+                next.clear();cut(cells[i],delta,&mask.region,true);
+                spare.push_back(i);
+                for(const auto& part:next){
+                    Id j;
+                    if(!spare.empty()){
+                        j=spare.back();spare.pop_back();
+                        cells[j]=part;bounds[j]=extent(part,front);
+                    }else{
+                        j=cells.size();cells.push_back(part);
+                        bounds.push_back(extent(part,front));
+                    }
+                    after.push_back(j);
+                }
+            }
+            after.swap(visible);
+            return !visible.empty();
+        }
+        void finish(){
+            if(!indexed)return;
+            indexed=false;
+            next.clear();
+            for(auto i:visible)next.push_back(cells[i]);
+            cells.swap(next);
+        }
         void divide(Plane depth,const Polygon* mask,bool discard){
             next.clear();
             for(auto& q:cells)cut(q,depth,mask,discard);
@@ -187,9 +255,9 @@ private:
                 const auto& g=face[j];const auto dz=minus(f.depth,g.depth);
                 if(dz.a==0.&&dz.b==0.&&dz.c==0.&&i<j)return true;
                 if(dz.a>=.5*(std::abs(dz.b)+std::abs(dz.c))&&dz.a>0.)return true;
-                p.divide(dz,&g.region,true);
-                return !p.cells.empty();
+                return p.occlude(f.depth,dz,g);
             });
+            p.finish();
             if(!p.cells.empty())receive(index,i,p);
         }
     }

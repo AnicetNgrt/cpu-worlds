@@ -137,6 +137,41 @@ static void stripes(){
     stack.visit(a,{},[&](double x,Aperture::Portion s,double){sum+=x*s.area;});
     assert(std::abs(sum/a.area()-q.power)<1.e-12);
 }
+// Many separated masks cut one continuous receiver. The uncut cells
+// must survive a later transverse occluder, insertion and removal.
+static void screen(){
+    const Aperture lens{.21,-.37,.68};
+    const auto at=[&](int i,int n){return double(i)/n-.5;};
+    constexpr int n=64;
+    const auto barrier=[](double t,double lo,double hi,bool x){
+        H q;
+        q.put(-1,0,0,-t);
+        if(x){q.put(lo,-1.,0.,0.);q.put(-hi,1.,0.,0.);}
+        else {q.put(lo,0.,-1.,0.);q.put(-hi,0.,1.,0.);}
+        return q;
+    };
+    for(int omit:{-1,18,-1}){
+        BeamStack<14,int> stack;
+        H wall;wall.put(-1.,.04,-.05,-8.);
+        stack.append(wall,[](unsigned){return 1;});
+        for(int i=0;i<n;i+=2){
+            if(omit!=i)stack.append(barrier(3.,at(i,n),at(i+1,n),true),[](unsigned){return 2;});
+            stack.append(barrier(1.,at(i,n),at(i+1,n),false),[](unsigned){return 3;});
+        }
+        double seen[4]{},expected[4]{};
+        stack.visit(lens,{},[&](int id,Aperture::Portion a,double t){
+            assert(id>=1&&id<=3&&t>=1.&&a.area>0.);
+            seen[id]+=a.area;
+        });
+        for(int i=0;i<n;i++)for(int j=0;j<n;j++){
+            const double x=at(i,n),u=at(i+1,n),y=at(j,n),v=at(j+1,n);
+            const auto value=lens.angle({x,y},{u,y},{u,v})+lens.angle({x,y},{u,v},{x,v});
+            expected[j%2==0?3:i%2==0&&omit!=i?2:1]+=value;
+        }
+        for(int i=1;i<=3;i++)assert(std::abs(seen[i]-expected[i])<1.e-12*lens.area());
+    }
+}
+
 static void crossing(int n,int samples){
     std::mt19937_64 g(220417);
     const auto u=[&]{return double(g()>>11)*0x1p-53;};
@@ -172,5 +207,5 @@ static void crossing(int n,int samples){
     assert(peak<.01);
 }
 int main(){
-    mutation();stripes();crossing(1000,60);
+    mutation();stripes();screen();crossing(1000,60);
 }
