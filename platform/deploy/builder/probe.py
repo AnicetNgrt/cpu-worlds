@@ -61,7 +61,7 @@ def machine(unit, tasks, deep):
                 vcpus=len(cpu_ms)-1, ticks=cpu_ms if deep else cpu_ms[:1], pressure=pressure, memoryKiB=mem,
                 net=[sum(col) for col in zip(*net)], load=os.getloadavg(), cpuStat=keyvals(cg / 'cpu.stat'),
                 memoryBytes=text(cg / 'memory.current'), memoryEvents=keyvals(cg / 'memory.events'),
-                vm=keyvals(PROC / 'vmstat', ['pgfault', 'pgmajfault', 'pgpgin', 'pgpgout', 'pswpin', 'pswpout', 'oom_kill', 'pgscan_direct']),
+                vmStat=keyvals(PROC / 'vmstat', ['pgfault', 'pgmajfault', 'pgpgin', 'pgpgout', 'pswpin', 'pswpout', 'oom_kill', 'pgscan_direct']),
                 tasks={name: process(pid, deep) for name, pid in tasks.items()})
 
 
@@ -121,6 +121,7 @@ def sample(perf, pid):
     a = [*perf, 'record', '-q', '--no-inherit', '--call-graph', 'fp', '-e', 'cpu-clock:u',
          '-F', '61', '-m', '64', '-p', str(pid), '-o', '-', '--', 'sleep', str(LENGTH)]
     b = [*perf, 'script', '-i', '-', '-F', 'tid,time,ip,sym,dso']
+    since = time.time_ns() // 1000000
     with sp.Popen(a, stdout=sp.PIPE, stderr=sp.DEVNULL) as reader:
         try:
             p = sp.run(b, stdin=reader.stdout, capture_output=True, timeout=14)
@@ -129,7 +130,8 @@ def sample(perf, pid):
             reader.wait(timeout=5)
         if reader.returncode or p.returncode:
             return dict(samples=0, unavailable=True)
-        return stacks(p.stdout.decode('utf-8', 'replace'))
+        return dict(since=since, until=time.time_ns() // 1000000,
+                    **stacks(p.stdout.decode('utf-8', 'replace')))
 
 
 def run(slot, role, deep):

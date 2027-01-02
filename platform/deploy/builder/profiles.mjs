@@ -24,7 +24,7 @@ async function gather(slot,deep){
     try{
       const answer=await on(a,'python3 - '+slot+' '+role+' '+Number(deep)+" <<'PROBE'\n"+probe+'\nPROBE')
       const data=JSON.parse(answer)
-      rows.push({vm,...data.machine})
+      rows.push({...data.machine,vm})
       for(const row of data.code)code.push({vm,...row})
     }catch{rows.push({vm,unavailable:true})}
   }
@@ -41,10 +41,11 @@ for(;;){
     const slot=stage?Number(stage):JSON.parse(file(HOME+'/turns-link.jsonl','utf8').trim().split('\n').at(-1)).slot
     if([0,1,2].includes(slot)){
       const mode=(await health(slot)).profiling
-      if(mode?.active&&(!mode.deep||mode.deep===true)){
-        if(mode.deep||Date.now()-last>=4000||previous!==slot){
+      if(mode?.active){
+        // Publish the first snapshot without waiting for a full perf interval.
+        if(previous!==slot||mode.deep||Date.now()-last>=4000){
           last=Date.now()
-          await gather(slot,mode.deep)
+          await gather(slot,previous===slot&&mode.deep===true)
         }
         previous=slot
       }else previous=''
