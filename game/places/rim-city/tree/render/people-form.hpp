@@ -35,7 +35,7 @@ struct HeadRoom {
     Who who;std::once_flag once;std::unique_ptr<Head> head;
     explicit HeadRoom(const Who& w):who(w){}
     void bake(){std::call_once(once,[&]{head=std::make_unique<Head>(who);});}
-    using Key=std::pair<unsigned,int>;
+    using Key=std::array<float,18>;
     static std::map<Key,std::unique_ptr<HeadRoom>>& all(){static std::map<Key,std::unique_ptr<HeadRoom>> a;return a;}
     static std::mutex& door(){static std::mutex m;return m;}
     static bool& listing(){static thread_local bool on=false;return on;}      // true while a place reads its list: only note who is needed
@@ -54,7 +54,7 @@ struct Passing final : civcity::FarForm {
     Passing(const Passing&)=delete;                                               // fast points into q
     explicit Passing(Passer p,V move={0,0,0},bool baked=true):q(std::move(p)),fast(q.f),shift(move){
         // PEOPLE_HEAD=0: the old head from simple shapes (no baking, .4 s less a person). PEOPLE_GREY=1: without hair and colour. Baked here, in the maker, before any thread draws.
-        if(const char* e=std::getenv("PEOPLE_HEAD");baked&&!(e&&*e=='0')){HeadRoom& h=HeadRoom::of({faceOf(q.p.w.seed),int(q.p.w.age*64)},q.p.w);      // the age belongs to it: roles give the same seed other ages
+        if(const char* e=std::getenv("PEOPLE_HEAD");baked&&!(e&&*e=='0')){HeadRoom& h=HeadRoom::of(Net::from(q.p.w),q.p.w);      // everything the head is made from: seed and age alone do not say it
         if(!HeadRoom::listing()){h.bake();q.p.skin=h.head.get();}}
         if(on("PEOPLE_GREY")){q.p.grey=true;q.p.w.hair=Shaved;q.p.w.beard=0;q.p.w.cap=false;}
         V a,b;q.f.box(a,b);a=a+shift;b=b+shift;lo={double(-b.x),double(a.y),double(-b.z)};hi={double(-a.x),double(b.y),double(-a.z)};means();buttons();spread();}

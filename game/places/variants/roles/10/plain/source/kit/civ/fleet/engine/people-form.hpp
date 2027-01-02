@@ -31,16 +31,16 @@
 #endif
 namespace civ::life {
 // Heads are kept for good, one for each face and age. While `headsAsked` is set, a maker on this thread only notes which head it needs.
-struct HeadNeed {std::pair<unsigned,int> key;Who who;};
-struct HeadShelf {std::map<std::pair<unsigned,int>,std::unique_ptr<Head>> made;std::mutex one;};
+struct HeadNeed {std::array<float,18> key;Who who;};
+struct HeadShelf {std::map<std::array<float,18>,std::unique_ptr<Head>> made;std::mutex one;};
 inline HeadShelf& headShelf(){static HeadShelf s;return s;}
 inline thread_local std::vector<HeadNeed>* headsAsked=nullptr;
 // make(i) for i below n calls makers. The heads they need are made side by side; of several who share one, the first in the list gives it its shape, as when they are made one after the other.
 template<class Make> void warmHeads(size_t n,Make make){
     std::vector<std::vector<HeadNeed>> need(n);const auto each=[](size_t m,auto work){std::atomic<size_t> next{0};const auto run=[&]{for(size_t i;(i=next.fetch_add(1))<m;)work(i);};std::vector<std::thread> crew;for(size_t k=1;k<std::min<size_t>({m,8,std::max(1u,std::thread::hardware_concurrency())});++k)crew.emplace_back(run);run();for(auto& t:crew)t.join();};
     each(n,[&](size_t i){headsAsked=&need[i];make(i);headsAsked=nullptr;});
-    HeadShelf& shelf=headShelf();std::map<std::pair<unsigned,int>,const Who*> first;for(const auto& l:need)for(const HeadNeed& q:l)if(!shelf.made.count(q.key))first.emplace(q.key,&q.who);
-    std::vector<std::pair<std::pair<unsigned,int>,const Who*>> list(first.begin(),first.end());std::vector<std::unique_ptr<Head>> head(list.size());each(list.size(),[&](size_t i){head[i]=std::make_unique<Head>(*list[i].second);});
+    HeadShelf& shelf=headShelf();std::map<std::array<float,18>,const Who*> first;for(const auto& l:need)for(const HeadNeed& q:l)if(!shelf.made.count(q.key))first.emplace(q.key,&q.who);
+    std::vector<std::pair<std::array<float,18>,const Who*>> list(first.begin(),first.end());std::vector<std::unique_ptr<Head>> head(list.size());each(list.size(),[&](size_t i){head[i]=std::make_unique<Head>(*list[i].second);});
     {std::lock_guard<std::mutex> hold(shelf.one);for(size_t i=0;i<list.size();++i){auto& h=shelf.made[list[i].first];if(!h)h=std::move(head[i]);}}
 }
 struct Passing final : civcity::FarForm {
@@ -54,7 +54,7 @@ struct Passing final : civcity::FarForm {
     Passing(const Passing&)=delete;                                               // fast points into q
     explicit Passing(Passer p,V move={0,0,0},bool baked=true):q(std::move(p)),fast(q.f),shift(move){
         // PEOPLE_HEAD=0: the old head from simple shapes (no baking, .4 s less a person). PEOPLE_GREY=1: without hair and colour. Baked here, in the maker, before any thread draws.
-        if(const char* e=std::getenv("PEOPLE_HEAD");baked&&!(e&&*e=='0')){const std::pair<unsigned,int> key{q.p.w.seed,int(q.p.w.age*64)};if(headsAsked)headsAsked->push_back({key,q.p.w});else{HeadShelf& shelf=headShelf();std::lock_guard<std::mutex> hold(shelf.one);auto& h=shelf.made[key];      // the age belongs to it: roles give the same seed other ages
+        if(const char* e=std::getenv("PEOPLE_HEAD");baked&&!(e&&*e=='0')){const std::array<float,18> key=Net::from(q.p.w);if(headsAsked)headsAsked->push_back({key,q.p.w});else{HeadShelf& shelf=headShelf();std::lock_guard<std::mutex> hold(shelf.one);auto& h=shelf.made[key];      // everything the head is made from: seed and age alone do not say it
         if(!h)h=std::make_unique<Head>(q.p.w);q.p.skin=h.get();}}
         if(on("PEOPLE_GREY")){q.p.grey=true;q.p.w.hair=Shaved;q.p.w.beard=0;q.p.w.cap=false;}
         V a,b;q.f.box(a,b);a=a+shift;b=b+shift;lo={double(-b.x),double(a.y),double(-b.z)};hi={double(-a.x),double(b.y),double(-a.z)};means();buttons();spread();}

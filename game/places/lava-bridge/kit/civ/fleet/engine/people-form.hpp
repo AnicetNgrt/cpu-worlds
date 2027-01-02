@@ -8,6 +8,7 @@
 #include "shape.hpp"
 #include "quick-light.hpp"
 #include "rays.hpp"
+#include <array>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -32,7 +33,7 @@ struct Passing final : civcity::FarForm {
     Passing(const Passing&)=delete;                                               // fast points into q
     explicit Passing(Passer p,V move={0,0,0}):q(std::move(p)),fast(q.f),shift(move){
         // PEOPLE_HEAD=0: the old head from simple shapes (no baking, .4 s less a person). PEOPLE_GREY=1: without hair and colour. Baked here, in the maker, before any thread draws.
-        if(const char* e=std::getenv("PEOPLE_HEAD");!(e&&*e=='0')){struct Slot {std::once_flag once;std::unique_ptr<Head> head;};static std::map<unsigned,Slot> made;static std::mutex one;Slot* h;{std::lock_guard<std::mutex> hold(one);h=&made[q.p.w.seed];}std::call_once(h->once,[&]{h->head=std::make_unique<Head>(q.p.w);});q.p.skin=h->head.get();}      // the lock only finds the place, so several people can be modelled at once
+        if(const char* e=std::getenv("PEOPLE_HEAD");!(e&&*e=='0')){struct Slot {std::once_flag once;std::unique_ptr<Head> head;};static std::map<std::array<float,18>,Slot> made;static std::mutex one;Slot* h;{std::lock_guard<std::mutex> hold(one);h=&made[Net::from(q.p.w)];}std::call_once(h->once,[&]{h->head=std::make_unique<Head>(q.p.w);});q.p.skin=h->head.get();}      // the lock only finds the place, so several people can be modelled at once
         if(on("PEOPLE_GREY")){q.p.grey=true;q.p.w.hair=Shaved;q.p.w.beard=0;q.p.w.cap=false;}
         V a,b;q.f.box(a,b);a=a+shift;b=b+shift;lo={double(-b.x),double(a.y),double(-b.z)};hi={double(-a.x),double(b.y),double(-a.z)};means();buttons();spread();}
     static bool on(const char* name){const char* e=std::getenv(name);return e&&*e=='1';}

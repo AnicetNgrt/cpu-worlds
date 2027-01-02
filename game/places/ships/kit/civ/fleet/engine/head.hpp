@@ -5,6 +5,7 @@
 // head, in 1 mm cells for the face. People differ by shifts of the same points. Head frame of people.hpp: x to the right, y up, face along -z; metres.
 #include "people.hpp"
 #include "lanes.hpp"
+#include <array>
 #include <vector>
 #include "head-store.hpp"
 namespace civ::life {
@@ -47,6 +48,8 @@ struct Net {
     // Widest half, its place and the back of the head at a height, millimetres.
     static V round(float y){static const float K[13][4]={{119,3,12,16},{107,43,13,67},{91,61,13,86.5f},{74,70.5f,13,97},{54,74.5f,12,103},{38,75.5f,12,105},{20,75.5f,13,105},{0,73,15,100},{-20,69.5f,17,91},{-40,64.5f,18,79},{-60,60,17,69},{-90,57,14,61},{-135,55,10,57}};
         int i=0;while(i<11&&y<K[i+1][0])++i;const float t=sat((K[i][0]-y)/(K[i][0]-K[i+1][0]));return {mix(K[i][1],K[i+1][1],t),mix(K[i][2],K[i+1][2],t),mix(K[i][3],K[i+1][3],t)};}
+    // Everything the net is made from. A new value used below belongs in here too.
+    static std::array<float,18> from(const Who& w){return {w.age,w.shape,w.full,w.mood,w.fold,w.bridge,w.noseL,w.noseW,w.jaw,w.chin,w.lip,w.eye,w.gap,w.brow,w.cheek,w.slant,w.crook,0.f};}
     explicit Net(const Who& w){
         static const float turn[13]={0,8,16,25,34,45,57,73,83,96,125,153,180},back[31]={92,74,54,38,28,20,14,11,9,7.5f,6,4.5f,3,-2,-8,-15,-22,-29,-35,-42,-48,-53,-58,-63,-69,-76,-84,-92,-99,-107,-116};
         const auto f=face();const float man=1-(w.shape+1)/2,old=ease(45,80,w.age),fat=w.full,kid=w.young();
