@@ -105,6 +105,16 @@ This takes out about half of the loss. In 149 C++ runs on 16 flights, compared w
 
 Quiet runs of one flight still differ by 13% (one standard deviation). That is why languages are compared in pairs on one VM.
 
+## Rare blots, cause found for the towns only
+
+C++ drew 7 wrong spots in 92,250 runs until 2 January 2027, each in one picture and gone when drawn again. All were in flights with the 22 towns of Pelagos, and 6 of the 9 seen in any language were in picture 1, 29 or 30. So that nobody looks there again:
+
+- **Found:** those in the flights over the lava bridge were the faces of people: a stored face did not know everything it was made from, so the first to ask decided. Repaired on 2 January.
+- **Not it, by the queue's records:** one bad host or processor, the flight before, high memory, the resting eye, late records of weather, ice or sea.
+- **Not it, by test, pictures equal:** town memory moved to disk every second (4 flights, 120 pictures), new memory full of junk, helpers handed out at random (7 flights, 91 pictures each), kept shade (240,000) and stone columns (20,000) worked out again.
+- **Read and found sound, so less sure:** the stores and keys of plants, grass, trees, ground rows, stones, snow, craters, rivers, lakes, coast, ice, clouds and their shadows, lamps, light of sky and planets.
+- **The one kept whole**, drift-watershed-forest picture 3: 28 pixels on eight tufts of grass, up to 16 of 255. Equal pictures with one town came from tiles in reverse and in three random orders, one thread, pieces of 8 rows, and 1,750 small pictures with 48 threads on 16 cores.
+
 ## The page
 
 The queue serves the files of `page/` at `/page/`, with `data.json` and `videos/` beside them. The dashboard passes `/compiler-race/` on to it.

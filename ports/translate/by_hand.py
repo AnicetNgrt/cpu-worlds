@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Which parts that were written by hand still stand for the game's code of today. See ../SPEED.md.
 
-  ports/translate/by_hand.py odin                   every line of ports/odin/by-hand/parts.tsv: valid, STALE or GONE
+  ports/translate/by_hand.py blood                  every line of ports/blood/by-hand/parts.tsv: valid, STALE or GONE
   ports/translate/by_hand.py --hash UNIT FUNCTION   the line for parts.tsv, for today's code
   ports/translate/by_hand.py --find UNIT WORDS      functions whose C++ name has all these words, the longest first
   ports/translate/by_hand.py --show UNIT FUNCTION   what the function reaches, with today's names

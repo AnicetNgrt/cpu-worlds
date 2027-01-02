@@ -11,12 +11,11 @@ ports/odin/build.sh OUT        # OUT/player and OUT/worker.json, run like the C+
 | `install.sh` | The compiler, with its checksum |
 | `build.py` | Runs [`../translate`](../translate/README.md), writes Odin, compiles about 1,600 files at once and links them. Only what changed is compiled again |
 | `emit.py` | One function of the stream as one Odin procedure: registers are variables, lanes are `#simd`, jumps are labelled blocks and loops |
-| `by-hand/` | Parts written by hand in Odin, see below |
 | `stack.c` | 32 MB of stack for each thread, as in the C++ program |
 
 The whole renderer runs in Odin, also the part that is written in Rattle for the live game. The bridges beside it, in C++, only reach the operating system and the C and C++ libraries.
 
-**Parts by hand.** `by-hand/` is one package. `parts.tsv` names for each part the unit, the C++ function and the hash of the code it was written for, see [`by_hand.py`](../translate/by_hand.py). `build.py` leaves that function out of the translation and links the part in its place; if the game's code has changed, it says STALE and takes the translated function again. A line `// uses ALIAS UNIT C++NAME` gives a part a function or a table of the game under the name ALIAS.
+Odin has no parts written by hand. The walk through a town's tree of boxes was one; the game now does the same itself.
 
 **Limits and traps**
 
