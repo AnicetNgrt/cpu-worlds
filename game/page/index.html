@@ -90,30 +90,32 @@
             <svg aria-hidden="true"><use href="#runGraph"/></svg><span class="wide">Log</span><i hidden></i>
           </button>
           <button data-panel="cluster" aria-controls="inspector" aria-expanded="false" title="Cluster view (G)" aria-label="Cluster view"><svg><use href="#grid"/></svg><span class="wide">CPUs</span></button>
-          <button data-panel="help" title="Flight controls (?)" aria-label="Flight controls"><svg><use href="#key"/></svg></button>
+          <button data-panel="help" title="Menu and flight controls (?)" aria-label="Menu and flight controls"><svg><use href="#key"/></svg><span class="menuText">Menu</span></button>
           <button id="full" title="Fullscreen (F)" aria-label="Fullscreen"><svg><use href="#fullscreen"/></svg></button>
         </nav>
       </header>
-      <div id="foot">
-        <div id="telemetry">
-          <div class="cap" id="mode">Free flight</div>
-          <div id="velocity"><span id="speed">0</span> <small id="speedUnit">km/s</small><small id="clearance" hidden></small></div>
-          <span id="degrees" aria-label="Heading">000°</span>
+      <div id="instruments">
+        <div id="toast" role="status" hidden></div>
+        <div id="touch">
+          <div id="stick" role="button" aria-label="Drag to fly"><svg><use href="#up"/></svg><i></i><svg><use href="#down"/></svg></div>
+          <div class="lift">
+            <button data-thrust="Space" aria-label="Ascend"><svg><use href="#up"/></svg></button>
+            <button data-thrust="KeyC" aria-label="Descend"><svg><use href="#down"/></svg></button>
+          </div>
+          <button data-thrust="ShiftLeft" aria-label="Boost"><svg><use href="#boost"/></svg></button>
         </div>
-        <div id="routes">
-          <button id="dive" title="Dive through Aurelia’s rings (B)" hidden><svg><use href="#planet"/></svg><span>Rings</span></button>
-          <button id="descend" title="Fly to the nearest surface (L)" hidden><svg><use href="#surface"/></svg><span>Surface</span></button>
+        <div id="foot">
+          <div id="telemetry">
+            <div class="cap" id="mode">Free flight</div>
+            <div id="velocity"><span id="speed">0</span> <small id="speedUnit">km/s</small><small id="clearance" hidden></small></div>
+            <span id="degrees" aria-label="Heading">000°</span>
+          </div>
+          <div id="routes">
+            <button id="dive" title="Dive through Aurelia’s rings (B)" hidden><svg><use href="#planet"/></svg><span>Rings</span></button>
+            <button id="descend" title="Fly to the nearest surface (L)" hidden><svg><use href="#surface"/></svg><span>Surface</span></button>
+          </div>
         </div>
       </div>
-      <div id="touch">
-        <div id="stick" role="button" aria-label="Drag to fly"><svg><use href="#up"/></svg><i></i><svg><use href="#down"/></svg></div>
-        <div class="lift">
-          <button data-thrust="Space" aria-label="Ascend"><svg><use href="#up"/></svg></button>
-          <button data-thrust="KeyC" aria-label="Descend"><svg><use href="#down"/></svg></button>
-        </div>
-        <button data-thrust="ShiftLeft" aria-label="Boost"><svg><use href="#boost"/></svg></button>
-      </div>
-      <div id="toast" role="status" hidden></div>
       <button id="leaveRetry" type="button" hidden>Stop replay <kbd>Esc</kbd></button>
       <aside id="panel" aria-labelledby="title" hidden>
         <div class="panel-top"><h1 id="title"></h1><button id="exit" title="Close (Esc)" aria-label="Close panel"><svg><use href="#close"/></svg></button></div>
@@ -177,6 +179,10 @@
         <section id="destinations" hidden>
           <div id="newPlaces">
             <div class="searchBox"><svg aria-hidden="true"><use href="#search"/></svg><input id="findPlace" type="text" inputmode="search" placeholder="Search all worlds" aria-label="Search destinations" autocomplete="off" spellcheck="false"><button id="clearSearch" aria-label="Clear search" hidden><svg aria-hidden="true"><use href="#close"/></svg></button></div>
+            <div id="routeFilters">
+              <select id="filterWorld" aria-label="World"></select>
+              <select id="filterKind" aria-label="Destination type"></select>
+            </div>
             <div id="worlds" aria-label="World" role="group"></div>
             <div id="kinds" aria-label="Destination type" role="group"></div>
             <div id="results"></div>
@@ -198,7 +204,11 @@
         </section>
         <section id="help" hidden>
           <button data-panel="destinations" class="row"><svg><use href="#nav"/></svg>Destinations &amp; shortcuts<kbd>M</kbd></button>
-          <div class="touch-help">Drag the left stick to fly. Swipe the view to look. Tap a planet to approach it. With the HUD hidden or the machine map open, tap anywhere to return.</div>
+          <div class="moreTools">
+            <button data-panel="crew"><svg><use href="#pilot"/></svg>Pilots</button>
+            <button data-panel="cluster"><svg><use href="#grid"/></svg>CPUs</button>
+          </div>
+          <div class="touch-help">Drag the stick to fly. Swipe with your other thumb to look. Tap a planet label to travel. Tap the view to restore a hidden HUD.</div>
           <dl id="commands">
             <dt>Look around</dt><dd>Drag or <kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd></dd>
             <dt>Fly &amp; strafe</dt><dd><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dd>
@@ -214,11 +224,11 @@
             <dt>Pilots &amp; cluster</dt><dd><kbd>P</kbd><kbd>G</kbd></dd>
             <dt>Hide HUD &amp; fullscreen</dt><dd><kbd>H</kbd><kbd>F</kbd></dd>
           </dl>
-          <p>Hold thrust to build speed. Flight assist slows a direct approach and lets you skim alongside. Click a planet label to travel there. Look around during travel. Use thrust to take over.</p>
-          <p id="dayNote" hidden>The sun cycles daylight speed for everyone. Press 0 to reset it.</p>
+          <p class="keyHelp">Hold thrust to build speed. Flight assist slows a direct approach and lets you skim alongside. Click a planet label to travel there. Look around during travel. Use thrust to take over.</p>
+          <p id="dayNote" hidden>Tap the sun to change daylight speed for everyone.<span class="keyHelp"> Press 0 to reset it.</span></p>
           <button id="names" class="row" aria-pressed="true"><svg><use href="#planet"/></svg>Destination labels<kbd>N</kbd><i class="switch"></i></button>
           <button id="level" class="row" aria-pressed="true"><svg><use href="#surface"/></svg>Flight assist &amp; auto-level<kbd>Z</kbd><i class="switch"></i></button>
-          <button class="row" data-panel="paint">Pixel art<kbd>F7</kbd></button>
+          <button class="row" data-panel="paint"><svg><use href="#pixels"/></svg>Pixel art<kbd>F7</kbd></button>
           <button class="row" data-panel="runs" aria-controls="panel"><svg aria-hidden="true"><use href="#runGraph"/></svg>Flight log<kbd>Shift + F6</kbd></button>
           <button id="fullHelp" class="row"><svg><use href="#fullscreen"/></svg>Toggle fullscreen<kbd>F</kbd></button>
           <button id="hide" class="row"><svg><use href="#eye"/></svg>Hide HUD<kbd>H</kbd></button>

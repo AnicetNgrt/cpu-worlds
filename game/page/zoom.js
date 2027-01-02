@@ -347,10 +347,10 @@ function create(host){
       const b=doc.createElement('button')
       b.id='glassButton';b.type='button'
       b.setAttribute('aria-label','Binoculars');b.setAttribute('aria-pressed','false')
-      b.innerHTML='<svg aria-hidden="true"><use href="#zoom"/></svg><small>Zoom</small>'
+      b.innerHTML='<svg aria-hidden="true"><use href="#zoom"/></svg>'
       b.onclick=()=>up?lower():raise()
       b.title='Binoculars'
-      touch.append(b);ui.added.push(b);ui.button=b;ui.power=b.querySelector('small')
+      touch.append(b);ui.added.push(b);ui.button=b
     }
     const nav=doc.querySelector?.('header nav')
     if(nav&&typeof nav.prepend==='function'){
@@ -380,7 +380,7 @@ function create(host){
     const help=doc.querySelector?.('.touch-help')
     if(help){
       const tip=doc.createElement('span')
-      tip.textContent=' Spread two fingers to zoom in, pinch to zoom out, or tap Zoom.'
+      tip.textContent=' Pinch or spread two fingers on the scenery to zoom, or tap the binoculars.'
       help.append(tip);ui.added.push(tip)
     }
     const level=doc.getElementById('level')
@@ -388,7 +388,7 @@ function create(host){
       const b=doc.createElement('button')
       b.id='glassCalm';b.className='row';b.type='button'
       b.setAttribute('aria-pressed',String(calm))
-      b.innerHTML='Calm zoom, less motion<i class="switch"></i>'
+      b.innerHTML='<svg><use href="#zoom"/></svg>Calm zoom, less motion<i class="switch"></i>'
       b.onclick=()=>{calm=!calm;b.setAttribute('aria-pressed',String(calm))}
       level.after(b);ui.added.push(b)
     }
@@ -417,7 +417,6 @@ function create(host){
     // Calm: the flight between far magnifications happens behind a dark lens.
     const away=calm&&Math.abs(Math.log2(shown/g))>1
     if(ui.away!==away){ui.away=away;ui.veil.style.opacity=away?'1':'0'}
-    if(ui.power)put(ui.power,up?format(shown):'Zoom')
     if(!visible)return
     target(g)
     ui.mark.style.left=(100*Math.min(1,top?Math.log2(shown)/top:0)).toFixed(2)+'%'

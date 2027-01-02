@@ -2,6 +2,7 @@
 // Buttons retain their site IDs even while filtered (also used by test pilots).
 window.periSites=({$,icon,control,releaseAll,setPanel,setDestination,toast,near})=>{
   const search=$('findPlace'),results=$('results'),worlds=$('worlds'),kinds=$('kinds')
+  const filterWorld=$('filterWorld'),filterKind=$('filterKind')
   const plain=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[-_]/g,' ')
   const symbols={Flight:'nav',Nature:'tree',Places:'skyline',Space:'ship'}
   const shortcuts={shore:'U',forest:'V'},mapped=new Map()
@@ -19,17 +20,20 @@ window.periSites=({$,icon,control,releaseAll,setPanel,setDestination,toast,near}
     if(shortcut){const key=document.createElement('kbd');key.textContent=shortcut;b.append(key)}
     return {name,body,type,b,shortcut,key:plain([name,body,type,extra].join(' '))}
   }
-  function filters(root,values,current,choose){
+  function filters(root,picker,values,choose){
+    function apply(id){search.value='';choose(id);show()}
+    picker.replaceChildren(...values.map(([id,label])=>new Option(id?label:root===worlds?'All worlds':'All types',id??'')))
+    picker.onchange=()=>apply(values[picker.selectedIndex][0])
     root.replaceChildren(...values.map(([id,label])=>{
-      const b=button(label,()=>{search.value='';choose(id);show()})
-      b.dataset.value=id??'';b.setAttribute('aria-pressed',String(id===current))
+      const b=button(label,()=>apply(id))
+      b.dataset.value=id??''
       return b
     }))
   }
   function rebuild(){
     const names=bodies.filter(b=>!b.reference)
-    filters(worlds,[[null,'System'],...names.map(b=>[b.name,b.name])],world,w=>world=w)
-    filters(kinds,[['','All'],...Object.keys(symbols).map(k=>[k,k])],kind,k=>kind=k)
+    filters(worlds,filterWorld,[[null,'System'],...names.map(b=>[b.name,b.name])],w=>world=w)
+    filters(kinds,filterKind,[['','All'],...Object.keys(symbols).map(k=>[k,k])],k=>kind=k)
     mapped.clear()
     const places=sites.flatMap(s=>{
       const body=bodies.find(b=>b.id===s.body&&!b.reference)
@@ -61,8 +65,10 @@ window.periSites=({$,icon,control,releaseAll,setPanel,setDestination,toast,near}
   function show(){
     const query=plain(search.value.trim()),words=query?query.split(/\s+/):[]
     $('clearSearch').hidden=!query
-    for(const [root,value] of [[worlds,world],[kinds,kind]])for(const b of root.children)
-      b.setAttribute('aria-pressed',String(b.dataset.value===String(query?'':value??'')))
+    for(const [root,picker,value] of [[worlds,filterWorld,world],[kinds,filterKind,kind]]){
+      picker.value=query?'':value??''
+      for(const b of root.children)b.setAttribute('aria-pressed',String(b.dataset.value===picker.value))
+    }
     for(const [i,r] of rows.entries()){
       r.b.id='destination-'+i
       r.b.hidden=query?!words.every(w=>r.key.includes(w)):!!(world&&r.body!==world||kind&&r.type!==kind)

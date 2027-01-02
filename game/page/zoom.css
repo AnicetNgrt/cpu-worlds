@@ -8,14 +8,15 @@
 #glass .field:after{top:-6px;bottom:-6px;left:50%;width:1px;border-width:5px 0}
 #glass .read{position:absolute;inset:auto 0 34px;margin:auto;width:min(144px,72%);text-align:center;background:var(--dark);color:var(--light);padding:2px 6px}
 #glass .read small{display:block;min-height:14px}
-#glass .scale{position:relative;height:16px;margin:4px 3px 0;border-top:1px solid var(--light)}
+#glass .scale{position:relative;height:16px;margin:4px 9px 0;border-top:1px solid var(--light)}
 #glass .scale span{position:absolute;display:flex;justify-content:center;width:0;padding-top:3px}
 #glass .scale span:before{content:"";position:absolute;top:0;width:1px;height:3px;background:var(--light)}
 #glass .scale i{position:absolute;top:-3px;width:3px;height:5px;margin-left:-1px;background:var(--light)}
 #glassNote{z-index:4;bottom:28%;pointer-events:none}
-#touch #glassButton{flex-direction:column;gap:0}
 main.glassUp #hud,main.glassUp #unhide{z-index:3}
 #hud>.reticle{opacity:calc(1 - var(--ocular,0))}
 main:has(aside:not([hidden])) #glass .read{visibility:hidden}
 @media(pointer:coarse){#glass .read{bottom:100px}}
 .narrow #glass .read{bottom:142px}
+.short #glass .read{top:var(--tools);bottom:auto;width:fit-content}
+.short #glass .scale,#glass .read small:empty{display:none}

@@ -2607,7 +2607,7 @@ function dock(open){
   if(!open)cancelInspector();
   inspecting=open;
   $('inspector').hidden=$('cluster').hidden=!open;
-  document.querySelector('[data-panel=cluster]').setAttribute('aria-expanded',open);
+  for(const b of all('[data-panel=cluster]')) b.setAttribute('aria-expanded',open);
   if(open){
     setPanel();releaseAll();$('cluster').scrollTop=0;
     $('clusterExit').focus({preventScroll:true});
@@ -3000,7 +3000,7 @@ window.addEventListener('keydown',e=>{
   }
 },true);
 window.addEventListener('keydown',e=>{
-  if(e.defaultPrevented)return;
+  if(e.defaultPrevented||e.target.matches?.('select')&&e.code!=='Escape')return;
   if(e.code==='Escape'&&!panel&&runs.stop()){e.preventDefault();return}
   if(daylight?.key(e))return;
   if(e.metaKey||e.altKey||e.ctrlKey&&!movement.has(e.code)) return;
@@ -3233,6 +3233,10 @@ function project(f){
   const width=$('hud').clientWidth,height=$('hud').clientHeight;
   const scale=Math.max(width/f.w,height/f.h);
   const focal=f.h*scale/(2*f.tanHalf);
+  const rail=$('instruments'),controls=$('stick').offsetWidth;
+  const leftEdge=rail.offsetLeft+controls+4,rightEdge=rail.offsetLeft+rail.offsetWidth-controls-4;
+  const toolbar=$('go').closest('header'),top=toolbar.offsetTop+toolbar.offsetHeight+2;
+  const railTop=rail.offsetHeight?rail.offsetTop:height,footTop=railTop+$('foot').offsetTop;
   const seen=new Set(), accepted=[];
   function label(item,peer){
     if(!peer&&item.reference)return;
@@ -3245,19 +3249,27 @@ function project(f){
     if(!peer && f.mode==='orbit' && Math.abs(x-width*.5)<40 && Math.abs(y-height*.5)<40) return;
     const habitat=!peer&&station(item);
     const radius=habitat?focal*item.radius/depth+4:0;
-    const north=habitat && x+radius>width-148 && x-radius<148;
-    const west=!north && x+radius>width-148;
+    const distance=km(dist-(item.radius||0));
+    // Console glyphs are six cells wide. Reserve the entire label, including
+    // its frame, before choosing which side of the planet can hold it.
+    const span=Math.max(item.name?.length||0,distance.length)*6+6;
+    const leftward=x+radius+span+10>width;
+    const north=habitat && leftward && x-radius<span+10;
+    const west=!north && leftward;
     if(north) y-=radius*.8;
     else x+=west?-radius:radius;
-    if(x<8||x>width-8||y<56||y>height-56) return;
-    if(accepted.some(a=>Math.abs(a.x-x)<132&&Math.abs(a.y-y)<50)) return;
+    const left=x+(north?-span/2:west?-8-span:8),right=left+span;
+    const bottom=y+(north?-8:16);
+    if(x<8||x>width-8||left<2||right>width-2||y-(north?40:16)<top||bottom>footTop-2) return;
+    if(controls&&bottom>railTop-2&&(left<leftEdge||right>rightEdge)) return;
+    if(accepted.some(a=>left<a.right+10&&right>a.left-10&&Math.abs(a.y-y)<40)) return;
     for(const body of f.bodies){
       if(!peer && body.id===item.id) continue;
       const d=sub(body.pos,f.pos),a=dot(d,delta)/dist;
       if(a>0 && a<dist && dot(d,d)-a*a<body.radius**2) return;
     }
     const key=(peer?'p':'b')+item.id;
-    accepted.push({x,y});seen.add(key);
+    accepted.push({left,right,y});seen.add(key);
     let b=markers.get(key);
     if(!b){
       b=document.createElement(peer?'div':'button');
@@ -3268,7 +3280,7 @@ function project(f){
       markers.set(key,b);
       $('markers').append(b);
     }
-    text(b.lastChild,km(dist-(item.radius||0)));
+    text(b.lastChild,distance);
     const px=Math.round(x+(north?0:west?-8:8)),py=Math.round(y-(north?8:0));
     if(b.px!==px||b.py!==py||b.west!==west||b.north!==north){
       b.px=px;b.py=py;b.west=west;b.north=north;

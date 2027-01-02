@@ -7,19 +7,38 @@ const sizes=[960,640,480,384,320,192]
 // The interface always uses the finest selectable raster. Use the same
 // cover scale as the view, down to one CSS pixel per grid point.
 const inks=window.consoleInks={}
+const touch=matchMedia('(pointer:coarse)')
+const viewport=(window.frameElement?parent:window).visualViewport
 function sizeDesk(){
   const pitch=Math.max(innerWidth,innerHeight*16/9)/sizes[0]
-  inks.scale=pitch<1?1:pitch
+  // On small touchscreens give one grid cell enough physical room for
+  // lettering. Keep at least 200 cells across for the compact controls.
+  const floor=touch.matches?Math.min(1.5,innerWidth/200,innerHeight/200):1
+  inks.scale=Math.max(1,floor,pitch)
   const root=document.documentElement
   root.style.setProperty('--scale',inks.scale)
   root.style.setProperty('--grid-w',Math.round(innerWidth/inks.scale)+'px')
   root.style.setProperty('--grid-h',Math.round(innerHeight/inks.scale)+'px')
-  root.classList.toggle('compact',innerWidth/inks.scale<460)
-  root.classList.toggle('narrow',innerWidth/inks.scale<310)
-  root.classList.toggle('short',innerHeight/inks.scale<280)
+  // Safe areas and the keyboard belong to the outer flight window.
+  const frame=window.frameElement?parent.document.documentElement:root
+  const style=getComputedStyle(frame)
+  let usable=innerWidth/inks.scale
+  for(const side of ['left','right','top','bottom']){
+    const px=parseFloat(style.getPropertyValue('--safe-'+side))||0
+    const inset=Math.max(6,Math.ceil(px/inks.scale))
+    if(side==='left'||side==='right')usable-=inset
+    root.style.setProperty('--'+side,inset+'px')
+  }
+  const visible=viewport?.scale===1?Math.min(innerHeight,viewport.height):innerHeight
+  root.style.setProperty('--available',Math.floor(visible/inks.scale)+'px')
+  root.classList.toggle('compact',usable<540)
+  root.classList.toggle('narrow',usable<324)
+  root.classList.toggle('short',visible/inks.scale<280)
 }
 sizeDesk()
 addEventListener('resize',sizeDesk)
+viewport?.addEventListener('resize',sizeDesk)
+touch.addEventListener('change',sizeDesk)
 function desktop(colors){
   // Select existing inks by linear luminance. Two-ink palettes use the
   // same foreground/background pair for the bevels as for the lettering.
