@@ -2,6 +2,7 @@
 // newest view whenever the drawing VMs have room. The finished picture comes back coded and gets its header here.
 import {performance} from 'node:perf_hooks'
 import {Dealer} from './deal.mjs'
+import {currentRetry,accepted,submitted} from './flight-retry.mjs'
 import {edgeSamples} from './pixel-size.mjs'
 import {CameraTeams} from './camera-teams.mjs'
 import {cameras,follow} from './pool.mjs'
@@ -28,21 +29,30 @@ export class Pictures{
   }
   // This is what c should see now. v: the view, group: the VMs that may draw. False: the VMs do not hold a whole world yet
   see(c,v,cfg,group,near){
+    const replay=c.refly&&currentRetry(c,v)
+    if(replay)v=replay.v
     follow(v)
     const last=c.lastView,step=last?.near===v.near?Math.hypot(...v.pos.map((x,k)=>x-last.pos[k])):Infinity
     const elsewhere=step>.3&&step>20*(c.lastStep??0) // at once 300 m away or at another world, not by flying
     c.lastView=v;c.lastStep=step
-    const camera=cameras([v]),world=stamp(group,camera,v)
+    const camera=replay?.camera??cameras([v]),world=stamp(group,camera,v)
     if(!world)return false
     c.views??=new Map();c.works??=new Set()
     this.players.set(c.stream,c)
     if(c.stops?.ids.size&&this.#elsewhere(c,v)){for(const id of c.stops.ids)this.dealer.resume(id);c.stops.ids.clear()}
     const cost=this.teams.view(c,elsewhere||last?.w!==v.w)
     const still=!c.h264||c.codec==='jpeg',n=c.views.at=(c.views.at??0)+1,most=c.vms?.wish?.[1]??this.teams.limit(c)??ANY
-    c.views.set(n,{v,still,cost})
-    this.dealer.see(stream(c,0),n,{w:v.w,h:v.h,quality:still?cfg.quality:Math.round(cfg.videoCrf*10),still,most,elsewhere,pixelSamples:v.pixelSamples,edgePercent:v.edgePercent},world,camera)
+    const options={w:v.w,h:v.h,quality:still?cfg.quality:Math.round(cfg.videoCrf*10),still,most,elsewhere,pixelSamples:v.pixelSamples,edgePercent:v.edgePercent}
+    if(replay?.options){
+      options.most=replay.options.most
+      if(still===replay.options.still)options.quality=replay.options.quality
+    }
+    const asked=now()
+    c.views.set(n,{v,still,cost,world,camera,options,asked,settings:c.log?.settings})
+    this.dealer.see(stream(c,0),n,options,world,camera)
+    submitted(c,c.refly)
     if(c.turned){c.turned=false;this.dealer.hurry(stream(c,0))}
-    if(!c.surround)return true
+    if(!c.surround||replay)return true
     look(c,v,near)
     // A few VMs are enough for the wide ones, so that they never hold up the picture itself.
     for(const [k,w] of wide(c)){
@@ -64,6 +74,8 @@ export class Pictures{
     const x=c.views.get(frame)
     if(!x)return
     x.v.frame=++c.frame;x.at=now();c.works.add(frame);pictures.begun++
+    c.log?.begun(x,frame)
+    if(x.v.retry)accepted(c,x.v)
   }
   // What this player sees brought down two VMs. He gets no pictures until he looks at something else, and is told so. Every time in a row he waits longer.
   #stopped(id){
@@ -91,6 +103,7 @@ export class Pictures{
     if(!x)return
     this.teams.drawn(x.cost,d.cpu,now())
     x.drawn=d
+    c.log?.drawn(x,d)
     mapped(c.p.id,d.areas,id=>this.cores(id),x.v.w,x.v.h)
   }
   #picture(id,frame,p){

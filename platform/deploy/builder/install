@@ -23,7 +23,8 @@ RestartSec=2
 [Install]
 WantedBy=multi-user.target
 UNIT
-for unit in "follow|Restart=always
+for unit in "profiles|Restart=always
+RestartSec=5|profiles.mjs" "follow|Restart=always
 RestartSec=1|follow.mjs link 0.6" "warm|Restart=always
 RestartSec=5|warm.mjs link" "compiles|Restart=always
 RestartSec=5|compiles.mjs" "refill|Restart=always
@@ -43,4 +44,4 @@ done
 for at in "train|*:30"; do
 printf "[Unit]\nDescription=CPU Worlds: ${at%%|*}, every hour\n[Timer]\nOnCalendar=%s\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n" "${at#*|}" | sudo tee /etc/systemd/system/cpuw-${at%%|*}.timer >/dev/null
 done
-sudo systemctl daemon-reload; sudo systemctl enable -q cpuw-builder cpuw-follow cpuw-warm cpuw-compiles cpuw-refill; sudo systemctl restart cpuw-builder; sudo systemctl start cpuw-follow cpuw-warm cpuw-compiles cpuw-refill; sleep 1; systemctl is-active cpuw-builder cpuw-follow cpuw-warm cpuw-compiles cpuw-refill'
+sudo systemctl daemon-reload; sudo systemctl enable -q cpuw-builder cpuw-follow cpuw-warm cpuw-compiles cpuw-refill cpuw-profiles; sudo systemctl restart cpuw-builder; sudo systemctl start cpuw-follow cpuw-warm cpuw-compiles cpuw-refill cpuw-profiles; sleep 1; systemctl is-active cpuw-builder cpuw-follow cpuw-warm cpuw-compiles cpuw-refill cpuw-profiles'

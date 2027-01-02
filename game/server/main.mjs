@@ -1,5 +1,9 @@
 import './maps.mjs' // first of all: it ends a gateway that lacks a map
 import {lastLines} from './lines.mjs'      // first of all: from here on no log line holds up the game
+import {Flight,sendNote} from './flight-log.mjs'
+import {download} from './flight-store.mjs'
+import {profileState,second as sampleGame,updateSampling} from './flight-profile.mjs'
+import {startRetry,stopRetry,readyRetry,watchRetry} from './flight-retry.mjs'
 import {requestPixels,raster} from './pixel-size.mjs'
 import {everyone,both} from './helpers.mjs'
 import {attachSolvers,solverStats,alignSolvers,streetState} from './solverbus.mjs'
@@ -54,6 +58,7 @@ function configure(initial=false){
     if(!scoped&&localUpdates())for(const n of everyone(nodes)){followIce(n);followTrack(n)}
     scopeUpdates(scoped)
     cfg=next
+    if(!initial)for(const c of pilots)c.log?.add('config',{config:cfg})
     console.log('Config',cfg)
   }catch(e){
     if(initial&&(retirement||e instanceof ProfileError))throw e
@@ -108,6 +113,7 @@ const server=http.createServer((req,res)=>{
   if(page(req,res,cfg.version))return
   guard(res)
   const path=req.url.split('?')[0]
+  if(path==='/flight-trace')return void download(req,res)
   if(path==='/fleet'){
     res.setHeader('Content-Type','application/json')
     const recent=[...fleet.values()].filter(x=>Date.now()-x.at<1400),snapshot={at:Date.now(),frames:recent.map(x=>x.frame).sort((a,b)=>a.me-b.me)}
@@ -141,7 +147,7 @@ const server=http.createServer((req,res)=>{
   if(path==='/health'){
     res.setHeader('Content-Type','application/json')
     const streams=live().map(c=>({fps:c.fps,format:c.h264&&c.codec!=='jpeg'?'video':'jpeg',ack:Math.round(c.ackDelay||0),capacity:capacity(c),inFlight:c.outstanding.length,drawing:c.works?.size??0,elastic:{active:c.drew?.size??0,team:show.teams.limit(c),ms:Math.round(c.drawMs??0)},client:c.client,player:c.socket.player,...(c.socket.robot?{robot:true}:{}),sinceShown:c.wholeAt?Math.round(now()-c.wholeAt):null,sendPeak:Math.max(...c.sendPeaks)}))
-    return res.end(JSON.stringify({version:cfg.version,landing,pictures,drawing:{...show.health(),lost:gone.count,held:held()},retirement,dayClock:daylight.state(),handoff:transfer?.info(),world:worldReport(),solvers:solverStats(),gravity:orbitStats(),ice:iceStats(),batch,pilots:pilots.size,reserved:people.reserved,streams,
+    return res.end(JSON.stringify({version:cfg.version,profiling:profileState(),landing,pictures,drawing:{...show.health(),lost:gone.count,held:held()},retirement,dayClock:daylight.state(),handoff:transfer?.info(),world:worldReport(),solvers:solverStats(),gravity:orbitStats(),ice:iceStats(),batch,pilots:pilots.size,reserved:people.reserved,streams,
       connected:[...both(nodes).values()].sort((a,b)=>a.id-b.id).map(n=>({id:n.id,cores:n.cores,syncing:!!n.syncing,solver:!!n.solving,fields:n.activeFields,path:travel(n,now())})),
       // Those that get pieces now. delayMs: how far away each is. oldest: ms since it got the piece that it has owed longest
       nodes:show.health().vms.map(({vm:id,cores,load,oldest})=>{const n=both(nodes).get(id),path=n&&travel(n,now());return {id,cores,load,oldest,path,delayMs:Math.round(path?.ms??0)}})}))
@@ -186,6 +192,8 @@ function join(socket,origin,restored,pause=false,returning=false){
     if(code===1000||code===1001)c.departing=true
     pilots.delete(c)
     endVisit(c,code)
+    if(c.refly)stopRetry(c,'Disconnected')
+    c.log?.end(code)
     if(c.triedCells&&globalThis.periPilotTrial?.id===p.id)globalThis.periPilotTrial=null
     watch(p.id,null)
     daylight.drop(c)
@@ -201,6 +209,18 @@ function join(socket,origin,restored,pause=false,returning=false){
     try{msg=JSON.parse(data)}catch{return}
     if(!msg||typeof msg!=='object')return
     if(transfer?.packet(c,msg)||c.departing)return
+    if(msg.flightLog&&typeof msg.flightLog==='object'){
+      const m=msg.flightLog
+      if(!c.log&&typeof m.book==='string'&&/^[a-f0-9]{48}$/.test(m.book)){
+        c.log=new Flight(c,m,cfg,flightWorld())
+      }else if(c.log){
+        if(m.retry)void startRetry(c,m)
+        else if(m.stop)stopRetry(c)
+        else c.log.message(m).catch(()=>sendNote(c,{error:'Could not read the recording.'}))
+      }
+      return
+    }
+    c.log?.input(msg,step)
     if(msg.depart===true){c.departing=true;control(p,{pause:true});socket.close(1000);return}
     if(msg.recovery===1)people.issue(c)
     if(msg.loadMap!==undefined)watch(p.id,msg.loadMap===1?m=>{if(socket.readyState===1&&socket.bufferedAmount<65536)socket.send(JSON.stringify(m))}:null)
@@ -240,6 +260,7 @@ function join(socket,origin,restored,pause=false,returning=false){
         show.key(c)
       }
       c.pause=msg.pause
+      if(c.log)updateSampling()
       if(c.pause)visits.hidden(c)
     }
     acknowledge(c,msg)
@@ -273,6 +294,7 @@ setInterval(()=>{
   daylight.tick()
   for(const c of pilots){
     c.count=0
+    if(c.refly)watchRetry(c)
     c.sendPeaks.pop();c.sendPeaks.unshift(0)
     if(now()-c.pong>25000)c.socket.terminate()
     else if(now()-c.pong>7000)c.socket.ping()
@@ -329,6 +351,7 @@ function send(c,v,images){
   if(output.bufferedAmount>c.sendPeaks[0])c.sendPeaks[0]=output.bufferedAmount
   // One message in several parts: a copy of every picture to join them kept the memory clean-up of a gateway with six players busy, 1.3 cores instead of .5.
   const parts=[Buffer.concat([len,meta]),...images].filter(b=>b.length)
+  c.log?.sent(v,parts.reduce((s,b)=>s+b.length,0))
   parts.forEach((b,k)=>output.send(b,{binary:true,compress:false,fin:k===parts.length-1}))
   duet.observe(c,v,t)
   fleet.set(v.me,{at:Date.now(),frame:{frame:v.frame,batch:v.batch,me:v.me,w:v.w,h:v.h,ms:v.ms,native:!!v.native,strips:v.strips,workers:v.workers.map(w=>({...w,players:w.players.map(({name,...p})=>p)}))}})
@@ -380,6 +403,7 @@ function schedule(){
         if(c.showSavedPose&&!c.frame&&!c.pause)continue
         const p=c.p
         tick(p,STEP/1000,players.filter(q=>q!==p),instant)
+        if(c.log&&!c.pause)c.log.tick(step,p,axes(p))
       }
     }
     for(const c of clients){
@@ -392,7 +416,7 @@ function schedule(){
   const group=drawing()
   for(const n of group)sendToDealer(n,dealerPort)
   if(!clients.length||!group.length||time-lastStart<1000/cfg.fps-.4)return
-  const ready=clients.filter(c=>!opening(c,time)&&visible(c)&&c.socket.bufferedAmount<5e5&&(occupied(c)<capacity(c)||c.turned||time-c.ackAt>patience(c)))
+  const ready=clients.filter(c=>!opening(c,time)&&visible(c)&&(!c.refly||readyRetry(c,time))&&c.socket.bufferedAmount<5e5&&(occupied(c)<capacity(c)||c.turned||time-c.ackAt>patience(c)))
   if(!ready.length)return
   // Carry fractional timer error into the next tick without catch-up bursts.
   lastStart=Math.max(time-1.6,lastStart+1000/cfg.fps)
@@ -407,6 +431,12 @@ function schedule(){
   }
 }
 setInterval(schedule,2)
+setInterval(()=>{
+  if(![...pilots].some(c=>c.log))return
+  sampleGame({at:Date.now(),step,batch,pilots:pilots.size,daylight:daylight.state(),pictures:{...pictures},
+    dealer:show.report,weather:worldReport(),solvers:solverStats(),orbit:orbitStats(),ice:iceStats(),
+    vms:[...both(nodes).values()].map(n=>({id:n.id,cores:n.cores,fields:n.activeFields,syncing:n.syncing,link:travel(n,now())}))})
+},1000).unref()
 setInterval(()=>tellMachines(pilots,drawing(),cores),250)
 if(process.env.PERI_SIM==='1')climate(nodes,9445+beside)
 if(cfg.mechanics){mechanics(nodes);enableBinary(orbitObjects)}

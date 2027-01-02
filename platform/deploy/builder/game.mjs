@@ -456,7 +456,7 @@ async function gatewayOn(a, slot, s, at) {
   await sync(GAME + '/settings', a, at, '--delete');
   await sync(BUILT + '/deal', a, at);
   await sync(GAME + '/config.json', a, at);
-  await put(a, at + '/env', settings('gateway', {PERI_PORTS: s, PORT: 8101 + slot, PERI_LISTEN: front, PERI_BESIDE: [...SLOTS.filter(o => o !== slot).map(o => `${FULL}/slot${o}`), FULL + '/live'].join(':') /* live: a copy of the old game's places while players move */}));
+  await put(a, at + '/env', settings('gateway', {PERI_RELEASE: VERSION, PERI_FLIGHTS: FULL + '/flight-data', PERI_PORTS: s, PORT: 8101 + slot, PERI_LISTEN: front, PERI_BESIDE: [...SLOTS.filter(o => o !== slot).map(o => `${FULL}/slot${o}`), FULL + '/live'].join(':') /* live: a copy of the old game's places while players move */}));
   await on(a, `${linked(slot)}; ln -sfn ../node_modules node_modules; ln -f ${HOME}/data/server/* server/; rm -f server/land*.node; for d in gravity ice; do mkdir -p $d; for f in ca.crt worker.crt worker.key; do ln -sfn ../../keys/$f $d/$f; done; echo 127.0.0.1 > $d/host; done`);
   await sync(BUILT + '/land.node', a, at + '/server');
   await unit(a, `cpuw-gateway${slot}`, `WorkingDirectory=${FULL}/slot${slot}\nEnvironmentFile=${FULL}/slot${slot}/env\nExecStart=${NODE} server/main.mjs\nMemoryMax=16G`, a === front);

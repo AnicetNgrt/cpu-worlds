@@ -1,4 +1,5 @@
 import {createRequire} from 'node:module';
+import {keepKnot,traffic} from './flight-world.mjs';
 import {demand} from './interest.mjs';
 
 // Which state of the world every drawing VM holds: weather, wind, rain and cable, asteroids and ice, as the commands on its connection leave it, in order.
@@ -33,6 +34,8 @@ function note(j, b) {
     else if (t < last) m[1] = item;
     else if (t === last) m[0] = item;
     else { m.unshift(item); m.length = Math.min(m.length, 2); }
+  } else if (kind === MODEL) {
+    traffic(j,b,c);
   } else if (kind === STONES || kind === ICE) {
     knot(j.knots[+(kind === ICE)], b);
   }
@@ -44,6 +47,7 @@ const newest = [0, 0, 0, 0, 0];
 let last = 0;
 function numbered(b) {
   const kind = u(b, 16), c = u(b, 20);
+  keepKnot(b,kind);
   if (kind === STONES || kind === ICE) knot(knots[+(kind === ICE)], b);
   const part = kind === FIELD ? c : kind === MODEL && c >= 3 && c <= 5 ? c - 1 : -1;
   if (part < 0) return null;
@@ -155,7 +159,7 @@ export function stamp(nodes, camera, view) {
   for (const n of nodes) {
     const j = arrived(n.sock), s = stampOf(j, t); if (!s) continue;
     have.push({j, cores: n.cores, key: key(s)});
-    states.set(key(s), {s, has: j.has});
+    states.set(key(s), {s, has: j.has, streets:j.streets});
   }
   if (!have.length) return null;
   let best = have[0].key;
@@ -167,5 +171,7 @@ export function stamp(nodes, camera, view) {
   }
   const late = have.filter(h => newest.some((n, i) => h.j.has[i] < n)).length;
   hold('a state of the world', 2 * late < have.length ? 0 : late, have.length);
-  return Buffer.concat([states.get(best).s, nearby(have, view, t)]);
+  const state=states.get(best), out=Buffer.concat([state.s, nearby(have, view, t)]);
+  if(state.streets)out.streets={...state.streets};
+  return out;
 }

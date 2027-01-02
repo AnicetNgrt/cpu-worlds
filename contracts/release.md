@@ -24,3 +24,11 @@ The optional `pixelSamples` field selects 1, 4, 8 or 16 lit samples per output p
 For multisampling, `edgePercent` is an integer from 1 to 100, default 10. Workers keep sample squares whole and send depth discontinuities to the joiner. It ranks the foreground hit of each by distance across the whole frame. The response header gives `edgeCount` and `edgePercent`. Ahead of the usual JPEG or H.264 payload come ceil(edgeCount × edgePercent / 100) little-endian uint32 values. Each is the output pixel index times the area of the sample square plus the offset of the nearest ray inside that square, both in row order. These pixels take that one sample. The rest average the chosen pattern before matching inks.
 
 The normal flight and every performance reference remain at 1920 × 1080. The optional pixel art view is measured separately.
+
+## Recorded flights
+
+A game page sends a private 24-byte random browser key in its initial `flightLog.book` message. The gateway accepts subsequent log messages on that connection. A reconnection creates another segment of the same trip. The key must stay out of URLs, saved runs, health and logs. A download is a same-origin JSON POST to `/flight-trace` with that key and one run ID. Its gzip members each contain complete lines of JSON. A reader must read all members.
+
+The gateway records steps at 120 Hz, exact native cameras and their world stamps before drawing, inputs, settings, CPU and video timings and the frame identities the browser actually presents. `ms` is elapsed gateway time. Use the start line for its clock origin. `sample.at` is the browser clock. Frame and control numbers join the two clocks. Browser and gateway source samples, process counters and symbolized native stacks are additional records while profiling.
+
+The builder's profiles service reads the active slot and the two booleans in `health.profiling`. Only deployment configuration selects machines and services. The same gateway directory holds the records across version changes. Keep the old camera field order and the matching build for offline retries. No camera bytes or paths from a browser may be dispatched to a renderer.
