@@ -3,6 +3,7 @@ from pathlib import Path
 import hashlib,re,small,workshare,json
 
 SAME=re.compile(r'\bstd::(clamp|sort|nth_element|partial_sort|priority_queue|make_heap|push_heap|pop_heap|partition|unordered_map|unordered_set)\b')  # see same.hpp and table.hpp
+LEAST=re.compile(r'\bstd::(min|max)\b')  # after small.py, which counts the letters of a body
 
 # FTLC stops inlining into a function whose frame passes 64 KB, unless it must. The scene's large functions pass that with their
 # first few hundred vectors, and then every sum of 16 lanes was a call that takes and gives its numbers through memory.
@@ -37,7 +38,7 @@ def intel(text):
 
 def common(text):
     """What holds for every part of the game."""
-    return intel(LENGTH.sub(length,small.inline(text)))
+    return intel(LEAST.sub(r'ftl_same::\1',LENGTH.sub(length,small.inline(text))))
 
 def world_state(text):
     text=replace_once(text,'#pragma once','#pragma once\n#include <immintrin.h>')
@@ -98,34 +99,10 @@ struct F {
         return v;
     };
     if(_mm512_cmp_ps_mask(packet(pa+pb),packet(all(0.f)),_CMP_NEQ_UQ)){''')
-    if name=='land-floor.hpp':
-        text=replace_once(text,'D p=(a/size+1.)*(.5*side);',
-            '''D p=_mm512_mul_pd(_mm512_add_pd(_mm512_div_pd(a,size),_mm512_set1_pd(1.)),_mm512_set1_pd(.5*side));''')
-        text=replace_once(text,'_mm512_cvtpd_ps(p-_mm512_cvtepi32_pd(i))',
-            '_mm512_cvtpd_ps(_mm512_sub_pd(p,_mm512_cvtepi32_pd(i)))')
     if name=='closure.hpp':
         text=replace_once(text,'using Q=float __attribute__((vector_size(sizeof(F)/2)));','using Q=__m256;')
         text=replace_once(text,'return __builtin_convertvector(p,T);','return _mm512_cvtps_pd(p);')
-        text=replace_once(text,'const T x=lift(dp.x)+origin[0],y=lift(dp.y)+origin[1],z=lift(dp.z)+origin[2];',
-            '''const T x=_mm512_add_pd(lift(dp.x),_mm512_set1_pd(origin[0])),
-                    y=_mm512_add_pd(lift(dp.y),_mm512_set1_pd(origin[1])),
-                    z=_mm512_add_pd(lift(dp.z),_mm512_set1_pd(origin[2]));''')
-        text=replace_once(text,'const T length=_mm512_sqrt_pd(y*y+r*r);',
-            'const T length=_mm512_sqrt_pd(_mm512_add_pd(_mm512_mul_pd(y,y),_mm512_mul_pd(r,r)));')
-        text=replace_once(text,'const T azimuth=angle*(2./cover::pi);',
-            'const T azimuth=_mm512_mul_pd(angle,_mm512_set1_pd(2./cover::pi));')
-        text=replace_once(text,'const T divisor=length*(length+signedLike(y,T{}));',
-            'const T divisor=_mm512_mul_pd(length,_mm512_add_pd(length,signedLike(y,_mm512_setzero_pd())));')
-        text=replace_once(text,'const T radius=r/_mm512_sqrt_pd(_mm512_max_pd(divisor,_mm512_set1_pd(1.e-40)));',
-            'const T radius=_mm512_div_pd(r,_mm512_sqrt_pd(_mm512_max_pd(divisor,_mm512_set1_pd(1.e-40))));')
-        text=replace_once(text,'const T a=radius*(1.-azimuth),b=radius*azimuth;',
-            '''const T one=_mm512_set1_pd(1.),offset=_mm512_set1_pd(.5);
-            const T a=_mm512_mul_pd(radius,_mm512_sub_pd(one,azimuth)),b=_mm512_mul_pd(radius,azimuth);
-            auto lower=_mm512_cmp_pd_mask(y,_mm512_setzero_pd(),_CMP_LT_OQ);''')
-        text=replace_once(text,'const T u=.5+.5*signedLike(y<0.?1.-b:a,x);',
-            'const T u=_mm512_add_pd(offset,_mm512_mul_pd(offset,signedLike(_mm512_mask_blend_pd(lower,a,_mm512_sub_pd(one,b)),x)));')
-        text=replace_once(text,'const T v=.5+.5*signedLike(y<0.?1.-a:b,z);',
-            'const T v=_mm512_add_pd(offset,_mm512_mul_pd(offset,signedLike(_mm512_mask_blend_pd(lower,b,_mm512_sub_pd(one,a)),z)));')
+        for a,b in (('y<0.?1.-b:a','a,1.-b'),('y<0.?1.-a:b','b,1.-a')):text=replace_once(text,a,f'_mm512_mask_blend_pd(_mm512_cmp_pd_mask(y,T{{}},_CMP_LT_OQ),{b})')
     if name=='civ-city-draw.hpp':
         text=replace_once(text,'light=foliage::Field{};','light=foliage::Field();')
         text+='\nextern "C" double ftl_land_height(int body,double x,double y,double z){return civcity::landHeight(body,x,y,z);}\n'  # for the towns, see city()
@@ -163,9 +140,6 @@ struct F {
         __builtin_memcpy(&v,&x,sizeof(v));
         v=_mm512_min_pd(_mm512_set1_pd(b),_mm512_max_pd(_mm512_set1_pd(a),v));
         __builtin_memcpy(&x,&v,sizeof(x));return x;''')
-    if name=='foliage-path.hpp':
-        text=replace_once(text,'_mm512_mask_permutexvar_ps(a.v,~receivers,ivec(k),a.v)',
-            '_mm512_mask_blend_ps(__mmask16(~receivers),a.v,_mm512_permutexvar_ps(ivec(k),a.v))')
     if name=='scene.cpp':
         text='''#include "ftlc_work.hpp"
 // GNU C++ vectors and Intel intrinsics have distinct FTLC types.
@@ -216,15 +190,6 @@ template<class To,class From> inline To ftl_packet(const From& x) {
     if name=='habitat-planet.hpp':text=text.replace('foliage::Field{}','foliage::Field()')
     if name=='civ-bedlight.hpp':
         text=re.sub(r'(?<!:)\bperi::ringsim::','::peri::ringsim::',text)
-    if name=='star-raster.hpp':
-        text=replace_once(text,'_mm512_maskz_permutexvar_ps(inside,offsets,weights.v)',
-            '_mm512_maskz_mov_ps(inside,_mm512_permutexvar_ps(offsets,weights.v))')
-    if name=='isles.hpp':
-        text=replace_once(text,'_mm512_cvtps_pd(q)+bias','_mm512_add_pd(_mm512_cvtps_pd(q),_mm512_set1_pd(bias))')
-        text=replace_once(text,'_mm512_set1_pd(1.)/_mm512_max_pd(_mm512_abs_pd(w),_mm512_set1_pd(1.e-9))',
-            '_mm512_div_pd(_mm512_set1_pd(1.),_mm512_max_pd(_mm512_abs_pd(w),_mm512_set1_pd(1.e-9)))')
-        text=replace_once(text,'_mm512_cvttpd_epi32((v*r+1.)*(.5*N))',
-            '_mm512_cvttpd_epi32(_mm512_mul_pd(_mm512_add_pd(_mm512_mul_pd(v,r),_mm512_set1_pd(1.)),_mm512_set1_pd(.5*N)))')
     if name=='umbra.hpp':
         text=replace_once(text,'using T=__m512d;','''using T=double __attribute__((vector_size(64)));
     static T maxPacket(T x,T y){
@@ -241,10 +206,6 @@ template<class To,class From> inline To ftl_packet(const From& x) {
              '_mm512_store_pd(south+first,ftl_packet<__m512d>(phase(ftl_packet<T>(_mm512_sqrt_pd(ftl_packet<__m512d>(u*u+v*v))),s)));'),
             ('_mm512_load_pd(angle+first)*scale','ftl_packet<T>(_mm512_load_pd(angle+first))*scale')]:
             text=replace_once(text,before,after)
-    if name=='habitat-emitters.hpp':
-        for mask,n in [('0xfffe',15),('0xfffc',14),('0xfff0',12),('0xff00',8)]:
-            text=replace_once(text,f'_mm512_maskz_alignr_epi32({mask},p,p,{n})',
-               f'_mm512_mask_blend_epi32({mask},_mm512_setzero_si512(),_mm512_alignr_epi32(p,p,{n}))')
     return common(text)
 
 def city(name,text):

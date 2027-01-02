@@ -5,7 +5,7 @@ ONLY=scene,gorge build.py OUT   compiles only these again, to try a change. FTLC
 FTLC links only what FTLC compiled, and puts all units together before it makes machine code. So what game/build.py does with
 objects is done here with names: each town gets its own namespaces, and a table of its functions under the number of its slot.
 """
-import concurrent.futures as cf, fcntl, hashlib, json, os, re, shutil, subprocess, sys
+import concurrent.futures as cf, contextlib, fcntl, hashlib, json, math, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
@@ -127,8 +127,9 @@ def rewrite(what, top, files, root, unit, flags, change):
     built, kept = f'{contents(top)} {asked}', f'{top}.found'  # it takes longer than FTLC's own part: 20 to 50 s for a town
     old = json.load(open(kept)) if os.path.exists(kept) else {}
     found = old['found'] if old.get('built') == built else order.find(*asked)
-    with open(kept, 'w') as f:
+    with open(kept + '.new', 'w') as f:
         json.dump({'built': built, 'found': found}, f)
+    os.rename(kept + '.new', kept)  # a build that is stopped here leaves no half of it
     for n in files:
         if n.endswith(('.h', '.hpp', '.cpp', '.inc')):
             with open(f'{top}/{n}', 'rb') as f:
@@ -282,6 +283,25 @@ void ftl_table_ready(){for(int i=0;i<civCopyCount;++i)for(void** f=&civCopies[i]
     return [compile('controls-' + c['source'][:-4], f'{WORK}/controls', [*c['flags'], SCREEN.format('controls')], c['source']) for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')]
 
 
+@contextlib.contextmanager
+def room(gigabytes):
+    """So much memory for the link. What is missing is added as swap and goes away afterwards; without it the system kills the link, and says so nowhere that a log shows."""
+    with open('/proc/meminfo') as f:
+        free = sum(int(line.split()[1]) for line in f if line.startswith(('MemAvailable:', 'SwapFree:'))) / 2**20
+    more, swap = math.ceil(gigabytes - free), f'{WORK}/swap'
+    if more <= 0:
+        yield
+        return
+    try:
+        for c in (['rm', '-f', swap], ['fallocate', '-l', f'{more}G', swap], ['chmod', '600', swap], ['mkswap', swap], ['swapon', swap]):
+            if (r := subprocess.run(['sudo', '-n', *c], capture_output=True, text=True)).returncode:
+                sys.exit(f'FTLC needs {gigabytes} GB of memory and swap for the link, {free:.0f} GB are free, and {more} GB more swap could not be made: {" ".join(c)}: {r.stderr.strip()}')
+        yield
+    finally:
+        for c in ['swapoff', swap], ['rm', '-f', swap]:
+            subprocess.run(['sudo', '-n', *c], capture_output=True)
+
+
 def main(out):
     os.makedirs(game.OUT, exist_ok=True)
     alone = open(f'{WORK}.lock', 'w')
@@ -337,9 +357,10 @@ def main(out):
     first = ['heap', 'maths', 'controls', *(p['name'] for p in t['places']), 'scene', 'cable', 'traffic', 'core', 'player']
     for n in jobs if only else ():  # the other parts as the last build left them
         objects.setdefault(n, [f"{WORK}/controls-{c['source'][:-4]}.o" for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')] if n == 'controls' else [f'{WORK}/{n}.o'])
-    r = subprocess.run([*link, *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
+    with room(34):  # it takes 30
+        r = subprocess.run([*link, *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
     if r.returncode:
-        sys.exit(r.stderr[-60000:])
+        sys.exit(r.stderr[-60000:] + ('The system killed the link. Something beside it took the memory.' if r.returncode == -9 else ''))
     shutil.copy(f'{TOP}/game/settings/worker.json', out)
     if not only:
         os.makedirs(last)

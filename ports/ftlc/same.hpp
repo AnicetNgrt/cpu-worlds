@@ -84,8 +84,20 @@ template<class I, class P> I partition(I first, I last, P chosen) {
     }
 }
 
+// The smallest and the largest, by value. With a reference as the result, FTLC compares numbers in memory, and of a list in brackets
+// it makes a loop with jumps: 23 instructions for the largest of four, where Clang needs 4 and FTLC itself 5 from here.
+#define FTL_AT_ONCE template<class T> __attribute__((always_inline)) constexpr T
+FTL_AT_ONCE min(const T& x, const T& y) { const T a = x, b = y; return b < a ? b : a; }
+FTL_AT_ONCE max(const T& x, const T& y) { const T a = x, b = y; return a < b ? b : a; }
 // Where the two bounds are crossed, GNU's gives the upper one and FTLC's the lower one.
-template<class T> constexpr const T& clamp(const T& x, const T& low, const T& high) { const T& y = x < low ? low : x; return high < y ? high : y; }
+FTL_AT_ONCE clamp(const T& x, const T& low, const T& high) { return ftl_same::min(ftl_same::max(x, low), high); }
+#undef FTL_AT_ONCE
+template<class T, class L> constexpr T min(const T& x, const T& y, L less) { return less(y, x) ? y : x; }
+template<class T, class L> constexpr T max(const T& x, const T& y, L less) { return less(x, y) ? y : x; }
+template<class T, size_t n, size_t... i> __attribute__((always_inline)) constexpr T least(const T (&all)[n], std::index_sequence<i...>) { T m = all[0]; ((m = ftl_same::min<T>(m, all[i + 1])), ...); return m; }
+template<class T, size_t n, size_t... i> __attribute__((always_inline)) constexpr T most(const T (&all)[n], std::index_sequence<i...>) { T m = all[0]; ((m = ftl_same::max<T>(m, all[i + 1])), ...); return m; }
+template<class T, size_t n> __attribute__((always_inline)) constexpr T min(const T (&all)[n]) { return least(all, std::make_index_sequence<n - 1>()); }
+template<class T, size_t n> __attribute__((always_inline)) constexpr T max(const T (&all)[n]) { return most(all, std::make_index_sequence<n - 1>()); }
 
 template<class T, class C = std::vector<T>, class L = std::less<typename C::value_type>> class priority_queue {
     C all; L less;
@@ -115,6 +127,10 @@ FTL_NUMBERS(__m512, _mm512_set1_ps) FTL_NUMBERS(__m512d, _mm512_set1_pd)
 #endif
 #undef FTL_NUMBERS
 #undef FTL_NUMBER
+// Intel functions with a mask that FTLC does not have.
+#define _mm512_maskz_alignr_epi32(M, A, B, N) _mm512_mask_blend_epi32(M, _mm512_setzero_si512(), _mm512_alignr_epi32(A, B, N))
+#define _mm512_mask_permutexvar_ps(OLD, M, I, A) _mm512_mask_blend_ps(M, OLD, _mm512_permutexvar_ps(I, A))
+#define _mm512_maskz_permutexvar_ps(M, I, A) _mm512_mask_blend_ps(M, _mm512_setzero_ps(), _mm512_permutexvar_ps(I, A))
 // Of the compiler's own vectors an Intel function takes none in FTLC. adapt.py puts this round what it is given.
 namespace ftl_same {
 template<class T> inline __attribute__((always_inline)) auto intel(T x) {
@@ -128,6 +144,27 @@ template<class T> inline __attribute__((always_inline)) auto intel(T x) {
         else if constexpr (sizeof x == 64) { if constexpr (!kind) return as(__m512()); else if constexpr (kind == 1) return as(__m512d()); else return as(__m512i()); }
     }
 }
+}
+
+// A 0 of any type, for a vector from Intel's own function. Written as {}, or not at all, it may overwrite a register that is in use: see order.cpp.
+// The same text in every unit, also in those without AVX-512, where nothing asks for 64 bytes: two forms would be two functions at the link.
+namespace ftl_same {
+template<class T> __attribute__((always_inline)) inline constexpr std::remove_cv_t<T> zero() {
+    using U = std::remove_cv_t<T>;
+    constexpr size_t part = alignof(U) < 64 ? alignof(U) : 64;
+    if constexpr (part < 16 || sizeof(U) % part || !std::is_trivially_default_constructible_v<U> || !std::is_trivially_copyable_v<U>) return U{};
+    else {
+        if (std::is_constant_evaluated()) return U{};
+        U x;
+        for (size_t i = 0; i < sizeof x / part; ++i) {
+            if constexpr (part == 64) { const __m512i none = _mm512_setzero_si512(); __builtin_memcpy(reinterpret_cast<char*>(&x) + 64 * i, &none, 64); }
+            else if constexpr (part == 32) { const __m256i none = _mm256_setzero_si256(); __builtin_memcpy(reinterpret_cast<char*>(&x) + 32 * i, &none, 32); }
+            else { const __m128i none = _mm_setzero_si128(); __builtin_memcpy(reinterpret_cast<char*>(&x) + 16 * i, &none, 16); }
+        }
+        return x;
+    }
+}
+struct Zero { template<class T> __attribute__((always_inline)) constexpr operator T() const { return zero<T>(); } };
 }
 
 // The length in three dimensions: GNU's C++ library divides by the largest part first, FTLC's does not, and the last bit differs.
@@ -155,6 +192,31 @@ template<bool half, class A, class B> inline auto power(A x, B y) {
     using T = decltype(std::pow(x, y));
     if constexpr (half) return T(x) == -T(INFINITY) ? T(INFINITY) : std::abs(std::sqrt(T(x))); else return std::pow(x, y);
 }
+// FTLC writes these with floats lane by lane into memory and reads the whole back, which makes the processor wait. The same with whole
+// numbers is one instruction.
+#ifdef __AVX512F__
+#undef _mm512_insertf32x4
+#undef _mm512_insertf32x8
+#undef _mm512_insertf64x4
+#undef _mm512_inserti32x8
+#undef _mm512_extractf32x4_ps
+#undef _mm512_extractf32x8_ps
+#undef _mm512_extractf64x4_pd
+#undef _mm512_extracti32x8_epi32
+#define _mm512_insertf32x4(a, b, n) _mm512_castsi512_ps(_mm512_inserti32x4(_mm512_castps_si512(a), _mm_castps_si128(b), n))
+#define _mm512_insertf32x8(a, b, n) _mm512_castsi512_ps(_mm512_inserti64x4(_mm512_castps_si512(a), _mm256_castps_si256(b), n))
+#define _mm512_insertf64x4(a, b, n) _mm512_castsi512_pd(_mm512_inserti64x4(_mm512_castpd_si512(a), _mm256_castpd_si256(b), n))
+#define _mm512_inserti32x8(a, b, n) _mm512_inserti64x4(a, b, n)
+#define _mm512_extractf32x4_ps(a, n) _mm_castsi128_ps(_mm512_extracti32x4_epi32(_mm512_castps_si512(a), n))
+#define _mm512_extractf32x8_ps(a, n) _mm256_castsi256_ps(_mm512_extracti64x4_epi64(_mm512_castps_si512(a), n))
+#define _mm512_extractf64x4_pd(a, n) _mm256_castsi256_pd(_mm512_extracti64x4_epi64(_mm512_castpd_si512(a), n))
+#define _mm512_extracti32x8_epi32(a, n) _mm512_extracti64x4_epi64(a, n)
+#define _mm512_broadcast_f32x4(a) _mm512_castsi512_ps(_mm512_broadcast_i32x4(_mm_castps_si128(a)))
+#define _mm512_broadcast_f32x8(a) _mm512_castsi512_ps(_mm512_broadcast_i64x4(_mm256_castps_si256(a)))
+#define _mm512_cvtss_f32(a) _mm_cvtss_f32(_mm512_castps512_ps128(a))
+#define _mm512_cvtsd_f64(a) _mm256_cvtsd_f64(_mm512_castpd512_pd256(a))
+#define _mm512_cvtsi512_si32(a) _mm_cvtsi128_si32(_mm512_castsi512_si128(a))
+#endif
 // A float that does not fit into an unsigned number, a negative one too: with AVX-512 g++ and Clang take the processor's own step, which
 // gives the largest number there. FTLC goes by way of a signed one and wraps round, as they do without AVX-512. A macro, since of a function
 // that is one thing in the units with AVX-512 and another in the rest FTLC takes the first for all.

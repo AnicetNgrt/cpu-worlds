@@ -11,6 +11,15 @@
 // each use: file, begin, end, and the text that says it.
 //
 // And each float that becomes an unsigned number: file, begin, end, and what goes round it.
+//
+// And each vector of 32 bytes that a function takes by value. FTLC takes it apart into four registers at the call, and the function writes it
+// down in eight pieces and reads it whole, for which the processor waits: 63 instructions for two of them, where a reference takes 15. So it
+// becomes a reference, of which the function makes its own copy first. Not where small.py has the function written into its caller.
+//
+// And each zero of a vector that is not written down, or only as {}: `I x; if (a) x = b;` or `I x{};` in a loop. To FTLC that is a plain 0, and
+// it may write it into a register before the loop that holds another vector: in the light of the clouds the share of a neighbouring cell. A 0
+// from Intel's own function is always right, see zero in same.hpp. It costs nothing where nobody reads it. A variable without a value is right
+// C++ as long as it gets one in time, but FTLC takes a 0 for it, too.
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Frontend/CompilerInstance.h"
@@ -214,6 +223,156 @@ struct Find : RecursiveASTVisitor<Find> {
         const unsigned b = sm.getFileOffset(whole.getBegin()), n = sm.getFileOffset(whole.getEnd());
         if (file && StringRef(file->tryGetRealPathName()).starts_with(folder) && wrapped.insert({file->getUID() * 0x10000000u + b, n}).second)
             llvm::outs() << "{\"file\":\"" << file->tryGetRealPathName() << "\",\"begin\":" << b << ",\"end\":" << n << ",\"wrap\":\"FTL_WHOLE\"}\n";
+        return true;
+    }
+    void edit(const FileEntry* file, unsigned b, unsigned e, const std::string& text) {
+        llvm::outs() << "{\"file\":\"" << file->tryGetRealPathName() << "\",\"begin\":" << b << ",\"end\":" << e << ",\"text\":\"" << text << "\"}\n";
+    }
+    // The file, if it is one of ours and the place is not in a macro. The system's own macros, such as _MM_TRANSPOSE4_PS, need no care.
+    const FileEntry* ours(SourceLocation l, const char* what) {
+        const auto in = [&](SourceLocation at) { const FileEntry* f = sm.getFileEntryForID(sm.getFileID(at)); return f && StringRef(f->tryGetRealPathName()).starts_with(folder) ? f : nullptr; };
+        if (!l.isMacroID()) return in(l);
+        if (in(sm.getSpellingLoc(l)) && in(sm.getExpansionLoc(l))) { ++missed; llvm::errs() << l.printToString(sm) << ": " << what << " in a macro\n"; }
+        return nullptr;
+    }
+    static bool anyType(QualType t) { return isa<TemplateTypeParmType, DependentNameType>(t.getCanonicalType()); }
+    static bool plain(QualType t) { return t->isArithmeticType() || t->isEnumeralType(); }
+    // What gives the vectors in a struct their 0, by name; what the struct sets up itself stays.
+    std::string zeros(const CXXRecordDecl* r) {
+        std::string all;
+        if (!r->getNumBases()) for (const FieldDecl* f : r->fields()) {
+            if (f->hasInClassInitializer() || f->getName().empty()) continue;
+            const QualType t = f->getType().getCanonicalType(); std::string one;
+            if (t->isVectorType()) one = "ftl_same::Zero()";
+            else if (t->isConstantArrayType()) one = listed(t);
+            else if (auto* in = t->getAsCXXRecordDecl(); in && !t->isDependentType() && in->isAggregate()) one = zeros(in);
+            if (!one.empty() && r->isInStdNamespace()) return "{" + one + "}"; // std::array: FTLC's library may call its member by another name
+            if (!one.empty()) all += (all.empty() ? "." : ",.") + f->getNameAsString() + "=" + one;
+        }
+        return all.empty() ? all : "{" + all + "}";
+    }
+    // What stands for {} where the type is no vector itself but holds some
+    std::string listed(QualType t) {
+        t = t.getCanonicalType();
+        if (auto* a = c.getAsConstantArrayType(t)) {
+            const unsigned n = a->getSize().getZExtValue();
+            const std::string one = n > 16 ? "" : a->getElementType()->isVectorType() ? "ftl_same::Zero()" : listed(a->getElementType());
+            std::string all;
+            for (unsigned i = 0; i < n && !one.empty(); ++i) all += (i ? "," : "{") + one;
+            return all.empty() ? all : all + "}";
+        }
+        auto* r = t->isDependentType() ? nullptr : t->getAsCXXRecordDecl();
+        return r && (r = r->getDefinition()) && r->isAggregate() ? zeros(r) : std::string();
+    }
+    void empty(const InitListExpr* l, const std::string& text) {
+        if (auto* written = l->getSyntacticForm()) l = written;
+        if (text.empty() || l->getNumInits() || l->getLBraceLoc().isInvalid()) return;
+        auto* file = ours(l->getLBraceLoc(), "a vector of zeros");
+        if (!file || !ours(l->getRBraceLoc(), "a vector of zeros")) return;
+        const unsigned b = sm.getFileOffset(l->getLBraceLoc()), n = sm.getFileOffset(l->getRBraceLoc()) + 1;
+        if (seen.insert({file->getUID() * 0x10000000u + b, n}).second) edit(file, b, n, text);
+    }
+    // Every {}. Where the type stands before it, the rules below come first: the visitor goes from the outside in.
+    bool VisitInitListExpr(InitListExpr* l) {
+        const InitListExpr* full = l->isSemanticForm() ? l : l->getSemanticForm(); // it knows the type; what is written is visited alone
+        if (full) empty(l, full->getType()->isVectorType() ? "ftl_same::Zero()" : listed(full->getType()));
+        return true;
+    }
+    bool VisitFieldDecl(FieldDecl* f) {
+        if (f->getInClassInitStyle() == ICIS_ListInit && f->getInClassInitializer() && f->getType()->isVectorType())
+            if (auto* l = dyn_cast<InitListExpr>(f->getInClassInitializer()->IgnoreImplicit())) empty(l, "=ftl_same::Zero()");
+        return true;
+    }
+    bool VisitVarDecl(VarDecl* v) {
+        if (isa<ParmVarDecl>(v) || !v->hasLocalStorage() || v->isImplicit() || v->isCXXForRangeDecl() || v->isExceptionVariable() || v->isConstexpr() || v->getType().isVolatileQualified() || v->getName().empty()) return true;
+        const QualType t = v->getType().getCanonicalType(); const std::string name = v->getNameAsString(), zero = "ftl_same::zero<decltype(" + name + ")>()";
+        const Expr* e = v->getInit() ? v->getInit()->IgnoreImplicit() : nullptr;
+        if (auto* l = dyn_cast_or_null<InitListExpr>(e)) { // {}
+            if (t->isVectorType() || anyType(t)) empty(l, (v->getInitStyle() == VarDecl::ListInit ? "=" : "") + zero);
+            return true;
+        }
+        if (e) { auto* made = dyn_cast<CXXConstructExpr>(e); if (!made || made->getNumArgs() || made->getParenOrBraceRange().isValid()) return true; }
+        std::string text;
+        if (plain(t)) text = "{}";
+        else if (t->isVectorType() || anyType(t)) text = "=" + zero;
+        else {
+            auto* r = t->getAsCXXRecordDecl();
+            if (!r || t->isDependentType() || !(r = r->getDefinition()) || c.getTypeSize(t) > 8 * 1024) return true;
+            if (r->isAggregate()) text = zeros(r);
+            else if (r->hasTrivialDefaultConstructor() && r->isTriviallyCopyable() && c.getTypeAlign(t) >= 128) text = "=" + zero;
+            if (text.empty()) return true;
+        }
+        if (sm.isMacroBodyExpansion(v->getLocation()) && (plain(t) || t->isVectorType() || anyType(t))) { // one text for every type that the macro is used with
+            const SourceLocation at = sm.getSpellingLoc(v->getLocation());
+            const FileEntry* file = ours(at, "");
+            const unsigned b = sm.getFileOffset(at) + name.size();
+            if (file && StringRef(sm.getCharacterData(at), name.size()) == name && seen.insert({file->getUID() * 0x10000000u + b, 1}).second) edit(file, b, b, "=ftl_same::Zero()");
+            if (file) return true;
+        }
+        if (auto* file = ours(v->getLocation(), "a variable without a value")) {
+            const unsigned b = sm.getFileOffset(v->getLocation()) + name.size();
+            if (seen.insert({file->getUID() * 0x10000000u + b, 1}).second) edit(file, b, b, text);
+        }
+        return true;
+    }
+    // T{} and T()
+    void none(SourceLocation type, SourceLocation open, SourceLocation close) {
+        if (open.isInvalid() || close.isInvalid()) return;
+        auto* file = ours(type, "a vector of zeros");
+        if (!file || !ours(open, "a vector of zeros") || !ours(close, "a vector of zeros")) return;
+        const unsigned b = sm.getFileOffset(type), o = sm.getFileOffset(open), n = sm.getFileOffset(close) + 1;
+        if (!seen.insert({file->getUID() * 0x10000000u + o, n}).second) return;
+        edit(file, b, b, "ftl_same::zero<"); edit(file, o, n, ">()");
+    }
+    bool VisitCXXFunctionalCastExpr(CXXFunctionalCastExpr* e) {
+        auto* l = dyn_cast<InitListExpr>(e->getSubExpr()->IgnoreImplicit());
+        if (l && !l->getNumInits() && e->getType()->isVectorType()) none(e->getBeginLoc(), l->getLBraceLoc(), l->getRBraceLoc());
+        return true;
+    }
+    bool VisitCXXScalarValueInitExpr(CXXScalarValueInitExpr* e) {
+        if (e->getType()->isVectorType() && e->getTypeSourceInfo()) none(e->getBeginLoc(), Lexer::getLocForEndOfToken(e->getTypeSourceInfo()->getTypeLoc().getEndLoc(), 0, sm, c.getLangOpts()), e->getRParenLoc());
+        return true;
+    }
+    bool VisitCXXUnresolvedConstructExpr(CXXUnresolvedConstructExpr* e) {
+        if (!anyType(e->getTypeAsWritten())) return true;
+        if (!e->getNumArgs()) none(e->getBeginLoc(), e->getLParenLoc(), e->getRParenLoc());
+        else if (auto* l = dyn_cast<InitListExpr>(e->getArg(0)); l && e->getNumArgs() == 1 && !l->getNumInits()) none(e->getBeginLoc(), l->getLBraceLoc(), l->getRBraceLoc());
+        return true;
+    }
+    static bool halves(QualType t, ASTContext& c) {
+        if (t->isDependentType() || t->isReferenceType() || t->isIncompleteType() || c.getTypeSize(t) != 256) return false;
+        for (t = t.getCanonicalType(); !t->isVectorType();) {
+            auto* r = t->getAsCXXRecordDecl();
+            if (!r || r->field_empty()) return false;
+            t = r->field_begin()->getType().getCanonicalType();
+        }
+        return true;
+    }
+    bool VisitFunctionDecl(FunctionDecl* f) {
+        if (f->isImplicit() || f->isDefaulted() || f->isDeleted() || isa<CXXConstructorDecl>(f)) return true;
+        unsigned seenAs = 0;
+        for (const FunctionDecl* g : f->redecls()) { ++seenAs; if (g->hasAttr<AlwaysInlineAttr>()) return true; }
+        const auto at = [&](SourceLocation l) { return sm.getFileOffset(l); };
+        const Stmt* body = f->doesThisDeclarationHaveABody() ? f->getBody() : nullptr;
+        if (body && (!isa<CompoundStmt>(body) || body->getBeginLoc().isMacroID() || body->getEndLoc().isMacroID())) return true;
+        if (body && seenAs == 1 && at(body->getEndLoc()) - at(body->getBeginLoc()) <= 401) return true; // MOST in small.py
+        const FileEntry* file = sm.getFileEntryForID(sm.getFileID(f->getLocation()));
+        if (!file || !StringRef(file->tryGetRealPathName()).starts_with(folder)) return true;
+        const auto edit = [&](unsigned b, unsigned e, const std::string& text) {
+            llvm::outs() << "{\"file\":\"" << file->tryGetRealPathName() << "\",\"begin\":" << b << ",\"end\":" << e << ",\"text\":\"" << text << "\"}\n"; };
+        std::string copies;
+        for (const ParmVarDecl* p : f->parameters()) {
+            if (!halves(p->getType(), c)) continue;
+            const SourceLocation b = p->getBeginLoc(), type = p->getTypeSpecEndLoc();
+            if (b.isMacroID() || type.isMacroID() || p->getLocation().isMacroID()) { ++missed; llvm::errs() << b.printToString(sm) << ": a vector by value in a macro\n"; continue; }
+            if (!seen.insert({file->getUID() * 0x10000000u + at(b), 0}).second) return true;
+            const bool fixed = p->getType().isConstQualified(); const std::string name = p->getNameAsString();
+            if (!fixed) edit(at(b), at(b), "const ");
+            if (name.empty()) { const unsigned e = at(Lexer::getLocForEndOfToken(type, 0, sm, c.getLangOpts())); edit(e, e, "&"); continue; }
+            edit(at(p->getLocation()), at(p->getLocation()) + name.size(), (body ? "&ftl_" : "&") + name);
+            copies += (fixed ? "const auto " : "auto ") + name + "=ftl_" + name + ";";
+        }
+        if (body && !copies.empty()) edit(at(body->getBeginLoc()), at(body->getBeginLoc()) + 1, "{" + copies);
         return true;
     }
     void miss(const Expr* e, const char* why) { ++missed; llvm::errs() << e->getBeginLoc().printToString(sm) << ": " << why << "\n"; }
