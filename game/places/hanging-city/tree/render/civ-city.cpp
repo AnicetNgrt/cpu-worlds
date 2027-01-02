@@ -468,8 +468,8 @@ struct Place {
         {auto& all=kit.lib.f.part;std::vector<char> used(all.size(),0);std::vector<int> todo;for(const int asked_:{int(this->clear),int(this->root)})if(asked_>=0&&size_t(asked_)<all.size())todo.push_back(asked_);
             while(!todo.empty()){const int k=todo.back();todo.pop_back();if(used[size_t(k)])continue;used[size_t(k)]=1;for(const Copy& c:all[size_t(k)].copy)if(!used[size_t(c.part)])todo.push_back(c.part);}
             const char* ask=std::getenv("PERI_CIV_UNUSED");const bool give=ask&&std::atoi(ask)>0;double idle=0;size_t many=0;
-            for(size_t k=0;k<all.size();++k)if(!used[k]){Part& q=all[k];const double b=double(q.solid.capacity()*sizeof(Solid)+q.copy.capacity()*sizeof(Copy)+q.node.capacity()*sizeof(Part::Node)+q.order.capacity()*sizeof(int));if(b==0)continue;++many;idle+=b;
-                if(give){std::vector<Solid>().swap(q.solid);std::vector<Copy>().swap(q.copy);std::vector<Part::Node>().swap(q.node);std::vector<int>().swap(q.order);}}
+            for(size_t k=0;k<all.size();++k)if(!used[k]){Part& q=all[k];const double b=double(q.solid.capacity()*sizeof(Solid)+q.copy.capacity()*sizeof(Copy)+q.node.capacity()*sizeof(Part::Node)+q.levels.bytes()+q.order.capacity()*sizeof(int));if(b==0)continue;++many;idle+=b;
+                if(give){std::vector<Solid>().swap(q.solid);std::vector<Copy>().swap(q.copy);std::vector<Part::Node>().swap(q.node);q.levels.release();std::vector<int>().swap(q.order);}}
             if(give)malloc_trim(0);      // the many small pieces go back to the machine, not only to the heap
             std::fprintf(stderr,"PERI_CIV_UNUSED: %zu of %zu stored parts are used by nothing here, %.1f MB, %s\n",many,all.size(),idle/1e6,give?"given back":"kept");}
         double bytes=0;for(const Part& q:kit.lib.f.part)bytes+=double(q.solid.size()*sizeof(Solid)+q.copy.size()*sizeof(Copy)+q.node.size()*sizeof(Part::Node)+q.order.size()*4);

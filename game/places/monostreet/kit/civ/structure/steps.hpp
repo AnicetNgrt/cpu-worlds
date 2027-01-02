@@ -1,4 +1,5 @@
 #pragma once
+#include "civ-levels.hpp"
 #include <cstdlib>
 #include <map>
 #include <cstdio>
@@ -40,6 +41,7 @@ struct Box3 {P lo{1e30,1e30,1e30},hi{-1e30,-1e30,-1e30};void add(P a,P b){lo={st
 struct Part {
     std::vector<Solid> solid;std::vector<Copy> copy;std::vector<Bed> bed;Box3 box;double load=1;                      // beds: stored once per part
     struct Node {float lo[3],hi[3];int a,b;};std::vector<Node> node;std::vector<int> order;bool gone=false;       // order: solid i, or copy as -1-i
+    branchpack::Index levels;
 };
 struct Forest {
     std::vector<Part> part;static inline bool bare=false;               // bare: leave out the stand-in leaves; the beds stay for real plants
@@ -123,6 +125,7 @@ struct Forest {
         for(size_t i=0;i<p.copy.size();++i){b.push_back(bounds(p.copy[i]));p.order.push_back(int(p.solid.size()+i));}
         for(const auto& q:b)p.box.add(q.lo,q.hi);if(b.empty())p.box={{0,0,0},{0,0,0}};
         if(!b.empty())split(p,b,w,0,int(b.size()));
+        p.levels.build(p.node);
         for(int& i:p.order)if(i>=int(p.solid.size()))i=-1-(i-int(p.solid.size()));
     }
     static int split(Part& p,const std::vector<Box3>& b,const std::vector<double>& load,int a,int e,int depth=0){
@@ -140,13 +143,8 @@ struct Forest {
     // t stays the same number at every level, because the direction is scaled along with the ray.
     bool trace(int which,P o,P d,double from,Found& h,bool any=false,unsigned key=1)const{
         const Part& q=part[which];if(q.node.empty()){if(q.gone){static bool said=false;if(!said){said=true;std::fprintf(stderr,"PERI_CIV_SLIM FAULT: a ray asks for emptied part %d\n",which);}}return false;}
-        auto inv=[](double e){return 1/(std::abs(e)<1e-14?1e-14:e);};const double ix=inv(d.x),iy=inv(d.y),iz=inv(d.z);bool found=false;struct Next{int i;double t;} st[64];int n=0;
-        const auto enter=[&](const Part::Node& c){const double ax=(c.lo[0]-o.x)*ix,bx=(c.hi[0]-o.x)*ix,ay=(c.lo[1]-o.y)*iy,by=(c.hi[1]-o.y)*iy,az=(c.lo[2]-o.z)*iz,bz=(c.hi[2]-o.z)*iz;
-            const double a=std::max({std::min(ax,bx),std::min(ay,by),std::min(az,bz),from}),b=std::min({std::max(ax,bx),std::max(ay,by),std::max(az,bz),h.t});return a>b?1e300:a;};
-        {const double t=enter(q.node[0]);if(t<1e300)st[n++]={0,t};}
-        while(n){
-            const Next s_=st[--n];if(s_.t>h.t)continue;const auto& c=q.node[size_t(s_.i)];
-            if(c.b>=0){const double ta=enter(q.node[size_t(c.a)]),tb=enter(q.node[size_t(c.b)]);if(ta<=tb){if(tb<1e300)st[n++]={c.b,tb};if(ta<1e300)st[n++]={c.a,ta};}else{if(ta<1e300)st[n++]={c.a,ta};st[n++]={c.b,tb};}continue;}      // the nearer box first
+        bool found=false;
+        branchpack::walk(q.levels,q.node,o,d,from,h.t,[&](const Part::Node& c){
             for(int i=c.a;i<c.a-c.b;++i){
                 const int k=q.order[i];
                 if(k>=0){double t;P m;const Solid& s=q.solid[k];if(meet(s,o,d,from,h.t,t,m)){h.t=t;h.n=m;h.mat=s.mat;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+s.name;h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.house=0;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any)return true;}}
@@ -158,7 +156,8 @@ struct Forest {
                     }
                 }
             }
-        }
+            return false;
+        });
         return found;
     }
     void beds(int which,double scale,double& area,double& tonnes,double& count)const{      // everything planted in a body, through all levels

@@ -107,6 +107,7 @@
 "kit-jr/civ/structure/skin.hpp": "places/lights/kit-jd/civ/structure/skin.hpp",
 "kit-jr/civ/structure/civ-slabs.hpp": "traffic/structure/civ-slabs.hpp",
 "kit-jr/civ/structure/solid.hpp": "places/town-16158/kit-jr/civ/structure/solid.hpp",
+"kit-jr/civ/structure/civ-levels.hpp": "scene/render/civ-levels.hpp",
 "kit-jr/civ/structure/steps.hpp": "places/town-16158/kit-jr/civ/structure/steps.hpp",
 "kit-jr/civ/structure/sure.hpp": "traffic/structure/sure.hpp",
 "kit-jr/civ/structure/terrace_front.hpp": "places/lights/kit-jd/civ/structure/terrace_front.hpp",

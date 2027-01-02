@@ -50,7 +50,7 @@ struct Lent {
     // A library kept for a few bodies of its own keeps only these.
     static void only(civ::HouseKit& kit,std::vector<int> todo){if(!on())return;auto& all=kit.lib.f.part;std::vector<char> used(all.size(),0);
         while(!todo.empty()){const size_t k=size_t(todo.back());todo.pop_back();if(used[k])continue;used[k]=1;for(const civ::Copy& c:all[k].copy)todo.push_back(c.part);}
-        for(size_t k=0;k<all.size();++k)if(!used[k]){auto& q=all[k];std::decay_t<decltype(q.solid)>().swap(q.solid);std::decay_t<decltype(q.copy)>().swap(q.copy);std::decay_t<decltype(q.node)>().swap(q.node);std::decay_t<decltype(q.order)>().swap(q.order);}}
+        for(size_t k=0;k<all.size();++k)if(!used[k]){auto& q=all[k];std::decay_t<decltype(q.solid)>().swap(q.solid);std::decay_t<decltype(q.copy)>().swap(q.copy);std::decay_t<decltype(q.node)>().swap(q.node);q.levels.release();std::decay_t<decltype(q.order)>().swap(q.order);}}
 };
 struct Vault final:Form {
     double R,a,y0;int hoops=0;P stone{.62,.60,.55};              // hoops: ribs round the whole ring that this form carries itself (0: the maker built them as bodies)
