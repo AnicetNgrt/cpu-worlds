@@ -330,7 +330,9 @@ struct Lamps {
         // In pieces, so that a picture never waits long for it to let go. The same lists as from lists(): add() goes on exactly where it stopped.
         void before(const std::atomic<bool>& end){
             {std::lock_guard<std::mutex> hold(door);if(state!=open)return;state=ahead;}
-            bool whole=true;try{typename Town::Sorting s;const int n=int(town->lamp.size());for(int e=0;e<n;){if(stop||end){whole=false;break;}e=std::min(n,e+1024);town->add(s,e);}if(whole)town->finish(s);}catch(...){put(open);throw;}
+            bool whole=true;try{
+                if(town->localLists([&]{return stop||end;})){put(ready);return;}
+                typename Town::Sorting s;const int n=int(town->lamp.size());for(int e=0;e<n;){if(stop||end){whole=false;break;}e=std::min(n,e+1024);town->add(s,e);}if(whole)town->finish(s);}catch(...){put(open);throw;}
             if(std::getenv("PERI_CIV_LAMPLIST"))std::fprintf(stderr,"LAMPS: %zu lamps %s\n",town->lamp.size(),whole?"sorted for good ahead":"left to the picture that needs them");
             put(whole?ready:open);
         }

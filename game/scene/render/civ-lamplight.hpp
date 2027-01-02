@@ -2,6 +2,7 @@
 #include "parts.hpp"
 #include <atomic>
 #include <array>
+#include <unordered_map>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -38,14 +39,14 @@ struct LampTown {
     // Geometry comes from the caller. blocked: 1 where something stands within "far" metres along the unit ray, for lanes with live > 0. nearest: distance to the first surface, at most far.
     using Ray=F(*)(const void* scene,V from,V direction,F far,F live);
     static constexpr float cell=16;static constexpr int most=24;
-    struct List {uint32_t at=0;int count=0;const Lamp* own=nullptr;int mark=0;int from=-1;const LampTown* of=nullptr;const int* some=nullptr;};                                  // its lamps: id[at] to id[at+count-1], strongest first
+    struct List {uint32_t at=0;int count=0;const Lamp* own=nullptr;int mark=0;int from=-1;const LampTown* of=nullptr;const int* some=nullptr;const int* ordered=nullptr;};                                  // its lamps: id[at] to id[at+count-1], strongest first
     std::shared_ptr<LampCells<Lamp>> store;                                    // PERI_CIV_LAMPCELLS: then no lists() at all
     std::vector<Lamp> lamp;std::vector<List> list;std::vector<int> id;std::vector<int> table;std::vector<int64_t> key;std::vector<uint32_t> middle,span; // middle: 1/512 m, bit 15 "the depth jumps here"; span: nearest | farthest << 16
     // PERI_CIV_LAMPSLIM=1: the same lists in half the room. A cell: where its numbers begin in `near`, how many (low 5 bits), bit 5: 4 bytes each instead of 2 beyond the cell's smallest number, which stands first.
     static bool slim(){static const bool on=[]{const char* q="1";return q&&*q=='1';}();return on;}
     struct Short {uint32_t at,kind;};std::vector<Short> brief;std::vector<uint16_t> near;
     static uint32_t word(const uint16_t* p){return uint32_t(p[0])|uint32_t(p[1])<<16;}
-    int idOf(const List& q,int e)const{return q.from<-1?int(word(&near[q.at+2*size_t(e)])):q.from>=0?q.from+near[q.at+size_t(e)]:id[q.at+size_t(e)];}      // from: -1 as before, -2 numbers of 4 bytes, else the smallest number
+    int idOf(const List& q,int e)const{return q.ordered?q.ordered[e]:q.from<-1?int(word(&near[q.at+2*size_t(e)])):q.from>=0?q.from+near[q.at+size_t(e)]:id[q.at+size_t(e)];}      // from: -1 as before, -2 numbers of 4 bytes, else the smallest number
     List listAt(int n)const{if(brief.empty())return list[n];const Short& b=brief[n];List q;q.count=int(b.kind&65535);const bool wide=b.kind&65536;q.from=wide?-2:int(word(&near[b.at]));q.at=wide?b.at:b.at+2;return q;}
     void shorten(){
         size_t units=0;std::vector<char> wide(list.size());for(size_t n=0;n<list.size();++n){const List& q=list[n];if(!q.count){wide[n]=1;continue;}const auto r=std::minmax_element(id.begin()+q.at,id.begin()+q.at+q.count);wide[n]=*r.second-*r.first>65535||q.count<=2;units+=wide[n]?2*size_t(q.count):2+size_t(q.count);}
@@ -89,6 +90,92 @@ struct LampTown {
 
     // A few long throws on a moving hull can fill millions of empty cells.
     // Each lamp set owns its cache. A miss always gives the full, ordered cell.
+    // A compact posting list per neighbourhood, ordered by the physical
+    // lamp index. Build exact 16 m cell lists only where a surface asks.
+    // The source is immutable. Overlays and in-flight views retain their
+    // own shared base, and two readers never wait for each other.
+    struct Neighbourhoods {
+        static constexpr int side=8, volume=side*side*side;
+        static int block(int i){return (i-int(unsigned(i)&unsigned(side-1)))/side;}
+        using Members=std::vector<int>;
+        template<class T> static const T* publish(std::atomic<const T*>& slot,std::unique_ptr<T> value){
+            const T* seen=nullptr;
+            if(slot.compare_exchange_strong(seen,value.get(),std::memory_order_acq_rel,std::memory_order_acquire))
+                return value.release();
+            return seen;
+        }
+        struct Page {
+            mutable std::atomic<const Members*> list[volume];
+            Page(){for(auto& x:list)x.store(nullptr,std::memory_order_relaxed);}
+            ~Page(){for(auto& x:list)delete x.load(std::memory_order_relaxed);}
+        };
+        struct Block {
+            Members lamps;
+            mutable std::atomic<const Page*> page{nullptr};
+            ~Block(){delete page.load(std::memory_order_relaxed);}
+        };
+        std::unordered_map<int64_t,Block> by;
+        std::vector<double> till;
+        template<class Stop>
+        bool index(const LampTown& town,const Stop& stop){
+            till.reserve(town.lamp.size());
+            for(int n=0;n<int(town.lamp.size());++n){
+                if(!(n&1023)&&stop())return false;
+                const auto& l=town.lamp[size_t(n)];
+                till.push_back(civcity::dusk::until(l.rank));
+                const int r=int(std::ceil(l.reach/cell));
+                const int x=int(std::floor(l.at.x/cell)), y=int(std::floor(l.at.y/cell)), z=int(std::floor(l.at.z/cell));
+                for(int k=block(z-r);k<=block(z+r);++k)
+                    for(int j=block(y-r);j<=block(y+r);++j)
+                        for(int i=block(x-r);i<=block(x+r);++i)
+                            by[keyOf(i,j,k)].lamps.push_back(n);
+            }
+            return true;
+        }
+        const Members& at(const LampTown& town,int i,int j,int k)const{
+            static const Members empty;
+            const int a=block(i),b=block(j),c=block(k);
+            const auto it=by.find(keyOf(a,b,c));
+            if(it==by.end())return empty;
+            const Block& q=it->second;
+            auto p=q.page.load(std::memory_order_acquire);
+            if(!p)p=publish(q.page,std::make_unique<Page>());
+            auto& here=p->list[(i-a*side)+side*((j-b*side)+side*(k-c*side))];
+            if(const auto ready=here.load(std::memory_order_acquire))return *ready;
+            Best best;
+            const auto off=[](int e,float v){const float a=e*cell;return std::max(0.f,std::max(a-v,v-a-cell));};
+            for(int n:q.lamps){
+                const Lamp& l=town.lamp[size_t(n)];
+                const float dx=off(i,l.at.x),dy=off(j,l.at.y),dz=off(k,l.at.z);
+                const float rr=dx*dx+dy*dy+dz*dz;
+                if(!(rr<l.reach*l.reach))continue;
+                const float w=std::max({l.power.x,l.power.y,l.power.z})/(rr+16);
+                best.take(w,n,[&](int e){return till[size_t(e)];});
+            }
+            auto values=std::make_unique<Members>();
+            values->reserve(size_t(best.count));
+            best.give(*values);
+            return *publish(here,std::move(values));
+        }
+    };
+    std::shared_ptr<const Neighbourhoods> regions;
+    template<class Stop>
+    bool localLists(const Stop& stop){
+        if(base||lamp.size()<=256)return false;
+        // Eager lists are cheaper for small sets that cover few cells.
+        double work=0;
+        for(const auto& l:lamp){
+            const double n=2.*std::ceil(l.reach/cell)+1.;
+            work+=n*n*n;
+            if(work>=500000.)break;
+        }
+        if(work<500000.)return false;
+        auto map=std::make_shared<Neighbourhoods>();
+        if(!map->index(*this,stop))return false;
+        regions=std::move(map);
+        return true;
+    }
+
     struct CellLights {
         std::atomic<int64_t> tag{-1};
         std::atomic<bool> ready{false};
@@ -102,7 +189,8 @@ struct LampTown {
     };
     std::shared_ptr<Demand> demand;
     bool visibleCells(){
-        if(base || lamp.empty() || lamp.size()>256)return false;
+        if(base||lamp.empty())return false;
+        if(lamp.size()>256)return localLists([]{return false;});
         // Different switch-off times can require more than 'most' entries.
         const double end=civcity::dusk::until(lamp.front().rank);
         int lo[3],hi[3];
@@ -186,7 +274,11 @@ struct LampTown {
             for(int k=c[2]-r;k<=c[2]+r;k++)for(int j=c[1]-r;j<=c[1]+r;j++)for(int i=c[0]-r;i<=c[0]+r;i++){float rr;const float w=weigh(l,i,j,k,rr);if(!(rr<l.reach*l.reach))continue;
                 const int64_t name=keyOf(i,j,k);size_t s=slot(name);
                 if(key[s]==-1){if(best.size()*2+4>table.size()){grow();s=slot(name);}key[s]=name;table[s]=int(best.size());Best q;
-                    if(f.demand){
+                    if(f.regions){
+                        for(int n_:f.regions->at(f,i,j,k)){
+                            float rr_;q.push(weigh(f.lamp[size_t(n_)],i,j,k,rr_),n_);
+                        }
+                    }else if(f.demand){
                         uint8_t spare[most];int size=0;
                         const auto ids=f.few(i,j,k,spare,size);
                         for(int e=0;e<size;++e){float rr_;q.push(weigh(f.lamp[ids[e]],i,j,k,rr_),ids[e]);}
@@ -319,7 +411,7 @@ struct LampLight {
 #endif
         };
         const V id(floorF(at.x*(1.f/cell)),floorF(at.y*(1.f/cell)),floorF(at.z*(1.f/cell)));
-        unsigned pending=(cells||(town&&(town->demand||!town->table.empty())))?bits(live):0;
+        unsigned pending=(cells||(town&&(town->regions||town->demand||!town->table.empty())))?bits(live):0;
         while(pending){
             const int a=__builtin_ctz(pending);
             const int c[3]={int(id.x.v[a]),int(id.y.v[a]),int(id.z.v[a])};
@@ -331,6 +423,15 @@ struct LampLight {
                 for(const Lamp& l:own.rest){const V to=V(l.at)-at;const F rr=dot(to,to),side=dot(m,to)*(1.f/sqrtF(hi(1.e-6f,rr)));F give=mine/(rr+l.size*l.size);if(l.rank>1.5f)give=give*float(civcity::dusk::gain(l.rank,std::max({l.power.x,l.power.y,l.power.z}),now));const V light=V(l.power)*give;sum.front=sum.front+light*hi(0.f,side);sum.back=sum.back+light*hi(0.f,-side);}
                 continue;}
             const int64_t name=LampTown::keyOf(c[0],c[1],c[2]);const LampTown& in_=town->with(name);
+            if(in_.regions){
+                const auto& order=in_.regions->at(in_,c[0],c[1],c[2]);
+                if(!order.empty()){
+                    List selected;
+                    selected.count=int(order.size());selected.of=&in_;selected.ordered=order.data();
+                    gather(selected,at,m,away,mine,sum,receiver,wall);
+                }
+                continue;
+            }
             if(in_.demand){
                 uint8_t spare[most];int count=0;
                 const auto ids=in_.few(c[0],c[1],c[2],spare,count);
