@@ -23,7 +23,7 @@ HAD = 2  # versions that players had last, whose pictures the queue never delete
 PACE = 0.1  # good runs a minute that a VM is worth its money for, a third of what is normal
 DRY = 1200  # seconds below PACE after which only FEW VMs are kept until it is reached again. On 31 December 350 VMs brought little for two hours and nothing for two more, and that cost over 150 dollars
 FEW = 20
-LOADING = 40  # VMs that may fetch their files at the same time, or as many as have theirs: those give them on. On 2 January 250 began at once, and after 10 minutes 20 had their files
+LOADING = 40  # VMs that may fetch their files at the same time. A new VM gets its disk over the network, from one source for all. On 2 January 250 began within 9 minutes: each got 0.2 to 1.6 MB/s, and after 10 minutes 20 had their files
 LATE = 300  # seconds that too few VMs may work until the page shows an alarm
 MUTE = 300  # seconds that a new VM has until its worker asks for work
 BUILT = f'{PRIVATE}/benchmark-built.json'  # Releases.built, for the next start of this program
@@ -35,6 +35,7 @@ REST = 300  # seconds after a batch with fewer than one in ten on other hosts, u
 NEARLY = 300  # fewer runs left than this, and new programs of the languages may join the round
 HARM = 5  # when the game's own VMs lose this many points more of their time to their hosts than before, we go one step down
 DRAWN = ['game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]  # what a picture is made of. line.py has the same for each program
+IMAGE = 'cpuw-bench-new'  # made from BENCH_IMAGE_VM by Releases.image(). Ubuntu with ffmpeg, numpy, the game's maps and the shapes that its towns make from them. A VM fetches what is new
 GAME = ('GAME_VM', 'GAME_BACKEND_VM', 'GALLERY_VM', 'DASHBOARD_VM', 'BUILDER_VM', 'FRONT_VMS', 'BENCH_VM')  # no benchmark on a host of these
 START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "$CPUW_COOKIE" "$CPUW_QUEUE/worker" -o /tmp/worker.py && sudo -u user --preserve-env=CPUW_QUEUE,CPUW_COOKIE,CPUW_STARTED env HOME=/home/user python3 /tmp/worker.py >/tmp/worker.log 2>&1\nsudo poweroff\n'  # whatever happens, this VM ends
 
@@ -187,19 +188,19 @@ def program(private, language, commit, at_port='-'):
 
 
 def new(count, private):
-    """Starts VMs with nothing of ours. Each asks the queue for work when it is up, and gets its files from other VMs."""
+    """Starts VMs. Each asks the queue for work when it is up."""
     link, cookie = door(private)
     with tempfile.NamedTemporaryFile('w', suffix='.sh') as f:
         f.write(START)
         f.flush()
-        boat('new', '--json', '--count', str(count), '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', '10800',
+        boat('new', '--json', '--count', str(count), '--from', IMAGE, '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', '10800',
              '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', f'job={JOB}',
              '-e', f'CPUW_QUEUE=https://{link}', '-e', f'CPUW_COOKIE={cookie}', '-e', f'CPUW_STARTED={time.time():.0f}', '--setup-file', f.name)
 
 
-def room(all_, coming):
-    """How many new VMs may come now, when so many of all still fetch their files."""
-    return max(0, max(LOADING, all_ - coming) - coming)
+def room(vms):
+    """How many new VMs may come now, so that those on their way get their files."""
+    return max(0, LOADING - sum(not v['hydrated'] for v in vms))
 
 
 def delete(vms):
@@ -409,7 +410,7 @@ class Releases:
         line(private, 'check', commit=commit, committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), program=sha, maps=maps(private, commit), asked=asked, more=more, against=against, trial=trial)
         print(f'{commit} is built and queued, {time.time() - asked:.0f} s after it was asked for', flush=True)
         if not trial:
-            self.begin('start', self.start, private)
+            self.begin('image', self.image, private, sha)
 
     def sheets(self, private, commit, against):
         """What people look at before a version opens: see sheets.py. It works while the check flies, and the builder VM has what is there so far."""
@@ -435,20 +436,17 @@ class Releases:
             copy()
         print(f'{commit}: its pictures are compared with those of {against}, {time.time() - began:.0f} s', flush=True)
 
-    def start(self, private):
-        """Packs what new VMs start with, when the newest version has left something new in its cache: see start() in worker.py."""
-        vm, queue = private['BENCH_START_VM'], private['BENCH_VM']
-        link, cookie = door(private)
-        boat('ssh', vm, 'mkdir -p kept && cat > kept/worker.py', input=git('show', 'HEAD:benchmark/worker.py'))
-        made = boat('ssh', vm, 'read -r CPUW_QUEUE; read -r CPUW_COOKIE; export CPUW_QUEUE CPUW_COOKIE; set -e; python3 kept/worker.py fetch >&2; cd bench-data; '
-                    'find cache/heads -type f -mtime +3 -delete; find ~/kept -maxdepth 1 -name "programs-*" -mtime +3 -exec rm -r {} +; '  # the game touches each head that it reads
-                    '[ -d python ] || pip3 install -q --target python --only-binary :all: numpy==1.26.4 >&2; '
-                    "find world cache python -type f ! -name '*.pyc' ! -name '.*' | LC_ALL=C sort > ../names.new; cmp -s ../names.new ../names && exit; "
-                    "tar c --exclude='.*' --exclude=__pycache__ world cache python | nice zstd -q -3 -T0 -f -o ../start.zst; mv ../names.new ../names; sha256sum ../start.zst | cut -c1-64", input=f'https://{link}\n{cookie}\n').strip()
-        if made:
-            boat('ssh', queue, f"rsync -a -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o BatchMode=yes' 'user@[{address(vm)}]:start.zst' bench/programs/{made}")
-            line(private, 'start', made)
-            print(f'New VMs start with {made[:8]}', flush=True)
+    def image(self, private, sha):
+        """New VMs come with the maps and the C++ programs of the newest version and of the round."""
+        vm, queue = private['BENCH_IMAGE_VM'], private['BENCH_VM']
+        keep = {sha, line(private, 'state')['round']['program']}
+        names = boat('ssh', queue, "cd bench && python3 -c \"import json; t = json.load(open('tools.json')); print('\\n'.join('data/' + r[0] for d in (t.get('ahead', t['round']), t['round']) for r in json.load(open('programs/' + d['data']))))\" | LC_ALL=C sort -u | tee image.txt")
+        boat('ssh', queue, f"cd bench && rsync -a --files-from=image.txt -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o BatchMode=yes' ./ 'user@[{address(vm)}]:bench-data/' && rsync -a -e 'ssh -i ~/.ssh/bench -o BatchMode=yes' {' '.join(f'programs/{p}' for p in keep)} 'user@[{address(vm)}]:kept/'")
+        boat('ssh', vm, "cat > image.txt; cd bench-data && find data -type f | LC_ALL=C sort | LC_ALL=C comm -23 - ../image.txt | xargs -d '\\n' -r rm", input=names)  # what neither version reads
+        boat('ssh', vm, 'cd kept && for p in ' + ' '.join(sorted(keep)) + '; do [ -d programs-$p ] || { mkdir -p new && tar xf $p -C new && mv new programs-$p; }; rm $p; done; '
+             'for d in programs-*; do case " ' + ' '.join(f'programs-{p}' for p in keep) + ' " in *" $d "*) ;; *) rm -rf $d ;; esac; done; sync')
+        boat('snapshot', vm, IMAGE)
+        print(f'New VMs come with {sha[:8]} and its maps', flush=True)
 
     def want(self, private, commit, programs, ports):
         line(private, 'want', commit=git('rev-parse', '--short=7', commit).strip(), committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), programs=programs, ports=ports, maps=maps(private, commit), had=self.had)
@@ -539,7 +537,7 @@ class Keeper:
             self.leaving.update(v['id'] for v in many)
         delete([v for v in over if v not in near] + end)
         need = max(0, min(most - len(stay) - len(plugs), 3 * most - sum(n for _, n in self.made)))  # in 5 minutes each is replaced twice at most. The queue sends VMs with a bad place back
-        need = min(need, room(len(there), sum(v['subdomain'] not in now['known'] or v['subdomain'] in now['coming'] for v in there)))
+        need = min(need, room(there))
         if max(self.rest, self.harm) > time.time():
             need = min(need, 10)
         if now['brake']:

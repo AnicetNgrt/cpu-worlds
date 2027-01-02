@@ -488,7 +488,6 @@ def state(db):
     for why, in db.execute("select iif(left - heard > ?, 'silent', substr(step, 8)) from vm where left > ? and (left - heard > ? or step like 'ended: %')", (SILENT, now - 600, SILENT)):
         ended[why.strip().splitlines()[-1]] += 1
     known = [r[0] for r in db.execute('select name from vm where first > ?', (now - 11400,))]  # whose worker.py has asked for work, see Keeper in benchmark/run
-    coming = [r[0] for r in db.execute("select name from vm where left is null and result is null and step not in ('towns', 'flight', 'plug')")]  # they still fetch their files
     first = db.execute("select count(*) from run where n=0 and state in ('waiting', 'running') and language != 'check'").fetchone()[0]
     programs = dict(db.execute("select distinct language, program from run where language != 'check'").fetchall())
     rests = [l for l, in db.execute("select distinct language from run where state='rests'")]
@@ -513,7 +512,7 @@ def state(db):
     wrong = db.execute(f"select count(*) from unused where how='wrong' and {OF_ROUND}").fetchone()[0]
     right_, odd = db.execute(f"select count(*), coalesce(sum(json_extract(numbers, '$.marks') != json_extract(numbers, '$.against')), 0) from result where {OF_ROUND}").fetchone()
     asked, last = (t or 0 for t in db.execute('select max(asked), max(coalesce(answered, asked)) from version').fetchone())
-    return {'known': known, 'coming': coming, 'lost': [round(100 * spoilt / max(1, spoilt + good), 1), back], 'ended': ended, 'plugs': plugs, 'first': first, 'programs': programs, 'broken': broken, 'rests': rests, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'brought': round(brought, 1), 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
+    return {'known': known, 'lost': [round(100 * spoilt / max(1, spoilt + good), 1), back], 'ended': ended, 'plugs': plugs, 'first': first, 'programs': programs, 'broken': broken, 'rests': rests, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'brought': round(brought, 1), 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
             'left_s': round(left / vms) if vms else None, 'handed': how, 'dollars': round(hours * PRICE, 2), 'round': about}
 
 
@@ -1475,11 +1474,7 @@ if __name__ == '__main__':
     elif do == 'alarm':
         print(json.dumps(tools(alarm=rest[0])))
     elif do == 'start':
-        have = tools()
-        for old in {have.get('start_before')} - {None, have.get('start'), *rest}:  # 3 GB each. New VMs may still fetch the last one
-            if os.path.exists(f'{HOME}/programs/{old}'):
-                os.remove(f'{HOME}/programs/{old}')
-        print(json.dumps(tools(start=rest[0], start_before=have.get('start'))))
+        print(json.dumps(tools(start=rest[0])))
     elif do == 'save':
         print(json.dumps(tools(save=rest[0])))
     elif do == 'report':
