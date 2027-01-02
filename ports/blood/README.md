@@ -12,7 +12,7 @@ ports/blood/copies.py                         # copies of lanes are copies, see 
 ports/blood/share.py PERF_DATA                # which share of the processor's time was Blood code
 ```
 
-**State:** the whole player is Blood. On 23 kinds of flights, 30 pictures each, no picture was wrong against C++ of the same commit: four flights had single pixels off by 1, the others none. It needs about as many processor cycles as C++: 1.01 times in the middle, with 2 to 9% more instructions on most flights. Of the time while it draws, 79% is Blood code, 10% glibc's mathematics, 6% the kernel, 3% the bridge, and the rest OpenMP and copies of memory ([`share.py`](share.py), five flights, `8218b7c`). `build.sh` gives it to the benchmark.
+**State:** the whole player is Blood. On 23 kinds of flights, 30 pictures each, no picture was wrong against C++ of the same commit: four flights had single pixels off by 1, the others none. It needs 1.03 times the processor cycles of C++ (`3368ee7`, 20 flights, each three times and in turn with C++: 0.91 to 1.23 by flight, 1.02 to 1.03 in each round) and 1.05 times its instructions. Towns with much glass and the Moon are furthest behind. Of the time while it draws, 79% is Blood code, 10% glibc's mathematics, 6% the kernel, 3% the bridge, and the rest OpenMP and copies of memory ([`share.py`](share.py), five flights, `8218b7c`). `build.sh` gives it to the benchmark.
 
 A whole build takes 45 minutes on 16 cores and 15 GB of memory, the translation included. Objects of the last two days are kept in `~/cpuw-blood`, so the next one is shorter.
 
