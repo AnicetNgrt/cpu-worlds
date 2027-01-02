@@ -215,6 +215,7 @@ with open(f'{HOME}/towns', 'w') as f:
 check('w')
 w = "language='check' and n=(select max(id) from version)"
 db.execute(f"update run set towns=? where {w} and flight in (select flight from run where {w} order by flight limit 2)", (many,))
+db.executemany("insert into result(at, flight, language, n, vm, numbers) values(?, 'x', 'odin', 0, ?, ?)", [(time.time(), f'w{i}', '{"noise": 0.0}') for i in range(3)])
 took = [db.execute(f"select towns from run where {w} and flight=?", (fly(f'w{i}', over=False)[1],)).fetchone()['towns'] for i in range(3)]
 assert took.count(many) == 2, 'both go out at once'
 db.execute("update run set state='done', towns='' where language='check'")
@@ -414,9 +415,24 @@ db.execute("insert into result(at, flight, language, n, vm, numbers) values(?, '
 assert [bool(queue.of_check(db, {}, vm, of)) for vm in ('o0', 'o1')] == [True, False], 'a VM that counts no instructions takes no flight of a check'
 db.execute("update vm set cpu=iif(name='o2', 'AMD EPYC family 25 model 160 stepping 2 x16', 'AMD EPYC family 26 model 2 stepping 1 x16') where name in ('o2', 'o3')")
 assert [bool(queue.of_check(db, {}, vm, of)) for vm in ('o2', 'o3')] == [False, True], 'nor one with a slow processor'
+loses = lambda vm, noise: db.execute("insert into result(at, flight, language, n, vm, numbers) values(?, 'f', 'odin', 0, ?, ?)", (time.time(), vm, json.dumps({'noise': noise})))
+loses('o3', 0.07)
+assert queue.of_check(db, {}, 'o3', of), 'a host may take a little'
+loses('o3', 0.09)
+assert not queue.of_check(db, {}, 'o3', of), 'a VM on a busy host leaves the last flights to others'
 db.execute('update version set began=began - 21 where id=9')
 db.execute("update handed set at=at - 21 where language='check'")
-assert queue.of_check(db, {}, 'o1', of) and queue.of_check(db, {}, 'o2', of), 'unless nobody else has come for 20 seconds'
+assert queue.of_check(db, {}, 'o1', of) and queue.of_check(db, {}, 'o2', of) and queue.of_check(db, {}, 'o3', of), 'unless nobody else has come for 20 seconds'
+db.execute('savepoint towns')
+large, larger = (','.join(f't{i}' for i in range(n)) for n in (22, 30))
+db.execute("update run set state='waiting', towns='' where language='check' and n=9")
+db.executemany("insert into run(flight, language, n, state, towns, program) values(?, 'check', 9, 'waiting', ?, 'p')", [('large', large), ('larger', larger), *((f'light{i}', '') for i in range(line.FINAL))])
+db.execute('update version set began=? where id=9', (time.time(),))
+first = lambda vm: (queue.of_check(db, {}, vm, of) or {'towns': None})['towns']
+assert first('o3') == '', 'a VM on a busy host flies while many flights are left, but not those with many towns'
+db.execute("delete from result where vm='o3'"), loses('o3', 0.005)
+assert first('o3') == larger, 'the flight with most towns goes out first, and to a VM whose host takes nothing'
+db.execute('rollback to towns'), db.execute('release towns')
 had = line.tools()
 line.tools(round={'commit': 'u', 'data': 'd', 'program': 'q'}, ahead={'commit': 'v', 'data': 'd', 'program': 'p', 'at': 1, 'due': time.time() - 30})
 may = lambda vm: bool(queue.ahead(db, vm, False, time.time()))

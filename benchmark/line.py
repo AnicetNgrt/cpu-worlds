@@ -70,6 +70,8 @@ LONG = 150  # seconds after which a flight of a check is also given to another V
 EXTRA = 250  # times at most in one check, so that a version that hangs everywhere does not take all VMs
 CHECKERS = 125  # VMs that fly a check. Its 250 flights take about 22,000 seconds, and getting towns ready takes up to 140: that is 6 minutes, with 50 it was 12
 QUICK = ' family 26 '  # the processors that fly them. The older ones need 1.3 to 1.75 times the time: on 2 January they began 7 of 100 flights, and the last one to come back in 12 of 23 checks
+TAKEN = 1800, 0.08, 0.01  # A VM is on a busy host if that took such a share of its cores in a run of the last seconds: 32 of 100 of them lost as much again in the check, of the others 4, and such a flight needs twice the time. Below the last share, 1 of 100
+FINAL, LIGHT = 60, 8  # Such a VM leaves the last flights of a check to others, and all those with so many towns. If it leaves all flights, as the older processors do, a third of the VMs are missing: replays of a check took 713 s then, 647 with this rule and 671 without any
 FAINT, CASES = 2, 20  # of a C++ run with so few wrong pictures everything is kept, and of so many such runs, see odd()
 WARM = 25  # of these do nothing but checks and wait for the next one. The others do runs until a check is asked for
 STAY = 5400  # seconds after the last check was asked for that those wait
@@ -1360,11 +1362,15 @@ class Queue(http.server.BaseHTTPRequestHandler):
             os.link(path, first)
 
     def spare(self, db, vm, id):
-        """Whether this VM leaves the flights of a check to others: its processor is slow, or does not count instructions, so that it cannot tell the cost. It flies when for 20 seconds nobody else has taken one."""
+        """Whether this VM leaves the flights of a check to others: its processor is slow, or does not count instructions, so that it cannot tell the cost, or its host is busy and few flights are left. It flies when for 20 seconds nobody else has taken one."""
         cpu = db.execute('select cpu from vm where name=?', (vm,)).fetchone()
         counts = db.execute("select json_extract(numbers, '$.instructions') from result where vm=? and n >= 0 and flight not like ? order by at desc limit 1", (vm, VIEWS + '%')).fetchone()
-        return bool(cpu and cpu[0] and QUICK not in cpu[0] or counts and counts[0] == 0) and time.time() < 20 + max(
+        return bool(cpu and cpu[0] and QUICK not in cpu[0] or counts and counts[0] == 0 or (self.taken(db, vm) or 0) >= TAKEN[1] and db.execute("select count(*) from run where language='check' and n=? and state='waiting'", (id,)).fetchone()[0] < FINAL) and time.time() < 20 + max(
             db.execute('select began from version where id=?', (id,)).fetchone()[0], db.execute("select max(at) from handed where language='check' and n=?", (id,)).fetchone()[0] or 0)
+
+    def taken(self, db, vm):
+        """The largest share of this VM's cores that its host took in a run lately, see TAKEN. None if it has flown none."""
+        return db.execute("""select max(json_extract(numbers, '$.noise')) from (select numbers from result where vm=? and at > ? union all select numbers from unused where vm=? and how='stolen' and at > ?)""", (vm, time.time() - TAKEN[0]) * 2).fetchone()[0]
 
     def of_check(self, db, ready, vm, checked):
         """The flight of this check that this VM should fly now, or None. ready: {program: its towns}."""
@@ -1391,13 +1397,20 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if mine not in groups:
             seconds = {t[0]: t[-1] for t in known_towns()}
             since = dict(db.execute("select towns, ? - min(at) from handed join run using(flight, language, n) where language='check' and n=? group by towns", (time.time(), checked['id'])).fetchall())
-            # The work that is left in each group, with the time that its towns still need to get ready, also where a VM has begun with them. Without that a flight with
-            # 29 towns waited 170 s for the one VM that flew the other flight with them, and was the last one in 5 of 26 checks of 2 January
-            share = {t: (sum(took.get(r['flight'].split('~')[0], 80) for r in v) + max(0, start(t) - (since[t] if t in there else 0))) / (there.get(t, 0) + 1) for t, v in groups.items()}
-            # Else others are done with it before this VM is ready. But they have to get ready too: on 2 January 31 VMs had just begun, and 200 others were sent away
-            share = {t: s for t, s in share.items() if t not in there or s > min(since[t], sum(seconds[town] for town in t.split(',') if town) / 6)}
-            mine = max(share, key=share.get, default=None)
-            mine = next((t for t in ready.values() if share.get(t, 0) > 0.6 * share[mine]), mine) if share else None
+            # A flight with most towns takes longest. So it goes out first to a VM whose host takes nothing
+            most, lost = [t for t in groups if t not in since and t.count(',') >= HEAVY], self.taken(db, vm)
+            if most and lost is not None and lost < TAKEN[2]:
+                mine = max(most, key=lambda t: t.count(','))
+            else:
+                if lost is not None and lost >= TAKEN[1]:
+                    groups = {t: v for t, v in groups.items() if t.count(',') < LIGHT} or groups
+                # The work that is left in each group, with the time that its towns still need to get ready, also where a VM has begun with them. Without that a flight with
+                # 29 towns waited 170 s for the one VM that flew the other flight with them, and was the last one in 5 of 26 checks of 2 January
+                share = {t: (sum(took.get(r['flight'].split('~')[0], 80) for r in v) + max(0, start(t) - (since[t] if t in there else 0))) / (there.get(t, 0) + 1) for t, v in groups.items()}
+                # Else others are done with it before this VM is ready. But they have to get ready too: on 2 January 31 VMs had just begun, and 200 others were sent away
+                share = {t: s for t, s in share.items() if t not in there or s > min(since[t], sum(seconds[town] for town in t.split(',') if town) / 6)}
+                mine = max(share, key=share.get, default=None)
+                mine = next((t for t in ready.values() if share.get(t, 0) > 0.6 * share[mine]), mine) if share else None
         if mine in groups:
             return max(groups[mine], key=lambda r: (r['flight'].split('~')[0] in died, took.get(r['flight'].split('~')[0], 80)))
         # No flight waits that this VM should take. It helps with one that takes long, best with one that it is ready for, but not if a VM on the same host is at it
