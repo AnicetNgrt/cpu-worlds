@@ -303,18 +303,20 @@ void ftl_table_ready(){for(int i=0;i<civCopyCount;++i)for(void** f=&civCopies[i]
 
 @contextlib.contextmanager
 def room(gigabytes):
-    """So much memory for the link. What is missing is added as swap and goes away afterwards; without it the system kills the link, and says so nowhere that a log shows."""
+    """So much memory for the link. What is missing is added as swap and goes away afterwards; without it the system kills the link, and says so nowhere that a log shows.
+    Gives what comes before the link's command. A session of ssh may be allowed no swap, whatever the machine has, so the link then counts as the system's."""
     with open('/proc/meminfo') as f:
-        free = sum(int(line.split()[1]) for line in f if line.startswith(('MemAvailable:', 'SwapFree:'))) / 2**20
-    more, swap = math.ceil(gigabytes - free), f'{WORK}/swap'
+        memory, spare = (int(line.split()[1]) / 2**20 for line in f if line.startswith(('MemAvailable:', 'SwapFree:')))
+    free, swap = memory + spare, f'{WORK}/swap'
+    more, outside = math.ceil(gigabytes - free), ['sudo', '-n', 'systemd-run', '--scope', '-q', '--slice=system.slice', f'--uid={os.getuid()}', f'--gid={os.getgid()}']
     if more <= 0:
-        yield
+        yield outside if memory < gigabytes else []
         return
     try:
         for c in (['rm', '-f', swap], ['fallocate', '-l', f'{more}G', swap], ['chmod', '600', swap], ['mkswap', swap], ['swapon', swap]):
             if (r := subprocess.run(['sudo', '-n', *c], capture_output=True, text=True)).returncode:
                 sys.exit(f'FTLC needs {gigabytes} GB of memory and swap for the link, {free:.0f} GB are free, and {more} GB more swap could not be made: {" ".join(c)}: {r.stderr.strip()}')
-        yield
+        yield outside
     finally:
         for c in ['swapoff', swap], ['rm', '-f', swap]:
             subprocess.run(['sudo', '-n', *c], capture_output=True)
@@ -380,10 +382,10 @@ def main(out):
     first = ['heap', 'maths', 'controls', *(p['name'] for p in t['places']), 'scene', 'cable', 'traffic', 'core', 'player']
     for n in jobs if only else ():  # the other parts as the last build left them
         objects.setdefault(n, [f"{WORK}/controls-{c['source'][:-4]}.o" for c in t['controls'] if c['source'] != 'place-seen.cpp'] if n == 'controls' else [f'{WORK}/{n}.o'])
-    with room(34):  # it takes 30
-        r = subprocess.run([*link, *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
+    with room(34) as outside:  # it takes 31
+        r = subprocess.run([*outside, *link, *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
     if r.returncode:
-        sys.exit(r.stderr[-60000:] + ('The system killed the link. Something beside it took the memory.' if r.returncode == -9 else ''))
+        sys.exit(r.stderr[-60000:] + ('The system killed the link. Something beside it took the memory.' if r.returncode in (-9, 137) else ''))
     shutil.copy(f'{TOP}/game/settings/worker.json', out)
     if not only:
         os.makedirs(last)
