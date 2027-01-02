@@ -151,7 +151,7 @@ struct CrownForms {
     // The projected area is an integral of the same translucent shoots
     // encountered on the path through a crown. Accumulate clear fractions
     // per column before integrating. Overlapping tips do not count twice.
-    template<int N> static double tissueArea(const Anatomy& frame,Vec x,Vec y,Vec d){
+    template<int N,class Emit=std::nullptr_t> static double tissueArea(const Anatomy& frame,Vec x,Vec y,Vec d,Emit emit=nullptr){
         if(!frame.tips)return 0.;
         struct Box {float left,right,bottom,top;};
         Box bounds[sizeof(frame.atoms)/sizeof(*frame.atoms)];
@@ -186,6 +186,7 @@ struct CrownForms {
                 }
             }
         }
+        if constexpr(!std::is_same_v<Emit,std::nullptr_t>)emit(x0,y0,dx,dy,clear);
         double projected=0.;
         for(auto t:clear)projected+=1.-t;
         return projected*double(dx)*dy;
@@ -449,9 +450,37 @@ struct CrownForms {
         float x,y,z,r,h;
         SunStudy sky{};
         float topOpacity=0,edgeOpacity=0;
+        float reach=0.f,width=0.f;
+        footprint::Silhouette<32> profile;
+        void sections(const Anatomy& frame,int form,uint8_t family,double& top,double& edge){
+            width=meanSpread*Scaffold::breadth(form,family);
+            auto world=[&](Vec p){return step(step(scale(frame.east,p.x),frame.axis,p.y),frame.north,p.z);};
+            const Vec origin=world({x*width,y+rise(form),z*width});
+            reach=0.f;
+            for(int i=0;i<frame.tips;i++){
+                const auto& t=frame.atoms[i];
+                auto p=diff(t.center,origin);
+                reach=std::max(reach,std::sqrt(dot3(p,p))+std::max(t.radius,t.height));
+            }
+            int image=0;
+            double measures[3]{};
+            profile.build([&](Vec u,Vec v,Vec w,const auto& store){
+                auto a=world(u),b=world(v);
+                double projected=tissueArea<64>(frame,a,b,world(w),[&](float x0,float y0,float dx,float dy,const float* clear){
+                    store(x0-dot3(origin,a),y0-dot3(origin,b),64*dx,64*dy,
+                          [&](unsigned i,unsigned j){
+                              auto s=clear+128*j+2*i;
+                              return 1.-.25*((double(s[0])+s[1])+(double(s[64])+s[65]));
+                          });
+                });
+                if(image<3)measures[image++]=projected;
+            });
+            reach=std::max(reach,profile.extent());
+            top=measures[1];edge=.5*(measures[0]+measures[2]);
+        }
         void project(const Anatomy& frame,int form,uint8_t family){
             double top,edge;
-            aperture<64>(frame,top,edge);
+            sections(frame,form,family,top,edge);
             constexpr double pi=3.141592653589793;
             const double radius=meanSpread*Scaffold::breadth(form,family)*r*radial(form);
             const double height=h*axial(form);

@@ -16,7 +16,7 @@ struct StandOptics {
     static constexpr float centers[bands]={8.75f,22.f};
     struct Crown {
         Vec center,axis;
-        float r2,l2,inverse;
+        float r2,l2,inverse,support;
     };
     // What stands round a crown: in each of six directions the tree that
     // hides most of the sky there, by its distance and the height of its top.
@@ -43,7 +43,19 @@ struct StandOptics {
         }
         float sky(float y)const{return std::clamp(foot+slope*(y-low),0.f,1.f);}
     };
-    struct Pigment {Vec power,normal;uint32_t form,climate;const CrownForms::SunStudy* study;Vec bend,up;float height,level,leaves;Around around;};
+    struct Pigment {
+        Vec power,normal;
+        uint32_t form,climate;
+        const CrownForms::Mass* source;
+        Vec bend,up;
+        float height,level,leaves;
+        Around around;
+        float across;
+        Vec root;
+        float visible(Vec offset,Vec d,Vec axis,float width)const{
+            return source->profile.visible(offset,d,axis,bend,across,height,width);
+        }
+    };
     struct Context {
         double eye[3];
         int axis,sign;
@@ -94,7 +106,7 @@ struct StandOptics {
         return x*x*(3.f-2.f*x);
     }
     struct Group {
-        Packet x,y,z,r2,l2,u,v,w,inverse;
+        Packet x,y,z,r2,l2,u,v,w,inverse,support;
     };
     // Collect neighbours once per region. The two masks retain the
     // exact fine-bin rectangle of each crown, including chart margins.
@@ -189,7 +201,7 @@ struct StandOptics {
                     float v=float((anchor[b]+dim(p,b))*k-j*TreeRange::width);
                     float r=q.spread*shape.r*(q.pine?.884f:1.f);
                     float h=q.height*shape.h*(q.pine?.947f:1.f);
-                    // Fit the smooth disc to both projections of this seed.
+                    // The moment ellipsoid is used for shading coordinates only.
                     if(!(shape.topOpacity>0.f&&shape.edgeOpacity>0.f))continue;
                     constexpr float prior=(1.136f-.5f)/.673f;
                     float ratio=std::sqrt(shape.topOpacity/prior);
@@ -209,7 +221,9 @@ struct StandOptics {
                         return std::sqrt(spread*bound)+std::sqrt(radial*t2)*std::abs(level-sheet);
                     };
                     // Resolve down to a view cosine of .4 before tapering.
-                    float reach=range(5.25f,centers[band]);
+                    const float stretch=q.spread/shape.width;
+                    const float support=shape.reach*std::max(stretch,q.height);
+                    float reach=std::max(range(5.25f,centers[band]),support+14.f);
                     float extent=reach+.23f;
                     int x0=std::max(0,int(std::floor((u-extent)/cell)));
                     int y0=std::max(0,int(std::floor((v-extent)/cell)));
@@ -232,13 +246,13 @@ struct StandOptics {
                     if(!touches)continue;
                     Vec t=bladeSense::paint(q.form,q.hue,q.aridity,q.family);
                     Vec power{t.x*t.x,t.y*t.y,t.z*t.z};
-                    lobes.push_back({p,q.axis,r*r,h*h,1.f/(reach*reach)});
+                    lobes.push_back({p,q.axis,r*r,h*h,1.f/(reach*reach),support});
                     uint32_t slot=0;
                     if(q.climate){
                         frost.push_back({tile.climates[q.climate-1],bladeSense::paint(q.form,q.hue,0.f,q.family),q.aridity});
                         slot=uint32_t(frost.size());
                     }
-                    pigment.push_back({power,q.terrainNormal,uint32_t(q.form),slot,&shape.sky,q.bend,q.up,q.height,level,1.f-.7f*std::clamp(q.aridity-1.f,0.f,1.f),Around()});
+                    pigment.push_back({power,q.terrainNormal,uint32_t(q.form),slot,&shape,q.bend,q.up,q.height,level,1.f-.7f*std::clamp(q.aridity-1.f,0.f,1.f),Around(),1.f/stretch,diff(add(relative,q.base),p)});
                     const float middle=dot3(p,this->radial);
                     feet.push_back({dot3(p,east),dot3(p,north),middle-level,middle+.80f*h,r});boxes.push_back({x0,x1,y0,y1,band,touches});
                 }
@@ -306,14 +320,14 @@ struct StandOptics {
                 const auto& box=boxes[t];
                 // Project the unfiltered broad sphere onto page up.
                 // A crown wider than 20 m needs the unrestricted test.
-                const float altitude=dot3(radial,q.center),extent=std::sqrt(1.692f*std::max(q.r2,q.l2));
+                const float altitude=dot3(radial,q.center),extent=std::max(q.support,std::sqrt(1.692f*std::max(q.r2,q.l2)));
                 const int start=std::max(q.r2,q.l2)>400.f?0:std::clamp(int(pigment[t].height*.5f)-1,0,5);
                 visit(box,[&](int k){
                     const int index=cursor[k]++,n=index%width;
                     auto& pack=groups[index/width];
                     pack.x[n]=q.center.x;pack.y[n]=q.center.y;pack.z[n]=q.center.z;
                     pack.u[n]=q.axis.x;pack.v[n]=q.axis.y;pack.w[n]=q.axis.z;
-                    pack.r2[n]=q.r2;pack.l2[n]=q.l2;pack.inverse[n]=q.inverse;
+                    pack.r2[n]=q.r2;pack.l2[n]=q.l2;pack.inverse[n]=q.inverse;pack.support[n]=q.support;
                     auto& slots=membership[index/width];
                     slots.id[n]=uint16_t(t);
                     for(int h=start;h<6;h++){
@@ -444,11 +458,13 @@ struct StandOptics {
     };
     // Part of a crown that is still missing behind its standing form.
     // The two parts together have exactly the crown's own opacity.
-    static float leftOver(const Context& c,float cover,float height,Vec p,float x,float y,float z){
-        const Vec q{p.x+x,p.y+y,p.z+z};
-        // Match TreeRange's handover for saplings on both eye and
-        // solar rays. The actual crown dimensions stay unchanged.
-        const float alone=individualTree(c.camera,height,std::sqrt(dot3(q,q)));
+    static float individual(const Context& c,const Pigment& ink,Vec p,float x,float y,float z){
+        // Evaluate both passes at the same planted root, even where
+        // the crown has grown sideways or high above the ground.
+        const Vec q=add(Vec{p.x+x,p.y+y,p.z+z},ink.root);
+        return individualTree(c.camera,ink.height,std::sqrt(dot3(q,q)));
+    }
+    static float leftOver(float cover,float alone){
         return cover*(1.f-alone)/std::max(.0000001f,1.f-cover*alone);
     }
     // Adjacent interval centres share a single sight line. Resolve a
@@ -491,16 +507,13 @@ struct StandOptics {
         const float flat=std::sqrt(std::max(.04f,1.f-mu*mu));
         const float length=std::min(limit,top/std::max(.03f,mu));
         const int steps=std::max(1,int(std::ceil(length*flat/stride)));
-        const float pace=length/steps,variance=.339f*pixel*pixel;
+        const float pace=length/steps;
         float mass=0.f,clear=1.f,exposure=0.f,warm=0.f,opening=0.f,pole=0.f,forward=0.f;
         Vec power{};
         Strip strip;
         const Page* known=nullptr;Page::Bearing toSun{},toAmber{};      // the two lights as seen from the page of the last trees
-        // For a finite interval, centre = p + ahead*d + residual.
-        // The transverse test limits the residual to 27.2 m for
-        // 20 m semi-axes and 10.4 m pixels. The extra room covers
-        // reconstruction error and the camera ray's normalization.
-        // Taller trees are already fully drawn by TreeRange.
+        // Narrow the height bucket only for finite eye intervals.
+        // Leave the last (unbounded) interval entirely intact.
         float meters=0.f,unit=0.f;
         if(steps>1&&pixel<=10.4f){
             meters=std::sqrt(dot3(p,p));
@@ -528,9 +541,7 @@ struct StandOptics {
                 const float bucket=(meters-low+40.f)*unit;
                 if(unit>0.f&&k+1<steps&&bucket<6.f)filter=std::max(0,int(bucket)-1);
                 const auto& level=e.levels[region][filter];
-                // sqrt(a+b) <= sqrt(a)+sqrt(b). The extra radius is
-                // at most sqrt(1.692*.339) times the projected pixel.
-                const float altitude=dot3(e.radial,point),slope=dot3(e.radial,d),pad=.25f+.760f*pixel;
+                    const float altitude=dot3(e.radial,point),slope=dot3(e.radial,d),pad=.25f+pixel;
                 const float a=altitude+low*slope,b=altitude+high*slope;
                 if(std::max(a,b)<level.low-pad||std::min(a,b)>level.high+pad)continue;
             }
@@ -543,38 +554,34 @@ struct StandOptics {
                 Packet ahead=x*d.x+y*d.y+z*d.z;
                 Packet xx=x-d.x*ahead,yy=y-d.y*ahead,zz=z-d.z*ahead;
                 Packet cross2=xx*xx+yy*yy+zz*zz;
-                Packet bound=1.692f*((g.r2>g.l2?g.r2:g.l2)+variance);
+                Packet reach=g.support+pixel;
+                Packet bound=reach*reach;
                 // Both interval ends and the transverse bound are
                 // independent. Test all three before loading the axis.
                 mask&=inside(ahead-low-.8f,bound-cross2)&positive(high-ahead);
                 if(!mask)continue;
-                Packet axial=g.u*d.x+g.v*d.y+g.w*d.z;
-                Packet radius=g.r2+variance;
-                Packet height=g.l2+(g.r2-g.l2)*axial*axial;
-                Packet extent=height+variance;
-                Packet projection=(x*g.u+y*g.v+z*g.w)-ahead*axial;
-                Packet norm2=cross2*extent+(g.r2-g.l2)*projection*projection;
-                Packet measure=radius*extent;
-                Packet dose=.673f*norm2;
-                mask&=positive(1.136f*measure-dose);
-                if(!mask)continue;
-                Packet inverse=1.f/measure;
-                Packet gate=1.136f-dose*inverse;
-                Packet portion=(g.r2*height)*inverse;
-                Packet impact=blendEdge(gate)*blendEdge((ahead+.8f)*.4f)*root(portion>0.f?portion:0.f);
                 while(mask){
                     const int lane=__builtin_ctz(mask);mask&=mask-1;
                     const auto& ink=e.pigment[slots.id[lane]];
-                    float cover=std::min(1.f,impact[lane])*ink.leaves;
-                    if(!(cover>.0005f))continue;
-                    if(treeSize()>0.f){cover=leftOver(c,cover,ink.height,p,x[lane],y[lane],z[lane]);if(!(cover>.0005f))continue;}
+                    float alone=treeSize()>0.f?individual(c,ink,p,x[lane],y[lane],z[lane]):0.f;
+                    if(alone>=1.f)continue;
+                    const Vec axis{g.u[lane],g.v[lane],g.w[lane]};
+                    const Vec off{-xx[lane],-yy[lane],-zz[lane]};
+                    float projected=ink.visible(off,d,axis,pixel)*ink.leaves;
+                    float cover=leftOver(std::clamp(projected,0.f,1.f),alone);
+                    if(!(cover>0.f))continue;
                     const float w=cover*clear;
-                    if(w<.08f*mass){clear*=1.f-cover;continue;}      // what little shows behind the crowns in front has their mean light and colour
                     const auto& leaf=bladeSense::types[ink.form];
                     // The front of the crown on this ray, from its centre.
                     const float R2=g.r2[lane],L2=g.l2[lane];
-                    const float rim=std::max(0.f,1.f-std::min(1.f,norm2[lane]*inverse[lane]));
-                    const float walk=.64f*std::sqrt(rim*R2*L2/std::max(.0001f,height[lane]));
+                    const float ax=dot3(d,axis),proj=dot3(off,axis);
+                    const float height=L2+(R2-L2)*ax*ax;
+                    const float variance=.339f*pixel*pixel;
+                    const float extent=height+variance;
+                    const float radius=R2+variance;
+                    const float norm2=cross2[lane]*extent+(R2-L2)*proj*proj;
+                    const float rim=std::max(0.f,1.f-std::min(1.f,norm2/(radius*extent)));
+                    const float walk=.64f*std::sqrt(rim*R2*L2/std::max(.0001f,height));
                     const Vec rel{-xx[lane]+d.x*walk,-yy[lane]+d.y*walk,-zz[lane]+d.z*walk};
                     const Vec across=cross3(ink.up,ink.bend);
                     const float r=std::sqrt(R2),h=std::sqrt(L2);
@@ -587,7 +594,7 @@ struct StandOptics {
                         return 1.f-.55f*ink.around.hidden(way.turn,y,out,std::max(.02f,way.rise));
                     };
                     auto lit=[&](Vec star){
-                        const auto field=ink.study->evaluate({dot3(ink.bend,star),dot3(ink.up,star),dot3(across,star)});
+                        const auto field=ink.source->sky.evaluate({dot3(ink.bend,star),dot3(ink.up,star),dot3(across,star)});
                         return std::min(1.f/(1.f-crownSky),std::max(1.f-crownStar,field.offset+dot3(local,field.slope)));
                     };
                     const float open=w*leaf.sky;
@@ -621,7 +628,6 @@ struct StandOptics {
         const float angular=angular2+.5f*radiusSun*radiusSun;
         float mass=0.f,trans=1.f,umbra=0.f,forward=0.f;
         Vec power{};float exposure=0.f,opening=0.f,linear=0.f,polar=0.f,pole=0.f;
-        const float variance=.339f*pixel*pixel;
         int stride=sweep.spread?1:bands;
         for(int band=0;band<bands;band+=stride){
             const auto& address=sweep.level[band];
@@ -645,73 +651,44 @@ struct StandOptics {
                 if(!mask)continue;
                 Packet x=g.x-point.x,y=g.y-point.y,z=g.z-point.z;
                 Packet ahead=x*d.x+y*d.y+z*d.z;
-                // Bounding sphere in the plane normal to the ray.
-                // Broad testing is padded past the ellipsoid kernel.
+                // Include every projected terminal in the transverse bound.
                 Packet xx=x-d.x*ahead,yy=y-d.y*ahead,zz=z-d.z*ahead;
                 Packet cross2=xx*xx+yy*yy+zz*zz;
-                Packet bound=1.692f*((g.r2>g.l2?g.r2:g.l2)+variance);
-                if(!(mask&inside(ahead,bound-cross2)))continue;
-                Packet axial=g.u*d.x+g.v*d.y+g.w*d.z;
-                Packet radius=g.r2+variance;
-                Packet height=g.l2+(g.r2-g.l2)*axial*axial;
-                Packet extent=height+variance;
-
-                Packet projection=(x*g.u+y*g.v+z*g.w)-ahead*axial;
-                Packet norm2=cross2*extent+(g.r2-g.l2)*projection*projection;
-                Packet measure=radius*extent;
-                Packet dose=.673f*norm2;
-                mask&=inside(ahead,1.136f*measure-dose);
+                Packet support=g.support+pixel;
+                mask&=inside(ahead,support*support-cross2);
                 if(!mask)continue;
-                // Evaluate the geographic margin only for rays that
-                // intersect the actual inclined ellipsoid.
                 Packet fx=g.x-focus.x,fy=g.y-focus.y,fz=g.z-focus.z;
                 Packet z0=fx*e.radial.x+fy*e.radial.y+fz*e.radial.z;
                 Packet r=((fx*fx+fy*fy+fz*fz)-z0*z0)*g.inverse;
                 mask&=nearby(r);
                 if(!mask)continue;
                 Packet fade=blendEdge((1.f-r)*3.9f)*blendEdge((ahead+.8f)*.4f);
-                Packet inverse=1.f/measure;
-                Packet gate=1.136f-dose*inverse;
-                Packet portion=(g.r2*height)*inverse;
-                Packet impact=blendEdge(gate)*fade*root(portion>0.f?portion:0.f);
                 while(mask){
                     const int lane=__builtin_ctz(mask);mask&=mask-1;
                     const int crown=slots.id[lane];
                     const auto& ink=e.pigment[crown];
-                    float weight=impact[lane]*ink.leaves;
+                    const Vec axis{g.u[lane],g.v[lane],g.w[lane]};
+                    const Vec off{-xx[lane],-yy[lane],-zz[lane]};
+                    const float alone=treeSize()>0.f?individual(c,ink,p,x[lane],y[lane],z[lane]):0.f;
+                    if(alone>=1.f)continue;
+                    float cover=std::clamp(ink.visible(off,d,axis,pixel)*ink.leaves,0.f,1.f);
+                    if(!(cover>0.f))continue;
+                    float weight=leftOver(cover,alone)*fade[lane];
                     if constexpr(cast){
-                        if(treeSize()>0.f)weight=leftOver(c,std::min(1.f,weight),ink.height,p,x[lane],y[lane],z[lane]);
                         // A solar footprint and an uncovered view through this
                         // same crown are correlated near opposition. Only the
                         // unresolved fraction contributes to their covariance.
-                        // K = smoothstep(1.136 - .673 r²) has area pi*.636/.673,
-                        // second moment pi*(.136 + 13/35)/.673 and gradient
-                        // energy 4.8*pi*.636 in normalized crown units.
-                        constexpr float opacity=(.136f+13.f/35.f)/.636f;
-                        constexpr float edge2=(9.f/70.f)/(.673f*4.8f*.636f);
-                        constexpr float reach=8.f*edge2;
+                        // An uncovered ray toward the star remains
+                        // uncovered when the incoming direction coincides
+                        // with it. Resolve their overlap on the same form.
                         float ax=x[lane],ay=y[lane],az=z[lane];
-                        float R=g.r2[lane],L=g.l2[lane];
                         float dist2=ax*ax+ay*ay+az*az;
-                        if(angular*dist2<reach*std::max(R,L)){
-                            float u=g.u[lane],v=g.v[lane],w=g.w[lane];
-                            float tilt=split.x*u+split.y*v+split.z*w;
-                            // Convert the stellar disc's second moment and the
-                            // chord between the rays into the ellipsoid metric.
-                            float chord=angular+(R/L-1.f)*tilt*tilt;
-                            float match=std::max(0.f,1.f-(dist2*chord)/(reach*R));
-                            float sharing=match*match*opacity*(1.f-portion[lane]);
-                            float t=ax*receiver.x+ay*receiver.y+az*receiver.z;
-                            float px=ax-receiver.x*t,py=ay-receiver.y*t,pz=az-receiver.z*t;
-                            float normal=u*receiver.x+v*receiver.y+w*receiver.z;
-                            float heightV=L+(R-L)*normal*normal;
-                            float extentV=heightV+variance;
-                            float proj=px*u+py*v+pz*w;
-                            float inv=1.f/((R+variance)*extentV);
-                            float loss=(px*px+py*py+pz*pz)*extentV+(R-L)*proj*proj;
-                            float eye=smooth1(1.136f-.673f*loss*inv)*fade[lane]*std::sqrt(R*heightV*inv);
+                        if(angular*dist2<pixel*pixel){
+                            float overlap=1.f-std::sqrt(angular*dist2)/pixel;
+                            float eye=std::clamp(ink.visible({-ax,-ay,-az},receiver,axis,pixel)*ink.leaves,0.f,1.f);
+                            eye=leftOver(eye,alone)*fade[lane];
                             float correlated=std::max(0.f,weight-eye)/std::max(1.e-6f,1.f-eye);
-                            weight-=sharing*(weight-correlated);
+                            weight-=overlap*(weight-correlated);
                         }
                         float exposed=.19f+.81f*smooth1((dot3(ink.normal,sun)+.18f)*1.84f);
                         umbra+=weight*exposed*(1.f-umbra);

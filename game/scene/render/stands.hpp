@@ -685,7 +685,9 @@ struct TreeRange{
         Vec center,axis;
         float dotAxis,metric,radius,invLength,weight,pole,opening;
         Vec green;
-        float fill;
+        const CrownForms::Mass* source;
+        Vec bend,shift;
+        float across,height,support,leaves;
         int y0,y1;
         float closest;
         int guide;
@@ -1367,6 +1369,9 @@ struct TreeRange{
         float gain=smooth1((pixels-2.31f)/5.7f);
         const auto& shape=CrownForms::moments(species,q.code,q.family);
         Vec across=cross3(q.axis,q.bend);
+        Vec measured=step(center,q.bend,shape.x*q.spread);
+        measured=step(measured,across,shape.z*q.spread);
+        measured=step(measured,q.axis,q.height*shape.y);
         center=step(center,q.bend,shape.x*q.spread*(1.f-gain));
         center=step(center,across,shape.z*q.spread*(1.f-gain));
         center=step(center,q.axis,q.height*(shape.y*(1.f-gain)+CrownForms::offset(species)*gain));
@@ -1601,6 +1606,9 @@ struct TreeRange{
             envelope=branches->support*(1.f+std::sqrt(dot3(form.drift,form.drift))/std::min(l,r));
             bound*=envelope;
         }
+        Vec shift=diff(measured,localCenter);
+        float measuredBound=gain<1.f?shape.reach*std::max(q.height,q.spread/shape.width)+std::sqrt(dot3(shift,shift)):0.f;
+        bound=std::max(bound,measuredBound);
         if(clipped(center,bound+2.f))return;
         float z=dot3(c.forward,center);
         if(z<=bound)return;
@@ -1610,7 +1618,8 @@ struct TreeRange{
         float az=dot3(q.axis,c.forward);
         auto extent=[&](Vec axis,float xy){
             float tilt=dot3(axis,q.axis)-xy*az;
-            return perspective*envelope*std::sqrt(std::max(.0001f,r*r*(1+xy*xy)+(l*l-r*r)*tilt*tilt))+2.f;
+            float close=envelope*std::sqrt(std::max(.0001f,r*r*(1+xy*xy)+(l*l-r*r)*tilt*tilt));
+            return perspective*std::max(close,measuredBound*std::sqrt(1+xy*xy))+2.f;
         };
         float ex=extent(c.right,sx),ey=extent(c.up,sy);
         float xx=.5f*c.w+sx*focal,yy=.5f*c.h-sy*focal;
@@ -1619,27 +1628,6 @@ struct TreeRange{
         if(top>=bottom||left>=right)return;
         int id=int(list.size());
         float fade=std::max(0.f,(bySize>=0.f?bySize:smooth1((TreeRange::reach-filtered)/866.f))-show);
-        // Integrate this seed's visible tissue in the same units as its stand.
-        float projected=0.f;
-        if(gain<1.f){
-            // The blend changes the work envelope. Compare
-            // projected areas in the actual view before mixing.
-            float mu=dot3(q.axis,center);
-            float a=std::min(1.f,mu*mu/std::max(.0001f,dot3(center,center)));
-            float v=crownRadius*shape.topOpacity,h=crownHeight*shape.edgeOpacity;
-            float actual=r*std::sqrt(a*r*r+(1.f-a)*l*l);
-            float wanted=crownRadius*std::sqrt(a*v*v+(1.f-a)*h*h);
-            if(gain>0.f){
-                // Interpolating the support shrinks all visible
-                // terminals. Give this missing area to the
-                // unresolved fraction of the same population.
-                float x=q.spread*scaleModel*CrownForms::width(species);
-                float y=q.height*scaleModel*CrownForms::span(species);
-                float full=x*std::sqrt(a*x*x+(1.f-a)*y*y);
-                wanted*=1.f+gain*(full-actual)/(full*std::max(.0001f,1.f-gain));
-            }
-            projected=std::min(1.f,wanted/actual);
-        }
         const auto dye=bladeSense::terminal(species,q.hue,q.family);
         const float dryness=patch->stress(q,garden.crownSeason);
         const Vec tint=garden.colorLeaves(dye.rms,dryness);
@@ -1647,7 +1635,8 @@ struct TreeRange{
         float weight=fade/std::max(.000001f,detail);
         list.push_back({localCenter,q.axis,dot3(localCenter,q.axis),r*r/(l*l)-1.f,r,1.f/l,weight,
             bladeSense::types[species].pole,bladeSense::types[species].sky,
-            tint,projected,top,bottom,
+            tint,&shape,q.bend,shift,shape.width/q.spread,q.height,measuredBound,
+            1.f-.7f*std::clamp(q.aridity-1.f,0.f,1.f),top,bottom,
             maxPixel<=.005f?dist-64.f:0.f,guideFor(),detail,smooth1((1.f-fade)*1.912f)});
         auto& crown=list.back();
         crown.envelope=envelope;
@@ -1816,20 +1805,28 @@ struct TreeRange{
             F width=1.22f*b.radius*cone;
             F clearance=dist-(b.envelope*b.envelope-1.f)*b.radius*b.radius;
             const F entry=t-(b.radius+1.f/b.invLength)*b.envelope;
-            auto possible=(clearance<width)&(entry<depth*1.e6f)&~foliage::branchLight.closed(entry);
+            auto touched=clearance<width;
+            if(b.support>0.f){
+                V off=q-V(b.shift);
+                F along=dot(off,d);
+                touched=touched|(dot(off,off)-sq(along)<sq(b.support+cone));
+            }
+            auto possible=touched&(entry<depth*1.e6f)&~foliage::branchLight.closed(entry);
             if(!any(possible))continue;
             float gain=b.guide<0?0.f:forms[b.guide].gain;
             F coverage=0,walk=0,recession=0;
             V observed(0); F opening=0,scatter=0;
             if(gain<1.f){
-                // Integral of the linearly filtered ellipse over the
-                // sensor plane. When the footprint exceeds the radius,
-                // divide out the missing half of the transfer ramp.
-                F disk=b.radius*b.radius*b.fill;
-                F analytic=dist+(b.radius*b.radius-disk);
-                F excess=hi(0.f,width-disk)/(width+disk);
-                coverage=sat(.5f-.5f*analytic/width)*(1.f-sq(excess));
-                walk=-.64f*sqrtF(hi(0.f,-analytic)*inv);
+                // The distant volume and these individually sorted
+                // crowns differ only in traversal. Use the same seed,
+                // transform and projected area through the handover.
+                V p=q-V(b.shift);
+                for(unsigned lanes=possible;lanes;lanes&=lanes-1){
+                    const unsigned i=__builtin_ctz(lanes);
+                    Vec origin{p.x.v[i],p.y.v[i],p.z.v[i]},dir{d.x.v[i],d.y.v[i],d.z.v[i]};
+                    coverage.v[i]=b.source->profile.visible(origin,dir,b.axis,b.bend,b.across,b.height,cone.v[i])*b.leaves;
+                }
+                walk=-.64f*sqrtF(hi(0.f,-dist)*inv);
             }
             if(b.guide>=0){
                 F path=sqrtF(hi(0,-clearance)*inv);

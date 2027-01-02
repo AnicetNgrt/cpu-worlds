@@ -2,16 +2,10 @@
 #include <cstring>
 #include "polar.hpp"
 #include "shore-forest.hpp"
-// Planet-locked foliage columns used for specular river reflections.
-// Geometry comes from the same trees as the primary ray. The volume is
-// independent of horizontal and vertical packet cuts and worker order.
+// Moving water and the shoreline disturbances shared by all bands.
 namespace peri::geo {
 struct RiverAtlas {
-    static constexpr int side=144,count=side*side;
-    static constexpr float step=2.f;
-    float u=0,v=0;
     int axis=0;
-    float strength=0;
     // A separate higher-resolution channel carries the effect of the
     // rendered shoreline stones into the union of all camera bands.
     // Origin snapping keeps the 12.5 cm raster fixed on the planet.
@@ -333,76 +327,14 @@ struct RiverAtlas {
     return mix(sky,white*(scatter/hi(.00001f,mass)),support*opacity);
     }
 
-    struct Grid {
-        float w[count],height[count],variance[count],green[count];
-        void add(int i,float amt,float z,float r,float light){
-            w[i]+=amt;height[i]+=amt*z;
-            variance[i]+=amt*(z*z+r*r);
-            green[i]+=amt*light;
-        }
-    } grid;
     void clear(const Camera& c,const Frame& f){
         collect(f);
-        std::memset(&grid,0,sizeof(grid));
         axis=f.chart.face/2;
-        auto at=[&](int a){
-            double x=c.nearEye[a]*1.e6/step;
-            return float(x-std::floor(x))+.5f*(side-1);
-        };
-        u=at((axis+1)%3);v=at((axis+2)%3);
         auto origin=[&](int a){
             double x=c.nearEye[a]*8.e6;
             return float(x-std::floor(x))+.5f*(extent-1);
         };
         u0=origin((axis+1)%3);v0=origin((axis+2)%3);disturbed=false;
-        strength=.87f*std::clamp((131.f-f.clearance)*.035f,0.f,1.f);
-    }
-    void crown(Vec center,float radius,float height,float light,float density){
-        const float q[]={center.x,center.y,center.z};
-        float a=q[(axis+1)%3]/step+u,b=q[(axis+2)%3]/step+v,z=q[axis];
-        float halo=radius*1.17f+1.42f;
-        float diameter=halo/step;
-        if(std::abs(z)>182.f||a+diameter<0||b+diameter<0||a-diameter>=side||b-diameter>=side)return;
-        float scale=1.f/(diameter*diameter);
-        float mass=density*(radius/halo);
-        for(int j=std::max(0,int(b-diameter));j<=std::min(side-1,int(b+diameter));j++)
-            for(int i=std::max(0,int(a-diameter));i<=std::min(side-1,int(a+diameter));i++){
-                float r2=((i-a)*(i-a)+(j-b)*(j-b))*scale;
-                if(r2>=1.f)continue;
-                grid.add(j*side+i,mass*(1.f-r2),z,height*(1.17f-.431f*r2),light);
-            }
-    }
-    inline V echo(V source,V origin,V reflected,F t,F face,F wet,F direct,const V* incident=nullptr)const{
-        F influence=smooth(.85f,.36f,face)*smooth(100.f,49.f,t)*wet*strength;
-        if(!any(influence>0.f))return source;
-        auto orient=[&](V p){return axis==0?V(p.y,p.z,p.x):axis==1?V(p.z,p.x,p.y):p;};
-        V p=orient(origin),r=orient(reflected);
-        F shade=0,light=0;
-        #pragma GCC unroll 1
-        for(float travel:{4.f,9.f,14.f,20.f,27.f,36.f,48.f,65.f,83.f}){
-            V q=p+r*travel;
-            F x=q.x*(1.f/step)+u,y=q.y*(1.f/step)+v;
-            F cut=smooth(float(side)/2-2.f,float(side)/2-13.f,hi(absF(x-side*.5f),absF(y-side*.5f)));
-            F ix=lo(side-2.f,hi(0,floorF(x))),iy=lo(side-2.f,hi(0,floorF(y)));
-            F slot=ix+iy*float(side),fx=sat(x-ix),fy=sat(y-iy);
-            auto field=[&](const float* plane){
-                F a=Horizon::gather(plane,slot),b=Horizon::gather(plane,slot+1.f);
-                F c=Horizon::gather(plane,slot+float(side)),d=Horizon::gather(plane,slot+float(side+1));
-                return mix(mix(a,b,fx),mix(c,d,fx),fy);
-            };
-            F energy=field(grid.w);
-            if(!any(energy>0.f))continue;
-            F inv=1.f/hi(.00001f,energy);
-            F mid=field(grid.height)*inv;
-            F spread=hi(.8f,field(grid.variance)*inv-sq(mid));
-            F profile=sat(1.f-sq(q.z-mid)/(spread+sq(.044f*travel)));
-            F weight=sat(energy*profile*(1.58f-.007f*travel))*cut*(1.f-shade);
-            shade=shade+weight;
-            light=light+weight*(field(grid.green)*inv);
-        }
-        V radiance=V(.147f,.261f,.115f)*light*(.28f+.879f*direct)+V(.023f,.047f,.066f)*shade;
-        if(incident)radiance=(V(.147f,.261f,.115f)*light+V(.023f,.047f,.066f)*shade)*(*incident);
-    return source+(radiance-source*shade)*influence;
     }
 };
 }

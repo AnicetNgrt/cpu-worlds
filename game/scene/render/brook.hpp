@@ -1046,7 +1046,13 @@ IN_WATER V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F 
         F t=hit.t*1.e6f;
         sky=frame.riverImage->fallingEcho(sky,hit.dp,reflected,n,s.bed+(frame.level-7790.f),
                                            t,face,roughness,runoff,direct,visibility,terminator,incident?&incident->field.white:nullptr);
-        sky=frame.riverImage->echo(sky,d*t,reflected,t,face,runoff,direct,incident?&incident->field.white:nullptr);
+        if(frame.lakeTrees){
+            V skyPower=incident?incident->field.sky:V(1.f)*(.051f+.138f*terminator);
+            V primary=incident?incident->field.primary:V(1.f)*(direct*visibility);
+            V companion=incident?incident->field.secondary:V(0);
+            sky=frame.lakeTrees->observe(sky,d*t,reflected,t,face,roughness,pixel,
+                                         runoff,skyPower,primary,companion);
+        }
     }
     F depth=rain.depth*hi(.093f,1.93f*smooth(.07f,-6.27f,s.margin)+.18f*cobble+.04f*fine);
     depth=sel(s.riverDepth>0.f,hi(.012f,s.riverDepth*rain.depth),depth);

@@ -5472,7 +5472,7 @@ struct Garden {
     ;
 #endif
     std::unique_ptr<ShoreForest> lakeTrees;
-    void prepareReservoir(const Camera& c,const Frame& f){
+    void prepareReservoir(const Camera& c,const Frame& f,bool hasRiver){
         // chart.empty bounds the nearest river, not a standing lake.
         // Include dry observers near the opposite bank using the
         // conservative 535 m pressure-support query.
@@ -5482,9 +5482,9 @@ struct Garden {
         }
         const double* u=f.crust.xyz;
         double head=f.lakeStage;
-        if(head<=0.||f.altitude>7790.+head+168.)
+        if(!hasRiver&&(head<=0.||f.altitude>7790.+head+168.))
             head=basin::boundary(u[0],u[1],u[2],f.crust.evolved);
-        if(head<=0.||f.altitude>7790.+head+168.){
+        if(!hasRiver&&(head<=0.||f.altitude>7790.+head+168.)){
             lakeTrees.reset();
             return;
         }
@@ -5543,7 +5543,10 @@ struct Garden {
                     return scale(add(scale(rho,std::max(0.f,magnitude+n)),scale(tau,std::max(0.f,magnitude-n))),.5f*gain);
                 };
                 store.emit(center,q.axis,r,h,shape.edgeOpacity,shape.topOpacity,
-                           scale(add(rho,tau),leaf.sky),response(top),response(warm),fade,dot3(diff(center,base),q.up));
+                           scale(add(rho,tau),leaf.sky),response(top),response(warm),
+                           fade*(1.f-.7f*std::clamp(q.aridity-1.f,0.f,1.f)),dot3(diff(center,base),q.up),
+                           &shape.profile,q.bend,shape.width/q.spread,q.height,
+                           shape.reach*std::max(q.height,q.spread/shape.width));
                 Vec bark{.049f,.032f,.018f};
                 store.emit(step(base,q.axis,.295f*q.height),q.axis,.77f*q.girth,.303f*q.height,
                            .95f,.882f,bark,scale(bark,.32f),scale(bark,.32f),fade,.295f*q.height);
@@ -5553,32 +5556,14 @@ struct Garden {
     }
     std::unique_ptr<RiverAtlas> riverImage;
     void prepareRiver(const Camera& c,const Frame& f){
-        prepareReservoir(c,f);
-        if(!f.chart.active||f.clearance>=131.f||f.chart.empty>=177.f){
+        bool hasRiver=f.chart.active&&f.clearance<131.f&&f.chart.empty<177.f;
+        prepareReservoir(c,f,hasRiver);
+        if(!hasRiver){
             riverImage.reset();
             return;
         }
         if(!riverImage)riverImage=std::make_unique<RiverAtlas>();
-        auto& image=*riverImage;
-        image.clear(c,f);
-        const int ax=f.chart.face/2,a=(ax+1)%3,b=(ax+2)%3;
-        const double eye[3]={c.nearEye[0]*1.e6,c.nearEye[1]*1.e6,c.nearEye[2]*1.e6};
-        const double scale=1.e7/std::sqrt(eye[0]*eye[0]+eye[1]*eye[1]+eye[2]*eye[2]);
-        const int i0=int(std::floor(eye[a]*scale/TreeRange::width));
-        const int j0=int(std::floor(eye[b]*scale/TreeRange::width));
-        for(int j=j0-2;j<=j0+2;j++)for(int i=i0-2;i<=i0+2;i++){
-            auto tile=TreeRange::local(ax,eye[ax]<0?-1:1,i,j,sun);
-            Vec origin{float(tile->anchor[0]-eye[0]),float(tile->anchor[1]-eye[1]),float(tile->anchor[2]-eye[2])};
-            for(const auto& q:tile->trees){
-                Vec base=add(origin,q.base);
-                Vec center=step(base,q.axis,q.height*(q.pine?.639f:q.fan?.731f:.683f));
-                float r=q.spread*(q.pine?1.23f:q.fan?1.071f:1.12f);
-                float h=q.height*(q.pine?.436f:q.fan?.332f:.372f);
-                float strength=(.61f+.56f*q.hue+.163f*q.seed)*daylight;
-                image.crown(center,r,h,strength,.85f+.36f*q.amount);
-                image.crown(step(base,q.axis,q.height*.289f),.336f,h*.8f,.14f,.41f);
-            }
-        }
+        riverImage->clear(c,f);
     }
     // Each geographic shard can prepare its ground and its trees in
     // parallel. When the fragments are consumed the ground still comes

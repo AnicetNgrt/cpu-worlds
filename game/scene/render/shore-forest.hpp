@@ -1,5 +1,6 @@
 #pragma once
 #include "polar.hpp"
+#include "angular-sections.hpp"
 #include <algorithm>
 #include <vector>
 
@@ -14,10 +15,13 @@ struct ShoreForest {
         Vec sky,primary,companion;
         float density,foot;
         int id;
+        const footprint::Silhouette<32>* profile;
+        Vec bend;
+        float across,height,margin;
     };
     struct Sphere {
         Vec center;
-        float radius;
+        float radius,margin;
         int begin,end,skip;
     };
     std::vector<Leaf> leaf;
@@ -26,14 +30,18 @@ struct ShoreForest {
     float strength=0;
     void clear(float active){leaf.clear();node.clear();strength=active;}
     void emit(Vec center,Vec axis,float radius,float height,float edge,float top,
-              Vec sky,Vec primary,Vec companion,float density,float foot){
+              Vec sky,Vec primary,Vec companion,float density,float foot,
+              const footprint::Silhouette<32>* profile=nullptr,Vec bend={},
+              float across=0.f,float actual=0.f,float reach=0.f){
         // A unit cubic in squared radius has integral pi/2. Enlarge
         // both supports by sqrt(2), preserving the measured projected
         // area of a crown at every view inclination.
         if(radius<=.001f||height<=.001f||density<=0.f)return;
         float r=2.f*radius*radius,e=2.f*(height*edge)*(height*edge),t=r*(top*top);
-        float extent=std::sqrt(std::max({r,e,t}));
-        leaf.push_back({center,axis,r,e,t,extent,sky,primary,companion,density,foot,int(leaf.size())});
+        float extent=profile?reach:std::sqrt(std::max({r,e,t}));
+        leaf.push_back({center,axis,r,e,t,extent,sky,primary,companion,density,foot,
+                        int(leaf.size()),profile,bend,across,actual,
+                        profile?footprint::Silhouette<32>::margin(across,actual):1.f});
     }
     void split(int begin,int end){
         Vec low{1.e9f,1.e9f,1.e9f},high{-1.e9f,-1.e9f,-1.e9f};
@@ -43,14 +51,15 @@ struct ShoreForest {
             high={std::max(c.x,high.x),std::max(c.y,high.y),std::max(c.z,high.z)};
         }
         Vec p{(high.x+low.x)*.5f,(high.y+low.y)*.5f,(high.z+low.z)*.5f};
-        float r=0;
+        float r=0,margin=1.f;
         for(int i=begin;i<end;i++){
             const auto& c=leaf[i].center;
             float x=c.x-p.x,y=c.y-p.y,z=c.z-p.z;
             r=std::max(r,std::sqrt(x*x+y*y+z*z)+leaf[i].extent);
+            margin=std::max(margin,leaf[i].margin);
         }
         int j=int(node.size());
-        node.push_back({p,r+.015f,begin,end,0});
+        node.push_back({p,r+.015f,margin,begin,end,0});
         if(end-begin>4){
             float x=high.x-low.x,y=high.y-low.y,z=high.z-low.z;
             int k=x>y&&x>z?0:y>z?1:2;
@@ -99,20 +108,21 @@ struct ShoreForest {
         if(!any((mixIn>0.f)&(far>0.f)))return source;
         V flux(0.f);
         F total=0.f,clearLow=1.f,clearHigh=1.f,clearCore=1.f;
-        // The entire tapered beam is bounded by these two slopes.
-        // For each component the farthest valid leaf's projected
-        // radius plus the largest longitudinal offset fits inside:
-        // sqrt(r^2 + w^2 + (s*d)^2) <= r + w + s*d.
+        // The equivalent square has side sqrt(1.8) times the geometric
+        // mean of both beam radii. Bound both it and the stem ellipse
+        // before descending a node, including each side beam's shift.
         F spreadX=spread*sqrtF(lateral);
-        F spreadY=spread*(amount+std::sqrt(residual/.15f));
+        F spreadY=spread*std::sqrt(residual/.15f);
         for(int id=0;id<int(node.size());){
             const auto& part=node[id];
             V q=V(part.center)-origin;
             F t=dot(ray,q);
             F back=t+part.radius;
-            F margin=part.radius+width;
+            const float size=std::sqrt(1.8f)*part.margin;
+            F margin=part.radius+width*size;
+            F cone=hi(spreadX,spreadY)*size*hi(0.f,back);
             auto active=(mixIn>0.f)&(far>0.f)&(back>0.f)&(t-part.radius<172.f)&
-                (absF(dot(side,q))<margin+spreadX*back)&(absF(dot(vertical,q))<margin+spreadY*back);
+                (absF(dot(side,q))<margin+cone)&(absF(dot(vertical,q))<margin+cone+dy*back);
             if(!any(active)){id=part.skip;continue;}
             for(int j=part.begin;j<part.end;j++){
                 const auto& tree=leaf[j];
@@ -120,31 +130,45 @@ struct ShoreForest {
                 F distance=dot(c,ray);
                 F beam=hi(0.f,distance)*spread;
                 F x=dot(c,side),y=dot(c,vertical);
-                F g=sq(tree.extent)+sq(width);
                 F sx=sq(beam)*lateral,sy=sq(beam)*(residual/.15f);
                 F shift=distance*dy;
+                F a2=sq(width)+sx,b2=sq(width)+sy;
+                F sensor=sqrtF(1.8f*sqrtF(a2*b2));
+                F span=tree.extent+(tree.profile?sensor*tree.margin:sqrtF(hi(a2,b2)));
                 auto valid=(distance>0.f)&(distance<172.f)&(mixIn>0.f)&(far>0.f)&
-                           (x*x<g+sx)&(sq(hi(0.f,absF(y)-shift))<g+sy);
+                           (x*x<sq(span))&(sq(hi(0.f,absF(y)-shift))<sq(span));
                 if(!any(valid))continue;
-                // Rotate the directional crown covariance into the
-                // horizontal and vertical axes of this particular beam.
-                V pole(tree.axis);
-                F u=sat(sq(dot(pole,ray)));
-                F projected=mix(tree.edge2,tree.top2,u);
-                F a=dot(pole,side),b=dot(pole,vertical);
-                F k=(projected-tree.radius2)/hi(.00001f,sq(a)+sq(b));
-                F xx=tree.radius2+k*a*a+sq(width)+sx;
-                F yy=tree.radius2+k*b*b+sq(width)+sy;
-                F xy=k*a*b;
-                F inv=1.f/hi(1.e-13f,xx*yy-xy*xy);
-                F X=yy*inv*x*x,Y=xx*inv,C=-2.f*xy*x*inv;
-                F normArea=lo(1.f,sqrtF(tree.radius2*projected*inv));
-                F tau=mask(normArea*tree.density,valid)*smooth(.02f,.43f,distance)*smooth(172.f,106.f,distance);
+                // Match the second moment of this part of the reflected
+                // beam. The source also supplies direct and stellar rays.
+                F tau=mask(F(tree.density),valid)*smooth(.02f,.43f,distance)*smooth(172.f,106.f,distance);
+                F X=0,Y=0,C=0;
+                if(!tree.profile){
+                    // The conducting stem has no leaf columns.
+                    V pole(tree.axis);
+                    F u=sat(sq(dot(pole,ray)));
+                    F projected=mix(tree.edge2,tree.top2,u);
+                    F a=dot(pole,side),b=dot(pole,vertical);
+                    F k=(projected-tree.radius2)/hi(.00001f,sq(a)+sq(b));
+                    F xx=tree.radius2+k*a*a+a2,yy=tree.radius2+k*b*b+b2;
+                    F xy=k*a*b;
+                    F inv=1.f/hi(1.e-13f,xx*yy-xy*xy);
+                    X=yy*inv*x*x;Y=xx*inv;C=-2.f*xy*x*inv;
+                    tau=tau*lo(1.f,sqrtF(tree.radius2*projected*inv));
+                }
                 // Clip each reflected footprint at the true bed of its
                 // stem. Use the same beam's vertical spread for the bank.
                 F clip=.03f+sqrtF(.6f*(sq(width)+sy));
                 auto cover=[&](F z,F air){
-                    F shape=ease(sat(1.f-X-z*(Y*z+C)));
+                    F shape=0;
+                    if(!tree.profile)shape=ease(sat(1.f-X-z*(Y*z+C)));
+                    else{
+                        V q=side*(0.f-x)-vertical*z;
+                        for(unsigned bits=valid&(air>0.f);bits;bits&=bits-1){
+                            const unsigned k=__builtin_ctz(bits);
+                            Vec p{q.x.v[k],q.y.v[k],q.z.v[k]},d{ray.x.v[k],ray.y.v[k],ray.z.v[k]};
+                            shape.v[k]=tree.profile->visible(p,d,tree.axis,tree.bend,tree.across,tree.height,sensor.v[k]);
+                        }
+                    }
                     return sat(tau*shape*air*ease(sat(.5f+.5f*(tree.foot-z)/clip)));
                 };
                 F low=cover(y+shift,near),high=cover(y-shift,far);

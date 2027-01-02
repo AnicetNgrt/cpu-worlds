@@ -67,6 +67,8 @@ int main(){
             f.tips=0;
             trial.project(f,species,family);
             assert(trial.topOpacity==0&&trial.edgeOpacity==0);
+            equal(trial.profile.coverage({0,0,0},{0,1,0},4.f),0.);
+            equal(trial.profile.coverage({0,0,0},{1,0,0},4.f),0.);
             trial.project(save,species,family);
             equal(stored.topOpacity,trial.topOpacity);equal(stored.edgeOpacity,trial.edgeOpacity);
             if(i%12==0){
@@ -77,6 +79,23 @@ int main(){
                     return std::memcmp(x,y,bladeBank::words*sizeof(*x))==0;
                 };
                 assert(same(cached->values,baked.values)&&same(cached->directions,baked.directions));
+            }
+            for(auto d:{Vec{0,1,0},Vec{1,0,0},Vec{0,0,1},Vec{.64f,.6f,.48f}}){
+                double whole=stored.profile.coverage({0,0,0},d,4.f)*16.;
+                equal(whole,16.*trial.profile.coverage({0,0,0},d,4.f));
+                equal(whole,16.*stored.profile.coverage(G::scale(d,2.f),d,4.f));
+                double sum=0.;
+                for(int y=0;y<16;++y)for(int x=0;x<16;++x){
+                    auto up=G::unit(G::cross3(d,d.y>.9f?Vec{1,0,0}:Vec{0,1,0}));
+                    auto side=G::cross3(d,up);
+                    auto p=G::step(G::scale(up,(y-7.5f)*.25f),side,(x-7.5f)*.25f);
+                    auto coverage=stored.profile.coverage(p,d,.25f);
+                    equal(coverage,stored.profile.coverage(p,G::scale(d,-1.f),.25f));
+                    assert(coverage>=-1e-6&&coverage<=1.00001);
+                    sum+=coverage*(.25*.25);
+                }
+                if(d.x*d.y*d.z==0.f)equal(whole,sum);
+                assert(whole>0.&&whole<4.f);
             }
             ++checked;
         }
