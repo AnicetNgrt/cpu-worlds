@@ -183,8 +183,15 @@ static bool drawn_in_time(const Camera& c, uint8_t* rgb, int threads, float* cos
     return ok;
 }
 
+static bool numbers(const Camera& c) { // asked here once more, so that a sound() that lets one through is noticed
+    for (const Vec& v : {c.pos, c.forward, c.right, c.up}) if (!std::isfinite(v.x + v.y + v.z)) return false;
+    return std::isfinite(c.tanHalf);
+}
+
 // Every view of a track once, each for itself. It is only about the program coming through. As the worker does, it refuses a view without numbers.
+// An error that begins with "a view" is the program's own fault, and line.py counts it as died.
 static const char* views(const char* path, int threads) {
+    static char fault[80];
     const std::vector<Camera> track = track_of(path);
     if (track.empty()) return "no views";
     std::vector<uint8_t> rgb;
@@ -194,7 +201,11 @@ static const char* views(const char* path, int threads) {
     for (size_t i = 0; i < track.size(); ++i) {
         if (!sound(track[i])) { fprintf(stderr, "VIEW %zu refused\n", i), ++refused; continue; }
         rgb.resize(size_t(track[i].w) * track[i].h * 3);
-        if (!drawn_in_time(track[i], rgb.data(), threads, cost.data())) return "a picture failed";
+        const bool ok = drawn_in_time(track[i], rgb.data(), threads, cost.data());
+        if (!ok || !numbers(track[i])) {
+            std::snprintf(fault, sizeof fault, ok ? "a view without numbers was drawn, picture %zu" : "a view was not drawn, picture %zu", i);
+            return fault;
+        }
         fprintf(stderr, "VIEW %zu drawn\n", i), ++drawn;
     }
     printf("{\"pictures\":%d,\"refused\":%d}\n", drawn, refused);

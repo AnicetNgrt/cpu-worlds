@@ -64,7 +64,8 @@ def draw(views, program, data):
             break
         if 'PLAYER ready' not in ran.stderr or not ran.returncode:
             sys.exit(f'The player did not fly the views: {ran.stdout[-300:]}{ran.stderr[-300:]}')
-        ends.append('not back in time' if ran.returncode == -signal.SIGALRM else f'crashed ({signal.Signals(-ran.returncode).name if ran.returncode < 0 else ran.returncode})')
+        fault = re.search(r'"error":"(a view .*), picture', ran.stdout)
+        ends.append(fault[1] if fault else 'not back in time' if ran.returncode == -signal.SIGALRM else f'crashed ({signal.Signals(-ran.returncode).name if ran.returncode < 0 else ran.returncode})')
         sys.stderr.writelines(line + '\n' for line in re.findall(r'^PLAYER (?:died|thread).*', ran.stderr, re.M))
     return ends
 
