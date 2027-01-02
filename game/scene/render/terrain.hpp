@@ -1338,7 +1338,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                         F weight=influence*(.074f+.504f*sq(1-sat(1.13f*diffuse)));
                         ground=ground*mix(V(1),tint,weight);
                     }
-                    ground=littoral::wetSand(ground,ng,d,h,sea.wet,rough,grain);
+                    ground=littoral::wetSand(ground,ng,d,h,sea.wet,rough,grain,hit.up);
                     if(coat.damp>0.f)ground=stormfilm::settle(frame,hit,coat,ground,ng,d,grain,slope,rough,sea.wet,visibility,terminator,growth);
                     landcover::use(soilKinds,seaRock);
                     if(landcover::on()){brook::countryRock=column.bedrock;brook::ownShare=soilKinds;brook::ownRock=true;}

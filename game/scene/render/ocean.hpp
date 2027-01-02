@@ -2714,12 +2714,12 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
 #else
 ;
 #endif
-inline V wetSand(V ground,V ng,V d,F elevation,F damp,F roughness,F grain){
+inline V wetSand(V ground,V ng,V d,F elevation,F damp,F roughness,F grain,V up){
     F moisture=damp*smooth(7791.2f,7790.f,elevation);
     if(!any(moisture>0))return ground;
     F c=sat(-dot(ng,d));
     V r=d+ng*(2*c);
-    V sky=LightTransport::reflection(0,ng,r,.127f);
+    V sky=LightTransport::reflection(0,up,r,.127f);
     F sheen=.037f+.86f*pow4(1-c)*(1-c);
     F mirror=moisture*sq(moisture)*sheen/(1+4*roughness);
     V wet=ground*(1-.27f*moisture);
