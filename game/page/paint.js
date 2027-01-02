@@ -31,7 +31,7 @@ function desktop(colors){
   if(contrast<3)return desktop(null)
   const pick=t=>table.reduce((a,b)=>Math.abs(a.y-t)<=Math.abs(b.y-t)?a:b).hex
   const ramp=table.map(c=>c.hex)
-  inks.tone=id=>ramp[1+Math.abs(Math.trunc(Number(id)||0)*7)%(ramp.length-1)]
+  inks.tone=id=>ramp[1+Math.abs(Math.trunc(Number(id)||0))%(ramp.length-1)]
   const roles={dark:lo.hex,light:hi.hex,face:contrast<7?hi.hex:pick(Math.max(.52*hi.y,4.5*(lo.y+.05)-.05)),
     shade:contrast<7?lo.hex:pick(.1*hi.y),mid:pick(.23*hi.y)}
   Object.assign(inks,roles)

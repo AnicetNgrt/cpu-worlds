@@ -68,7 +68,12 @@ window.periSites=({$,icon,control,releaseAll,setPanel,setDestination,toast,near}
       r.b.hidden=query?!words.every(w=>r.key.includes(w)):!!(world&&r.body!==world||kind&&r.type!==kind)
       r.b.removeAttribute('data-current')
     }
-    const rank=r=>query?(plain(r.name)===query?0:plain(r.name).startsWith(query)?1:2):r.type==='Flight'?0:1
+    function rank(row){
+      if(query)return plain(row.name)===query?0:plain(row.name).startsWith(query)?1:2
+      // Show local maneuvers first on one world. Keep repeated Land
+      // and Orbit rows below the named places in the system list.
+      return Number((row.type==='Flight')!==!!world)
+    }
     shown=rows.filter(r=>!r.b.hidden).sort((a,b)=>rank(a)-rank(b)||a.name.localeCompare(b.name)||a.body.localeCompare(b.body))
     results.append(...shown.map(r=>r.b))
     $('resultCount').textContent=shown.length+' route'+(shown.length===1?'':'s')
@@ -121,7 +126,11 @@ window.periSites=({$,icon,control,releaseAll,setPanel,setDestination,toast,near}
     },
     update(next,rows){
       bodies=next
-      actions=rows.map(({name,world,type,run,key,extra})=>entry(name,world,type,run,key,extra))
+      actions=rows.map(({name,world,type,run,key,extra,cable})=>{
+        const row=entry(name,world,type,run,key,extra)
+        if(cable)row.b.dataset.cable=cable
+        return row
+      })
       rebuild()
     },
     open(){

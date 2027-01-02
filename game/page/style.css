@@ -124,7 +124,7 @@ dd{text-align:right}
 #inspector{width:min(348px,100% - 2 * var(--edge))}
 .metrics,#timeNumbers,#miniValues,#pathHelp summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;margin-block:4px;text-align:center}
 .metrics div,#timeNumbers>span,#pathHelp summary>span{padding:2px;background:var(--light)}
-.metrics small,#timeNumbers b,#miniValues b,#pathHelp summary b,#scaleTrack,#history,#cameraBars,#cluster>a{display:block}
+.metrics small,#timeNumbers b,#miniValues b,#pathHelp summary b,#scaleTrack,#history,#cameraBars{display:block}
 #pathHelp summary{grid-template-columns:repeat(3,1fr)}
 #timeBars,#miniBars,.bar,#vmTrip{position:relative;display:flex;background:var(--dark);padding:1px;height:7px;overflow:hidden}
 #timeBars i,#miniBars i{background:var(--face)}
@@ -137,7 +137,7 @@ dd{text-align:right}
 #flightMeter{position:absolute;left:var(--edge);top:calc(var(--top) + 24px);width:min(254px,96%)}
 #miniBars{margin-top:3px}
 #miniGap{float:right}
-#cluster>*+*,#cluster>a,#transport>*{margin-top:5px}
+#cluster>*+*,#transport>*{margin-top:5px}
 #cluster canvas,.lane div{width:100%;background:var(--dark);height:auto}
 #history,summary{cursor:pointer}
 .cameraLanes{display:grid;grid-template-columns:10px 1fr;align-items:center}
@@ -160,7 +160,6 @@ dd{text-align:right}
 #workers .breakdown{display:block}
 #pathToggle{width:100%;justify-content:space-between}
 #transport dd{max-width:145px}
-#cluster>a{padding:3px 0}
 #version{word-break:break-all}
 @media(pointer:coarse){
   button,#results button,#kinds button,.panel-top button{min-height:24px;min-width:24px}

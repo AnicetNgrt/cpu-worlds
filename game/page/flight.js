@@ -2555,6 +2555,7 @@ function toast(msg){
   toastTimer=setTimeout(()=>$('toast').hidden=true,2400);
 }
 function setPanel(name=''){
+  const back=panel==='armada'&&name==='destinations';
   if(!name&&$('panel').contains(document.activeElement))document.activeElement.blur();
   if(name){releaseAll();if(inspecting)dock(false)}
   panel=name;
@@ -2567,7 +2568,7 @@ function setPanel(name=''){
     text($('title'),{destinations:'Destinations',armada:'Orbital fleet',paint:'Pixel art',help:'Flight controls',crew:'Pilots'}[name]);
     $('panel').scrollTop=0;
     $(name).scrollTop=0;
-    if(name==='destinations')navigation.open();
+    if(name==='destinations'){if(!back)navigation.open()}
     else $('exit').focus({preventScroll:true});
     if(data) detail(data);
   }
@@ -3134,7 +3135,7 @@ function initTargets(bodies){
   $('landHint').hidden=$('landKey').hidden=!bodies.some(b=>b.descent);
   const routes=[]
   for(const b of bodies){
-    const add=(name,run,key='',type='Flight',extra='')=>routes.push({name,world:b.reference?'Space':b.name,type,run,key,extra})
+    const add=(name,run,key='',type='Flight',extra='',cable)=>routes.push({name,world:b.reference?'Space':b.name,type,run,key,extra,cable})
     if(!b.reference){
       add('Orbit',()=>go(b.id),String(b.id+1))
       add(station(b)?'Station pass':vortex(b)?'Storm pass':'Low pass',()=>go(b.id,true),'','Flight','surface')
@@ -3155,7 +3156,7 @@ function initTargets(bodies){
     for(const [i,name] of (b.ports??b.habitats??[]).entries())
       add(name,()=>b.id===1?flyPort(i):flyOutpost(b.id,i),i?'':['I','T','\\'][b.id],'Places')
     for(const [stop,name,caption,world] of cableStops)
-      if(world===b.id&&cableVisible(stop,bodies[0]))add(name+' · '+caption,()=>cableFlight(stop),'','Space','space elevator')
+      if(world===b.id&&cableVisible(stop,bodies[0]))add(name+' · '+caption,()=>cableFlight(stop),'','Space','space elevator cable '+stop,stop)
   }
   navigation.update(bodies,routes)
 }
@@ -3716,13 +3717,13 @@ function drawAllocation(f){
     ctx.fillStyle=e.pressure>1?window.consoleInks.face:window.consoleInks.shade;
     ctx.fillRect(x,50-h,dx,h);
     const jump=prev===null?0:active-prev;
-    ctx.fillStyle=jump>0?window.consoleInks.light:jump<0?window.consoleInks.face:window.consoleInks.light;
+    ctx.fillStyle=jump<0?window.consoleInks.face:window.consoleInks.light;
     if(jump)ctx.fillRect(x,50-h,dx*1.6,Math.max(3,Math.abs(jump)*44/e.pool)*(jump>0?1:-1));
     ctx.fillRect(x,48-h,dx,3);
     prev=active;
   }
   if(pinned){
-    ctx.fillStyle='white';
+    ctx.fillStyle=window.consoleInks.light;
     ctx.fillRect((128-list.length+cursor)*dx,0,2,52);
   }
   movedRecord=pinned||list.findLast(v=>v.s?.moved?.length);
@@ -4000,7 +4001,6 @@ function inspect(entry){
     text($('chartHelp'),chart==='mix'?'Visible regions by pilot':pinned?'Use ← → to step':'Area by worker · click to pin');
   $('history').hidden=chart==='mix';
   $('lanes').hidden=chart!=='mix';
-  $('openDuet').hidden=chart!=='mix';
   if(chart==='mix'||cameraHistory)traceCameras(f);
   $('overlay').setAttribute('aria-pressed',overlay&&!pinned);
   if(chart==='mix') drawMix(f); else drawTimeline();
