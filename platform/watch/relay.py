@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs on the VM that holds the dashboard's link. Every minute it sends the running VMs, the last deployments and the renderer in use to the watch VM and gets the finished page back,
 over ssh. /compiler-race/ is the benchmark's own page, passed on from its queue through Boat's private link.
-Keeps everything in memory, itself included: this VM's disk is full. Listens on localhost, behind nginx."""
+Keeps everything in memory: this VM's disk is full. Listens on localhost, behind nginx."""
 import collections, http.cookiejar, json, os, shutil, subprocess, threading, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

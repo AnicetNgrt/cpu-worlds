@@ -6,7 +6,7 @@ After=network-online.target
 User=user
 Environment=PATH=/home/user/.ascii:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=/home/user/watch-private/env
-ExecStart=/bin/sh -c 'exec python3 -c "$(boat --no-update ssh $WATCH_VM cat cpu-worlds/platform/watch/relay.py)"'
+ExecStart=/usr/bin/python3 /home/user/watch-private/relay.py
 Restart=always
 RestartSec=3
 
