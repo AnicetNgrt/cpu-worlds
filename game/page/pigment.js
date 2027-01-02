@@ -124,14 +124,49 @@ function buildTable(ramps,winter){
   return table
 }
 
-// Same ordered screen as the films, with a second diagonal stroke in the
-// middle values. Stable in pixel coordinates, with no frame-to-frame noise.
+// Run a flat brush across the paper once, with a narrow broken tip.
+// Reuse the marks in each orientation. No random choices during a flight.
+let strokes
+function brush(){
+  if(strokes)return strokes
+  const marks=new Int16Array(128*128)
+  let seed=237891
+  function draw(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
+  function layer(count,length,thickness,amount){
+    for(let i=0;i<count;i++){
+      const x=draw()*128|0,y=draw()*128|0,n=length*(.6+.84*draw())|0
+      const width=1+(draw()*thickness|0),slope=draw()*.32-.16
+      const p=Math.round((draw()-.5)*amount)
+      for(let j=0;j<n;j++){
+        const top=y+Math.round(j*slope),tip=j>n*.68
+        for(let k=0;k<width;k++){
+          if(tip&&k&&k+j>=n)break
+          const at=((top+k)&127)*128+((x+j)&127)
+          marks[at]+=tip?p>>1:p
+        }
+      }
+    }
+  }
+  layer(440,14,5,21)
+  layer(1740,6,2,31)
+  layer(1300,3,1,16)
+  return strokes=marks
+}
+// Same ordered screen as the films. The marks move a boundary between
+// two inks, never the light itself or the colors on a finished picture.
 function paper(w,h){
-  const veil=new Uint8Array(w*h),order=new Uint8Array(w*h)
+  const veil=new Uint8Array(w*h),order=new Uint8Array(w*h*4)
+  const marks=brush(),area=w*h
+  const press=(i,d)=>Math.min(31,Math.max(0,Math.round(15.5+(d-15.5)*.61+.62*marks[i])))
   for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
     const v=h-y-1, gate=bayer[(x&3)+4*(v&3)]
     const hatch=(x+v*3)&7
-    order[i]=Math.floor(1.526*(gate+.5)+.948*(hatch+.5))
+    const d=Math.floor(1.526*(gate+.5)+.948*(hatch+.5))
+    const u=(x+(v>>3))&127
+    order[i]=press(((v-(x>>2))&127)*128+u,d)
+    order[i+area]=press(((v+(x>>5))&127)*128+u,d)
+    order[i+2*area]=press(((x-(v>>5))&127)*128+((v+(x>>3))&127),d)
+    order[i+3*area]=d
     const edge=smooth(.15,.83,Math.hypot((x+.5-w*.5)/h,(y+.5-h*.5)/h))
     veil[i]=Math.round(255-24*edge*edge)
   }
@@ -149,7 +184,7 @@ function compile(palette,w,h){
       const value=dot(r,g,b)*.843+hi*.157
       tone[i]=value*veil[i]/255
       if(city){
-        const gate=(order[i]-16)/32
+        const gate=(order[i+3*tone.length]-16)/32
         const hot=r-Math.max(.88*b,.94*g),sea=g-.69*b-.216*r
         track[i]=hi-Math.min(r,g,b)<.13*hi?0:hot+16*gate>13?2:sea+9*gate>4.85?1:0
       }else if(custom)track[i]=custom.hues[(r>>3)*1024+(g>>3)*32+(b>>3)]
@@ -160,10 +195,15 @@ function compile(palette,w,h){
       // a silhouette its line. Keep sky and broad faces free of outlines.
       const west=x?tone[i-1]:v,east=x<w-1?tone[i+1]:v
       const north=y?tone[i-w]:v,south=y<h-1?tone[i+w]:v
+      // Cluster faint differences. Reserve the key line for a real edge.
       const lap=4*v-north-south-west-east
-      const edge=Math.max(-27,Math.min(16,lap*.154))
+      const edge=Math.max(-27,Math.min(16,lap*.154-Math.max(-6,Math.min(6,.28*lap))))
+      const dx=Math.abs(west-east),dy=Math.abs(north-south)
+      // Paint along a contour, with the fine ordered screen alone on
+      // silhouettes. The latter preserves wires, branches and pin lights.
+      const direction=dx+dy>=52?3:dy>2*dx+6?1:dx>2*dy+6?2:0
       const light=Math.max(0,Math.min(255,Math.round(v+edge)))
-      pixels[i]=table[track[i]*pitch+order[i]*steps+light]
+      pixels[i]=table[track[i]*pitch+order[i+direction*tone.length]*steps+light]
     }
     return image
   }

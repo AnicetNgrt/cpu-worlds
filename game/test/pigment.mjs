@@ -32,12 +32,20 @@ check({colors:['ffffff']})
 check({colors:['ffffff','000000']})
 check({colors:['f8e1ae','235577','100f26','73c49e','73c49e']})
 check({colors:Array.from({length:512},(_,n)=>(n*32749%16777216).toString(16).padStart(6,'0'))})
-// A two-ink ramp has only one transition on any fixed phase of the dither.
-const data=new Uint8ClampedArray(256*8*4)
-for(let i=0;i<data.length;i+=4){const x=i/4%256;data.set([x,x,x,255],i)}
-compile({colors:['ffffff','000000']},256,8)({data})
-for(let phase=0;phase<8;phase++){
-  let last=0
-  for(let i=phase;i<256;i+=8){assert(data[4*i]>=last);last=data[4*i]}
-  assert.equal(last,255)
+// Vary the light at fixed locations. Each point in a two-ink print should
+// switch just once. The brush need not repeat every eight pixels.
+const w=57,h=32,data=new Uint8ClampedArray(w*h*4),last=new Uint8Array(w*h)
+const shade=compile({colors:['ffffff','000000']},w,h)
+const transitions=new Set()
+for(let light=0;light<256;light++){
+  data.fill(light)
+  shade({data})
+  for(let i=0;i<w*h;i++){
+    const now=data[4*i]
+    assert(now>=last[i])
+    if(now!==last[i])transitions.add(light)
+    last[i]=now
+  }
 }
+assert(last.every(x=>x===255))
+assert(transitions.size>8)
