@@ -5,7 +5,8 @@ import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 const window={}
 runInNewContext(readFileSync(new URL('../page/mixtures.js',import.meta.url),'utf8'),{window,Math})
-const {printer,swatch,price,count}=window.periMixtures
+const {printer,swatch,display,count}=window.periMixtures
+let price
 function score(t,p,q,r,u,v,w){
   const dl=t.l-(p.l*u+q.l*v+r.l*w)/16
   const da=t.a-(p.a*u+q.a*v+r.a*w)/16
@@ -34,12 +35,14 @@ function brute(t,inks){
 let seed=37
 const rgb=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)>>>8).toString(16).padStart(6,'0')
 let dual=0,triple=0,multi=0
-function test(colors,tries){
-  const {stock,fit}=printer(colors),out=new Uint32Array(count*16)
-  const byPixel=new Map(stock.map(p=>[p.pixel,p]))
+function test(colors,tries,screen=false){
+  const ink=printer(colors,screen),out=new Uint32Array(count*16)
+  const transform=screen?display:p=>p
+  price=ink.price
+  const stock=ink.stock.map(transform),byPixel=new Map(ink.stock.map((p,i)=>[p.pixel,stock[i]]))
   for(let n=0;n<tries;n++){
-    const t=swatch(rgb())
-    fit(t,out,0)
+    const target=swatch(rgb()),t=transform(target)
+    ink.fit(target,out,0)
     const expected=brute(t,stock),patterns=new Set()
     for(let i=0;i<count;i++){
       const tile=out.subarray(16*i,16*i+16)
@@ -60,7 +63,8 @@ function test(colors,tries){
     if(patterns.size>=3)multi++
   }
 }
-for(const n of [1,2,3,4,8,12,21])test(Array.from({length:n},rgb),n<12?36:9)
+for(const screen of [false,true])
+  for(const n of [1,2,3,4,8,12,21])test(Array.from({length:n},rgb),n<12?36:9,screen)
 test(['000000','eeeeee','121212','121212','fefefe','010101','999999'],36)
 test(['ff0000','00ff00','0000ff','ffff00','ff00ff','00ffff','000000','ffffff'],50)
 assert(dual&&triple&&multi)

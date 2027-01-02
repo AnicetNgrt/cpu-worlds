@@ -20,7 +20,7 @@ function smooth(lo,hi,x){
   const q=Math.min(1,Math.max(0,(x-lo)/(hi-lo)))
   return q*q*(3-2*q)
 }
-const {count,printer,lab,blend,swatch,brush}=root.periMixtures
+const {count,printer,lab,blend,swatch,brush,pairs}=root.periMixtures
 const pitch=16*count,axes=20,slots=49
 // Fixed color temperature and exposure across cuts. Neighboring colors can
 // combine on the turns of a staircase, leaving its central planes solid.
@@ -56,17 +56,18 @@ function film(palette){
   const tracks=winter?1:7
   const table=new Uint32Array(256*tracks*pitch)
   const solid=new Uint32Array(256*tracks)
+  const ends=new Uint32Array(solid.length*2)
   const ramps=winter?[palette.colors.map(swatch)]:map.map(a=>a.map(swatch))
   for(let k=0;k<256;k++){
     const q=grade(k/255,winter)
     const points=ramps.map(row=>timeOfDay(row,winter?blue(q):staircase(q)))
-    fit(points[0],table,k*pitch,solid)
+    fit(points[0],table,k*pitch,solid,ends)
     for(let n=1;n<tracks;n++){
       const target=blend(points[0],points[n<=3?1:2],((n-1)%3+1)/3)
-      fit(target,table,(n*256+k)*pitch,solid)
+      fit(target,table,(n*256+k)*pitch,solid,ends)
     }
   }
-  return {table,solid}
+  return {table,ends,solid}
 }
 // The lightness and chroma coordinates of the incoming stream are common
 // to every imported palette. The colors, mixtures and steps are not.
@@ -84,11 +85,11 @@ function coordinates(){
   return source={light,hues}
 }
 function imported(palette){
-  const {fit,stock}=printer(palette.colors)
-  const first=stock[0].l,range=stock.at(-1).l-first
+  const {fit,stock}=printer(palette.colors,true)
   const levels=Math.min(14,Math.max(5,Math.round(2+1.6*Math.sqrt(stock.length))))
   const table=new Uint32Array(slots*(3*axes+1)*pitch)
   const solid=new Uint32Array(slots*(3*axes+1))
+  const ends=new Uint32Array(solid.length*2)
   const level=new Uint8Array(256)
   for(let i=0;i<256;i++){
     level[i]=Math.round((slots-1)*staircase(i*levels/255)/levels)
@@ -97,10 +98,10 @@ function imported(palette){
     const angle=(n-1)*Math.PI*2/axes,c=n===0?0:n<=axes?.052:n<=2*axes?.115:.208
     const a=c*Math.cos(angle),b=c*Math.sin(angle)
     for(let j=0;j<slots;j++){
-      fit({l:first+range*j/(slots-1),a,b},table,(n*slots+j)*pitch,solid)
+      fit({l:j/(slots-1),a,b},table,(n*slots+j)*pitch,solid,ends)
     }
   }
-  return {table,solid,level,...coordinates()}
+  return {table,ends,solid,level,...coordinates()}
 }
 const palettes=new WeakMap()
 function paletteTable(p){
@@ -124,7 +125,7 @@ function prepare(p,signal){
       clearTimeout(timer)
       worker?.terminate()
       signal.removeEventListener('abort',cancel)
-      if(!signal.aborted&&data?.table?.length===slots*(3*axes+1)*pitch&&data.solid)palettes.set(p,data)
+      if(!signal.aborted&&data?.table?.length===slots*(3*axes+1)*pitch&&data.solid&&data.ends?.length===2*data.solid.length)palettes.set(p,data)
       // A stale script during a live release falls back to local compile.
       if(!signal.aborted&&!palettes.has(p))paletteTable(p)
       resolve()
@@ -142,9 +143,27 @@ function prepare(p,signal){
     }catch{finish()}
   })
 }
+// Four fully lit source samples per game pixel. Sum alternating byte
+// lanes independently, with enough space to avoid carries. Round each
+// channel once. Source and output are opaque RGBA, with no interpolation.
+function average(source,target){
+  const {width:w,height:h,data:dst}=target,src=source.data
+  const from=new Uint32Array(src.buffer,src.byteOffset,w*h*4)
+  const into=new Uint32Array(dst.buffer,dst.byteOffset,w*h)
+  const stride=2*w,mask=0x00ff00ff,round=0x00020002
+  for(let y=0,k=0;y<h;y++){
+    for(let x=0,i=2*y*stride;x<w;x++,i+=2){
+      const a=from[i],b=from[i+1],c=from[i+stride],d=from[i+stride+1]
+      const lo=(a&mask)+(b&mask)+(c&mask)+(d&mask)+round
+      const hi=((a>>>8)&mask)+((b>>>8)&mask)+((c>>>8)&mask)+((d>>>8)&mask)+round
+      into[k++]=((lo>>>2)&mask)|(((hi>>>2)&mask)<<8)
+    }
+  }
+  return target
+}
 function paper(w,h){
   const area=w*h,veil=new Uint8Array(area),ink=new Int8Array(area*3)
-  const pattern=new Uint8Array(area*count*2),marks=brush()
+  const marks=brush()
   for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
     const u=(x+(y>>4))&127,v=(y-(x>>4))&127
     // A broad underpainting and a shorter slanting stroke. The sheen
@@ -153,37 +172,119 @@ function paper(w,h){
     ink[i]=Math.round(wash*.31+marks[((v+(x>>2))&127)*128+u]*.30)
     ink[i+area]=Math.round(marks[v*128+u]*.31)
     ink[i+2*area]=Math.round(marks[u*128+v]*.31)
-    // Double the short dimension of each woven mark, keep glints long.
-    const across=((x>>1)&3)+4*(y&3)
-    pattern[i]=across
-    pattern[i+area]=across
-    pattern[i+2*area]=((x>>2)&3)+4*(y&3)
-    pattern[i+3*area]=(x&3)+4*((y>>2)&3)
-    pattern[i+4*area]=across
-    pattern[i+5*area]=(x&3)+4*(y&3)
-    const base=i+area*count,block=((x>>1)&3)+4*((y>>1)&3)
-    pattern[base]=block;pattern[base+area]=block
-    pattern[base+2*area]=((x>>2)&3)+4*((y>>1)&3)
-    pattern[base+3*area]=((x>>1)&3)+4*((y>>2)&3)
-    pattern[base+4*area]=block;pattern[base+5*area]=across
     const edge=smooth(.15,.83,Math.hypot((x+.5-w*.5)/h,(y+.5-h*.5)/h))
     veil[i]=Math.round(255-24*edge*edge)
   }
-  return {veil,ink,pattern}
+  return {veil,ink}
+}
+
+// Trace the flat runs on both sides of each cut in the solid picture.
+// A narrow run sets a tighter limit on the band, even if the other ink
+// extends to the horizon. Store proposals separately so one edge cannot
+// change the spacing or direction measured at the next edge.
+function borders(base,tone,cell,priority,draft,points,w,h,wider,stride,table,ends){
+  let used=0
+  priority.fill(0)
+  function mark(i,rank,color){
+    if(!priority[i])points[used++]=i
+    else if(priority[i]<=rank)return
+    priority[i]=rank
+    draft[i]=color
+  }
+  function cut(i,axis,cross,room,side){
+    const a=base[i],j=i+axis,b=base[j]
+    if(Math.abs(tone[i]-tone[j])>23)return
+    // The two rows flanking an edge tell us its tilt. Trace the normal
+    // at slopes 0, 1/2 or 1, reflected and transposed as needed.
+    const u=base[i-cross],v=base[j-cross],p=base[i+cross],q=base[j+cross]
+    const before=(u===a)+(v===a)-(u===b)-(v===b)
+    const after=(p===a)+(q===a)-(p===b)-(q===b)
+    const slope=before-after,s=Math.abs(slope)>>1
+    if(slope<0)cross=-cross
+    if(s)room=Math.min(room,side)
+    room=Math.min(18,room)
+    let n=1
+    for(;n<room;n++){
+      const t=axis*n+cross*((n*s+1)>>1)
+      if(base[i-t]!==a||base[j+t]!==b)break
+    }
+    if(n<3)return
+    // Both the run and the band use the same normal steps. Convert only
+    // the physical cap, since diagonal steps are longer than axial ones.
+    const limit=s===2?(wider?4:3):s===1?(wider?5:4):wider?6:4
+    const width=Math.min(limit,Math.round(n*(wider?.36:.24)))
+    const ca=cell[i]>>4,cb=cell[j]>>4
+    const na=(ca/count)|0,nb=(cb/count)|0
+    const ma=ca%count,mb=cb%count
+    const tip=ma===mb?ma:ma===4||mb===4?4:ma===0||mb===0?0:1
+    // Share one mixture across the turn of the gradient. An optimized
+    // third ink belongs here only if its light lies between these two
+    // solids. Across hue tracks the two local colors define the blend.
+    const middle=(na+nb+1)>>1,lo=ends[2*middle],hi=ends[2*middle+1]
+    const fitted=((a===lo&&b===hi)||(a===hi&&b===lo))&&
+      Math.floor(na/stride)===Math.floor(nb/stride)
+    const at=16*(count*middle+tip)
+    const dark=tone[i]===tone[j]?a<b:tone[i]<tone[j]
+    const first=dark?a:b,last=dark?b:a,mask=pairs[tip]
+    for(let k=0;k<width;k++){
+      const t=axis*k+cross*((k*s+1)>>1),l=i-t,r=j+t
+      const x=cell[l]&15,y=cell[r]&15
+      const outer=k>0&&k===width-1
+      if(outer||!fitted){
+        // At the fringe retain three parts of the ground to one of the
+        // other color. These masks nest on the same one-pixel grid.
+        const f=outer?(dark?1:-1):0
+        mark(l,k+1,mask[1+f][x]?last:first)
+        mark(r,k+1,mask[1-f][y]?last:first)
+      }else{
+        mark(l,k+1,table[at+x])
+        mark(r,k+1,table[at+y])
+      }
+    }
+  }
+  for(let y=1;y<h-1;y++){
+    const row=y*w,height=Math.min(y+1,h-y)
+    for(let x=1;x<w-1;x++){
+      const i=row+x,p=base[i]
+      if(p!==base[i+1]&&x>=2&&x<w-3)cut(i,1,w,Math.min(x+1,w-1-x),height)
+      if(p!==base[i+w]&&y>=2&&y<h-3)cut(i,w,1,Math.min(y+1,h-1-y),Math.min(x+1,w-x))
+    }
+  }
+  return used
+}
+
+// A thin shape immediately outside the band may rely on one inside
+// pixel for support. Never take that last neighbor away. Every proposed
+// change is strictly inside the picture and every flat area stays fixed.
+function print(pixels,priority,draft,indices,used,w){
+  function stranded(i,p){
+    if(priority[i]||pixels[i]!==p||pixels[i-w]===p||pixels[i+w]===p)return false
+    const x=i%w
+    return (!x||pixels[i-1]!==p)&&(x+1===w||pixels[i+1]!==p)
+  }
+  for(let n=0;n<used;n++){
+    const i=indices[n],p=pixels[i],q=draft[i]
+    if(q===p)continue
+    pixels[i]=q
+    if(stranded(i-1,p)||stranded(i+1,p)||stranded(i-w,p)||stranded(i+w,p))pixels[i]=p
+  }
 }
 
 // Only unconnected colors can change in this pass. Once two pixels
 // touch, neither can be taken from its neighbor by a later correction.
-function join(pixels,tone,track,w,h){
-  for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
-    const p=pixels[i]
+function join(pixels,tone,track,w,h,indices=null,used=w*h){
+  for(let n=0;n<used;n++){
+    const i=indices?indices[n]:n,p=pixels[i],x=i%w
     if(x&&pixels[i-1]===p||x+1<w&&pixels[i+1]===p||
-       y&&pixels[i-w]===p||y+1<h&&pixels[i+w]===p)continue
+       pixels[i-w]===p||pixels[i+w]===p)continue
+    // At half tone a checker touches at its corners.
+    if(indices&&(x&&(p===pixels[i-w-1]||p===pixels[i+w-1])||
+      x+1<w&&(p===pixels[i-w+1]||p===pixels[i+w+1])))continue
     const l=tone[i],k=track[i]
     let best=Infinity,index=i
     // Prefer a neighbor on the same side of both a hue and a value cut.
     for(let d=0;d<4;d++){
-      if(d===0?!x:d===1?x+1===w:d===2?!y:y+1===h)continue
+      if(d===0?!x:d===1?x+1===w:d===2?i<w:i+w>=w*h)continue
       const j=d===0?i-1:d===1?i+1:d===2?i-w:i+w
       const cost=Math.abs(l-tone[j])+(k===track[j]?0:9)
       if(cost<best){best=cost;index=j}
@@ -194,12 +295,12 @@ function join(pixels,tone,track,w,h){
 
 function compile(palette,w,h){
   const city=palette.id==='map',custom=!city&&palette.id!=='winter'
-  const {table,solid,light,hues,level}=paletteTable(palette)
-  const {veil,ink,pattern}=paper(w,h),area=w*h
+  const {table,ends,solid,light,hues,level}=paletteTable(palette)
+  const {veil,ink}=paper(w,h),area=w*h
   const tone=new Uint8ClampedArray(area),track=new Uint8Array(area)
-  const accents=new Uint32Array(area)
+  const accents=new Uint32Array(area),cell=new Uint32Array(area)
+  const draft=new Uint32Array(area),priority=new Uint8Array(area)
   return function shade(image,glow,dither=1){
-    const offset=dither===2?count*area:0
     const src=image.data,pixels=new Uint32Array(src.buffer,src.byteOffset,area)
     for(let i=0,p=0;i<area;i++,p+=4){
       const r=src[p],g=src[p+1],b=src[p+2],hi=Math.max(r,g,b)
@@ -225,9 +326,9 @@ function compile(palette,w,h){
       const lap=4*v-l-r-u-d
       const delta=Math.max(l,r,u,d)-Math.min(l,r,u,d)
       const peak=v-Math.max(l,r,u,d),pit=Math.min(l,r,u,d)-v
-      // The game sends light above display white on its own 8-pixel
-      // grid. Images without a light channel still carry local contrast.
-      const k=4*((y>>3)*cols+(x>>3))
+      // The game sends light above display white on its own 8-sample
+      // grid, now four output pixels. Images without a light channel still carry local contrast.
+      const k=4*((y>>2)*cols+(x>>2))
       const radiant=energy&&v>150&&(energy[k]+energy[k+1]+energy[k+2]>12)
       let m,stroke
       if(radiant||peak>31||v>=210&&lap>52){
@@ -240,12 +341,12 @@ function compile(palette,w,h){
         m=3;stroke=ink[i+2*area]+lap*.10
       }else{
         m=dx+dy>22?1:0
-        stroke=ink[i]-lap*.177
+        stroke=ink[i]*(m?.76:.54)-lap*.177
       }
       const lum=Math.max(0,Math.min(255,Math.round(v+stroke*(custom?Math.min(1,v/40,(255-v)/40):1))))
       const bin=custom?track[i]*slots+level[lum]:track[i]*256+lum
-      const cell=bin*count+m
-      pixels[i]=dither?table[16*cell+pattern[offset+i+m*area]]:solid[bin]
+      cell[i]=16*(bin*count+m)+(x&3)+((y&3)<<2)
+      pixels[i]=solid[bin]
       // Make a pin light, eye or deep notch a controlled two-pixel dash.
       if((peak>51||pit>55)&&x&&x+1<w&&y&&y+1<h)accents[points++]=i
     }
@@ -259,6 +360,11 @@ function compile(palette,w,h){
       pixels[j]=p
     }
     join(pixels,tone,track,w,h)
+    if(dither){
+      const used=borders(pixels,tone,cell,priority,draft,accents,w,h,dither===2,custom?slots:256,table,ends)
+      print(pixels,priority,draft,accents,used,w)
+      join(pixels,tone,track,w,h,accents,used)
+    }
     return image
   }
 }
@@ -267,5 +373,5 @@ if(worker){
     const result=imported(data)
     self.postMessage(result,Object.values(result).map(a=>a.buffer))
   }
-}else window.periPigment={films,compile,prepare}
+}else window.periPigment={films,compile,prepare,average}
 })()

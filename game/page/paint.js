@@ -22,7 +22,7 @@ function validate(p){
     p.colors.every(c=>typeof c==='string'&&/^[a-f0-9]{6}$/i.test(c))
 }
 const sizeLabel=w=>w+' × '+w*9/16
-const {films,compile,prepare}=window.periPigment
+const {films,compile,prepare,average}=window.periPigment
 window.periPaint=function(args,request){
   let stored={}
   try{stored=JSON.parse(localStorage.getItem(store))||{}}catch{}
@@ -35,7 +35,7 @@ window.periPaint=function(args,request){
   let dither=[0,1,2].includes(mode)?mode:1
   const modes=$('ditherModes').querySelectorAll('button')
   let last=width||(sizes.includes(stored.last)?stored.last:480)
-  let shader,paper,press,context,loading,shown
+  let shader,paper,press,context,reduced,loading,shown
   const screen=document.createElement('canvas')
   screen.id='pixelScreen'
   screen.setAttribute('aria-hidden','true')
@@ -82,7 +82,7 @@ window.periPaint=function(args,request){
       if(w)last=w
       // Keep the last crisp picture until a full-size packet replaces it.
       else unpaintAt=performance.now()+900
-      request({pixelWidth:w})
+      request({pixelWidth:2*w})
     }
     persist();format()
     if(width&&shown)paint(...shown)
@@ -94,6 +94,7 @@ window.periPaint=function(args,request){
   for(const w of [0,...sizes]){
     const b=document.createElement('button')
     b.type='button';b.dataset.width=w
+    if(w)b.title='Average four samples from '+sizeLabel(2*w)+' per pixel'
     b.textContent=w?sizeLabel(w):'Original · 1920 × 1080'
     b.onclick=()=>choose(w)
     grid.append(b)
@@ -169,30 +170,33 @@ window.periPaint=function(args,request){
     }
     if(!width){
       if(screen.isConnected&&(frame.w===1920||performance.now()>=unpaintAt)){
-        screen.remove();paper=press=context=null
+        screen.remove();paper=press=context=reduced=null
       }
       return
     }
     if(preparing)return
     const h=width*9/16
+    // Keep the last complete picture during an encoder handoff. Never
+    // invent extra samples by scaling a packet from a different raster.
+    if(frame.w!==2*width||frame.h!==2*h)return
     if(!shader){
       if(!press||screen.width!==width){
         screen.width=width;screen.height=h
-        paper=document.createElement('canvas');paper.width=width;paper.height=h
+        paper=document.createElement('canvas');paper.width=2*width;paper.height=2*h
         press=paper.getContext('2d',{alpha:false,willReadFrequently:true})
+        reduced=press.createImageData(width,h)
         context=screen.getContext('2d',{alpha:false})
       }
       shader=compile(selected,width,h)
     }
-    // A previous-size packet can still arrive while the cluster switches.
-    // Present it with hard samples until the first native frame replaces it.
     press.imageSmoothingEnabled=false
-    const glow=copy(press,width,h)
-    context.putImageData(shader(press.getImageData(0,0,width,h),glow,dither),0,0)
+    const glow=copy(press,frame.w,frame.h)
+    const sample=press.getImageData(0,0,frame.w,frame.h)
+    context.putImageData(shader(average(sample,reduced),glow,dither),0,0)
     if(!screen.isConnected)$('status').before(screen)
   }
   return {
-    get width(){return width},
+    get sourceWidth(){return 2*width},
     paint,
     get surface(){return screen.isConnected?screen:null}
   }

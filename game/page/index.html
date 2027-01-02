@@ -122,13 +122,13 @@
       <aside id="panel" aria-labelledby="title" hidden>
         <div class="panel-top"><h1 id="title"></h1><button id="exit" title="Close (Esc)" aria-label="Close panel"><svg><use href="#close"/></svg></button></div>
         <section id="paint" aria-label="Pixel art settings" hidden>
-          <div class="line"><h2 class="cap" id="rasterTitle">Resolution</h2><span id="paintPerf"></span></div>
+          <div class="line"><h2 class="cap" id="rasterTitle">Output resolution</h2><span id="paintPerf"></span></div>
           <div id="pixelSizes" role="group" aria-labelledby="rasterTitle"></div>
           <h2 class="cap" id="ditherTitle">Dithering</h2>
           <div id="ditherModes" role="group" aria-labelledby="ditherTitle">
             <button type="button" data-dither="0" title="Use solid colors">Off</button>
-            <button type="button" data-dither="1" title="Match two or three inks to the surface lighting">Adaptive</button>
-            <button type="button" data-dither="2" title="Use larger marks with the same ink proportions">Bold</button>
+            <button type="button" data-dither="1" title="Blend neighboring steps with fine patterns that follow the light">Adaptive</button>
+            <button type="button" data-dither="2" title="Blend a wider strip along the same color boundaries">Wider</button>
           </div>
           <h2 class="cap" id="inkTitle">Palette</h2>
           <div id="inkChoices" role="group" aria-labelledby="inkTitle"></div>

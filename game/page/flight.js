@@ -1602,7 +1602,7 @@ function connect(){
     history.length=0;
     canAVC=false;
     send({...capabilities,elastic:elastic&&!multi,bands:0,codecs:['jpeg'],ping:lastDisplay,
-      ...(ink.width?{pixelWidth:ink.width}:{}),
+      ...(ink.sourceWidth?{pixelWidth:ink.sourceWidth}:{}),
       ...(recovering?{pause:document.hidden,keyframe:true}:{})});
     control();
     if(document.hidden) send({pause:true});
@@ -2044,7 +2044,7 @@ function connect(){
     if(screenClock==='ready')nextRefresh(true);
   }
   presentReady=(stamp,now)=>{
-    const next=kind==='video'?player.show(!!ink.width):null;
+    const next=kind==='video'?player.show(!!ink.sourceWidth):null;
     if(next){
       regionalFront(null);showSurface(null);
       complete({packet:next.packet,time:next.time,images:[]},now,performance.now());

@@ -17,6 +17,6 @@ Owner: platform. A landing on `main` goes live on the user's link by itself. Thi
 
 ## Player picture size
 
-A page can send `pixelWidth` on its own connection. Zero or no request keeps the configured full picture. Accepted widths are 960, 640, 480, 384, 320 and 192. Each gives a 16 by 9 frame with whole video blocks. The gateway changes only the dimensions of subsequent cameras on this connection. The dealer and workers use the same scene, lighting and quality settings. Frame headers always carry the actual width and height, including while changing size or moving to a different gateway. The page asks again on reconnect. An older gateway ignores the request.
+A page can send `pixelWidth` on its own connection. Zero or no request keeps the configured full picture. Accepted widths are 1920, 1280, 960, 768, 640, 480, 384, 320 and 192. The pixel art page requests twice the displayed grid width and height. It averages the four lit samples of each output pixel before choosing inks. Each gives a 16 by 9 frame with whole video blocks. The gateway changes only the dimensions of subsequent cameras on this connection. The dealer and workers use the same scene, lighting and quality settings. Frame headers always carry the actual width and height, including while changing size or moving to a different gateway. The page asks again on reconnect. An older gateway ignores the request.
 
 The normal flight and every performance reference remain at 1920 × 1080. The optional pixel art view is measured separately.

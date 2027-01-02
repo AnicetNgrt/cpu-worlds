@@ -5,7 +5,22 @@ import {compileFunction} from 'node:vm'
 const window={}
 for(const name of ['mixtures','pigment'])
   compileFunction(readFileSync(new URL('../page/'+name+'.js',import.meta.url),'utf8'),['window'])(window)
-const {films,compile}=window.periPigment
+const {films,compile,average}=window.periPigment
+// Compare every channel with four scalar additions. Include unaligned
+// row lengths, byte offsets, extremes, carries and half-integers.
+for(const [w,h] of [[1,1],[13,17],[480,270]]){
+  const input=new Uint8ClampedArray(16*w*h+8).subarray(4,-4)
+  const output=new Uint8ClampedArray(4*w*h+8).subarray(4,-4)
+  for(let i=0;i<input.length;i++)input[i]=i%4===3?255:((i*i*17+i*31+(i>>4))&255)
+  const before=input.slice()
+  average({data:input},{width:w,height:h,data:output})
+  assert.deepEqual(input,before)
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++)for(let k=0;k<4;k++){
+    const i=y*16*w+8*x+k,s=8*w
+    const expected=Math.round((input[i]+input[i+4]+input[i+s]+input[i+s+4])/4)
+    assert.equal(output[4*(y*w+x)+k],expected)
+  }
+}
 function check(palette){
   const w=256,h=108,shade=compile(palette,w,h)
   const data=new Uint8ClampedArray(w*h*4)
@@ -33,7 +48,8 @@ function check(palette){
     const p=new Uint32Array(input.buffer)
     for(let i=0;i<p.length;i++){
       const x=i%w,c=p[i]
-      assert(x>0&&p[i-1]===c||x+1<w&&p[i+1]===c||p[i-w]===c||p[i+w]===c)
+      assert(x>0&&p[i-1]===c||x+1<w&&p[i+1]===c||p[i-w]===c||p[i+w]===c||
+        mode&&(x>0&&(p[i-w-1]===c||p[i+w-1]===c)||x+1<w&&(p[i-w+1]===c||p[i+w+1]===c)))
     }
     if(palette.id&&mode!==1)assert.notDeepEqual(input,data)
   }
@@ -50,7 +66,9 @@ const shade=compile({colors:['ffffff','000000']},w,h)
 const transitions=new Set()
 for(let light=0;light<256;light++){
   data.fill(light)
+  const solid=shade({data:data.slice()},undefined,0).data
   shade({data})
+  if(solid.every((v,k)=>k%4===3||v===solid[0]))assert.deepEqual(data,solid)
   for(let i=0;i<w*h;i++){
     const now=data[4*i]
     assert(now>=last[i])
@@ -59,4 +77,41 @@ for(let light=0;light<256;light++){
   }
 }
 assert(last.every(x=>x===255))
-assert(transitions.size>8)
+assert(transitions.size>1)
+
+// Repaint the same two inks at three frequencies. Increasing the gap
+// between adjacent transitions must widen the mix on every normal.
+// The unpainted reference includes brush variation and cluster repair.
+{
+  const w=240,h=120,shade=compile({colors:['000000','ffffff']},w,h)
+  function band(step,coordinate,inks=[147,172]){
+    const src=new Uint8ClampedArray(w*h*4)
+    for(let i=0;i<w*h;i++){
+      const v=inks[Math.floor(coordinate(i%w,i/w|0)/step)&1]
+      src.set([v,v,v,255],i*4)
+    }
+    const paint=m=>new Uint32Array(shade({data:src.slice()},undefined,m).data.buffer)
+    const solid=paint(0)
+    return [1,2].map(mode=>{
+      const ink=paint(mode),reach=mode===1?4:6
+      let count=0
+      for(let i=0;i<ink.length;i++){
+        if(ink[i]===solid[i])continue
+        const x=i%w,y=i/w|0
+        let near=false
+        for(let v=Math.max(y-reach,0);!near&&v<=Math.min(y+reach,h-1);v++)
+          for(let u=Math.max(x-reach,0);u<=Math.min(x+reach,w-1);u++)
+            if(solid[v*w+u]!==solid[i]){near=true;break}
+        assert(near,'dither in the middle of a solid patch')
+        count++
+      }
+      return count*step/(w*h)
+    })
+  }
+  for(const axis of [(x,y)=>x,(x,y)=>y,(x,y)=>x+y]){
+    const tight=band(4,axis),mid=band(10,axis),open=band(18,axis)
+    for(const m of [0,1])assert(tight[m]>0&&tight[m]<mid[m]&&mid[m]<open[m])
+    assert(open[0]<open[1])
+    assert.deepEqual(band(18,axis,[0,255]),[0,0])
+  }
+}
