@@ -381,18 +381,38 @@ db.executemany("insert into run(flight, language, n, key, state) values('u',?,?,
 line.right, line.off, had = lambda *a: {}, lambda *a: '', (line.right, line.off)
 
 
-def cpp_flew(wrong, right_):
+def cpp_flew(wrong, right_, one=None):
     db.execute("delete from unused where flight='u'"), db.execute("delete from result where flight='u'")
-    db.executemany("insert into unused(at, flight, language, n, key, how, numbers) values(1,'u','cpp',?,?,'wrong','{}')", [(n, KEY) for n in range(wrong)])
-    db.executemany("insert into result(at, flight, language, n, key) values(1,'u','cpp',?,?)", [(n, KEY) for n in range(right_)])
+    db.executemany("insert into unused(at, flight, language, n, key, vm, how, numbers) values(1,'u','cpp',?,?,?,'wrong','{}')", [(n, KEY, one or f'w{n}') for n in range(wrong)])
+    db.executemany("insert into result(at, flight, language, n, key, vm) values(1,'u','cpp',?,?,?)", [(n, KEY, f'r{n}') for n in range(right_)])
     line.limit(db, 'u', 'cpp', KEY)
     return {s for s, in db.execute("select state from run where flight='u'")}
 
 
 assert cpp_flew(1, 1) == {'waiting'} and cpp_flew(2, 9) == {'failed'} and line.unsteady(db) == {'u'}, 'nobody is measured where C++ does not repeat'
 assert cpp_flew(2, 20) == {'waiting'} and not line.unsteady(db), 'all go on when it is steady after all'
+assert cpp_flew(3, 2, 'w') == {'waiting'} and not line.unsteady(db), 'one VM that draws it wrong each time is one vote'
 line.right, line.off = had
 db.execute("delete from run where flight='u'")
+
+# Another VM takes the repeat of a wrong run, and what most VMs draw is right, not what most runs draw
+db.execute('savepoint votes')
+for table in ('run', 'result', 'unused'):
+    db.execute(f'delete from {table}')
+db.executemany("insert into run(flight, language, n, key, program, track, towns, state) values('u',?,?,?,?,'t','',?)", [(l, n, KEY, l, 'waiting' if n else 'done') for l in ('cpp', 'odin') for n in range(3)])
+drew = lambda vm, mark, n: db.execute("insert into result(at, flight, language, n, key, vm, numbers) values(1,'u','cpp',?,?,?,?)", (n, KEY, vm, json.dumps({'marks': [mark], 'kept': mark})))
+drew('good', 'usual', 0)
+gets = lambda vm: {(r['language'], r['n'] >= line.BESIDE) for r in queue.pick(db, {}, vm, False, None)}
+assert gets('good') == gets('odd') == gets('new') == {('cpp', False), ('odin', False)}, 'nothing was wrong: all may fly it'
+db.execute("insert into unused(at, flight, language, n, key, vm, how, numbers) values(1,'u','cpp',1,?,'odd','wrong','{}')", (KEY,))
+assert gets('odd') == set(), 'it drew C++ wrong, so it has nothing to measure the others against'
+assert gets('good') == {('cpp', True), ('odin', False)}, 'it has flown C++, which does not vote twice. It may fly the other language'
+assert gets('new') == {('cpp', False), ('odin', False)}, 'the repeat goes to a VM that has not flown it'
+db.execute("update unused set language='odin'")
+assert gets('odd') == {('cpp', False)} and gets('good') == {('cpp', False), ('odin', False)}, 'the same for another language, but C++ goes on'
+drew('odd', 'rare', 1), drew('odd', 'rare', 2), drew('odd', 'rare', 3), drew('new', 'usual', 4)
+assert line.right(db, 'u', KEY)['marks'] == ['usual'], 'two VMs against one that flew three times'
+db.execute('rollback to votes'), db.execute('release votes')
 
 # The keeper brings new code to all VMs only when it has passed
 did, has, files = [], {'code': '', 'next': None, 'checks': False}, {'line.py': b'a', 'worker.py': b'b'}

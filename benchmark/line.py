@@ -45,7 +45,7 @@ AGAIN = 2  # times that one run is taken again at most, whatever the reason
 # What a right picture may have at most against the one that most C++ runs draw: the share of its pixels that differ, the difference in one colour of 255, the pixels
 # that differ and touch each other, and the share in any square of 32 x 32. worker.py measures all four
 RIGHT = (0.02, 2, 4, 0.05)
-ODD = 0.1  # of a flight's runs in one language may have wrong pictures, and one may in any case. They never count for its speed and are flown again
+ODD = 0.1  # of the VMs that flew a flight in one language may draw wrong pictures, and one may in any case. Such runs never count for its speed and are flown again
 UNSTEADY = 'C++ does not draw this flight the same each time'
 PAIR = 2  # right runs that a flight needs in a language before it has a speed
 PRICE = 0.2  # dollars for one VM and hour
@@ -580,13 +580,14 @@ def spread(lists):
 
 
 def fits(good, wrong):
-    """Whether a flight's runs in one language, so many with right pictures and so many with wrong ones, are steady enough for a speed."""
+    """Whether a flight in one language, with right pictures on so many VMs and wrong ones on so many, is steady enough for a speed. Not runs are counted:
+    on 2 January one VM drew the same odd picture each time, and two of its runs took a flight from all languages."""
     return wrong <= max(1, (good + wrong) * ODD)
 
 
 def wrongs(db):
-    """{(flight, language, key): runs with wrong pictures}"""
-    return {tuple(r)[:3]: r[3] for r in db.execute("select flight, language, key, count(*) from unused where how='wrong' and n >= 0 group by 1, 2, 3")}
+    """{(flight, language, key): VMs that drew wrong pictures}"""
+    return {tuple(r)[:3]: r[3] for r in db.execute("select flight, language, key, count(distinct vm) from unused where how='wrong' and n >= 0 group by 1, 2, 3")}
 
 
 def of_cpp(key):
@@ -595,16 +596,16 @@ def of_cpp(key):
 
 
 def right(db, flight, key):
-    """The flight's right pictures: those that most C++ runs with this key draw, also that of the version's check, of equals the first. All models of processors draw the same, to the last bit.
+    """The flight's right pictures: those that C++ with this key draws on most VMs, also in the version's check, of equals the first. All models of processors draw the same, to the last bit.
     Their marks, and the name under which they are kept, None if that file is gone: the next C++ run brings it again. None before there are any."""
     have, there = {}, lambda kept: os.path.isfile(f'{HOME}/right/{kept}')
-    for marks, kept in db.execute("""select json_extract(numbers, '$.marks') as marks, json_extract(numbers, '$.kept') from (select at, flight, language, n, key, numbers from result union all select at, flight, language, n, key, numbers from unused where how='wrong')
+    for marks, kept, vm in db.execute("""select json_extract(numbers, '$.marks') as marks, json_extract(numbers, '$.kept'), vm from (select at, flight, language, n, key, vm, numbers from result union all select at, flight, language, n, key, vm, numbers from unused where how='wrong')
             where flight=? and language in ('cpp', 'check') and n >= 0 and key=? and marks is not null order by at""", (flight, key)):
-        one = have.setdefault(marks, [0, None])
-        one[0] += 1
+        one = have.setdefault(marks, [set(), None])
+        one[0].add(vm)
         if kept and not (one[1] and there(one[1])):
             one[1] = kept
-    marks, (_, kept) = max(((m, v) for m, v in have.items() if v[1]), key=lambda h: h[1][0], default=(None, (0, None)))
+    marks, (_, kept) = max(((m, v) for m, v in have.items() if v[1]), key=lambda h: len(h[1][0]), default=(None, (0, None)))
     return marks and {'marks': json.loads(marks), 'kept': kept if there(kept) else None}
 
 
@@ -655,7 +656,7 @@ def judge(db, flight, key, right):
 
 def limit(db, flight, language, key):
     """Ends the flight in a language that draws it wrong too often. Without C++ no other language can be measured on it. It goes on when enough right runs of C++ came."""
-    good, wrong = (db.execute(f'select count(*) from {of} where flight=? and language=? and key=? and n >= 0', (flight, language, key)).fetchone()[0] for of in ('result', "(select * from unused where how='wrong')"))
+    good, wrong = (db.execute(f'select count(distinct vm) from {of} where flight=? and language=? and key=? and n >= 0', (flight, language, key)).fetchone()[0] for of in ('result', "(select * from unused where how='wrong')"))
     if fits(good, wrong):
         if language == 'cpp':
             db.execute("update run set state='waiting', why=null where flight=? and substr(key, 1, 15)=? and substr(key, 28)=? and state='failed' and why like ? and n >= 0", (flight, key[:15], key[27:], f'{UNSTEADY}%'))
@@ -663,12 +664,12 @@ def limit(db, flight, language, key):
         words = UNSTEADY if language == 'cpp' else 'Its pictures are not right'
         last = off(json.loads(db.execute("select numbers from unused where flight=? and language=? and key=? and how='wrong' order by at desc limit 1", (flight, language, key)).fetchone()[0]), right(db, flight, of_cpp(key)))
         db.execute("update run set state='failed', why=? where flight=? and substr(key, 1, 15)=? and substr(key, 28)=? and (language=? or ?='cpp' and language != 'check') and state='waiting' and n >= 0",
-                   (f'{words}: {wrong} of {good + wrong} runs are wrong. {last or ""}', flight, key[:15], key[27:], language, language))
+                   (f'{words}: wrong on {wrong} of {good + wrong} VMs. {last or ""}', flight, key[:15], key[27:], language, language))
 
 
 def unsteady(db):
     """The flights that C++ draws wrong too often."""
-    good = dict(db.execute("select key, count(*) from result where language='cpp' and n >= 0 group by 1").fetchall())
+    good = dict(db.execute("select key, count(distinct vm) from result where language='cpp' and n >= 0 group by 1").fetchall())
     mine = {k for k, in db.execute("select distinct key from run where language='cpp'")}
     return {f for (f, l, key), n in wrongs(db).items() if l == 'cpp' and key in mine and not fits(good.get(key, 0), n)}
 
@@ -678,9 +679,9 @@ def speeds(db):
     draws the flight the same, see fits(). C++: the mean of its runs. Another language: that, times how fast it was beside C++ on the same VM. Hosts differ and
     are shared with strangers, and this way they hit both alike. Only runs with right pictures are in the table."""
     runs, jobs, out, logs = {}, {}, {}, {}
-    for f, l, key, fps, job in db.execute('''select flight, language, key, json_extract(numbers, '$.fps'), job from result as r where n >= 0 and language != 'check'
+    for f, l, key, fps, job, vm in db.execute('''select flight, language, key, json_extract(numbers, '$.fps'), job, vm from result as r where n >= 0 and language != 'check'
             and exists (select 1 from result where n=0 and flight=r.flight and language='cpp' and substr(key, 1, 15)=substr(r.key, 1, 15) and substr(key, 28)=substr(r.key, 28)) order by at desc'''):
-        runs.setdefault(f, {}).setdefault(of_cpp(key), {}).setdefault(l, {}).setdefault(key, []).append((fps, job))
+        runs.setdefault(f, {}).setdefault(of_cpp(key), {}).setdefault(l, {}).setdefault(key, []).append((fps, job, vm))
         if l == 'cpp' and job:
             jobs[job] = key, fps
     wrong = wrongs(db)
@@ -688,18 +689,18 @@ def speeds(db):
         out[f] = {}
         for cpp, languages in programs.items():
             key, mine = next(iter(languages.get('cpp', {'': ()}).items()))
-            steady = fits(len(mine), wrong.get((f, 'cpp', key), 0))
+            steady = fits(len({vm for *_, vm in mine}), wrong.get((f, 'cpp', key), 0))
             if not steady and not out[f]:
                 break  # the newest code does not draw this flight the same each time: no score, also not an old one
             if len(mine) < PAIR or not steady:
                 continue
-            mean = sum(fps for fps, _ in mine) / len(mine)
-            out[f][cpp], logs[f, cpp, 'cpp'] = {'cpp': [mean, None, key]}, [math.log(fps) for fps, _ in mine]
+            mean = sum(fps for fps, *_ in mine) / len(mine)
+            out[f][cpp], logs[f, cpp, 'cpp'] = {'cpp': [mean, None, key]}, [math.log(fps) for fps, *_ in mine]
             for l in languages.keys() - {'cpp'}:
                 key, mine = next(iter(languages[l].items()))  # of its newest program
-                if len(mine) < PAIR or not fits(len(mine), wrong.get((f, l, key), 0)):
+                if len(mine) < PAIR or not fits(len({vm for *_, vm in mine}), wrong.get((f, l, key), 0)):
                     continue
-                if ratios := [math.log(fps / jobs[job][1]) for fps, job in mine if job in jobs and jobs[job][0] == cpp]:
+                if ratios := [math.log(fps / jobs[job][1]) for fps, job, _ in mine if job in jobs and jobs[job][0] == cpp]:
                     logs[f, cpp, l] = ratios
                     out[f][cpp][l] = [mean * math.exp(sum(ratios) / len(ratios)), None, key]
     for l in LANGUAGES:
@@ -1351,9 +1352,15 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if checker:
             return []
         waiting = [dict(r) for r in db.execute("select flight, language, program, towns, n < 0 as film, min(n) as level, count(*) as c from run where state='waiting' and language != 'check' group by 1, 2, 3, 4, 5")]
-        begun, towns, speaks = {}, {}, {}  # of each flight and language the state of its first run; the towns of each flight; the language of each program
-        for f, l, p, t, state_ in db.execute("select flight, language, program, towns, state from run where n=0 and language != 'check'"):
-            begun[f, l], towns[f], speaks[p] = state_, t, l
+        begun, towns, speaks, keys = {}, {}, {}, {}  # of each flight and language the state of its first run and its key; the towns of each flight; the language of each program
+        for f, l, p, t, state_, key in db.execute("select flight, language, program, towns, state, key from run where n=0 and language != 'check'"):
+            begun[f, l], towns[f], speaks[p], keys[f, l] = state_, t, l, key
+        # Whether a wrong picture comes from the program or from one VM, only another VM can show: one that has not flown this flight in this language yet.
+        # And a VM whose C++ run was wrong has nothing to measure the other languages against
+        his = {(f, l): how for f, l, key, how in db.execute("select * from (select flight, language, key, 'done' as how from result where vm=? union all select flight, language, key, how from unused where vm=?) order by how='wrong'", (vm, vm)) if keys.get((f, l)) == key}
+        shut = {(f, l) for f, l in his if db.execute("select 1 from unused where key=? and flight=? and language=? and how='wrong' and n >= 0", (keys[f, l], f, l)).fetchone()}
+        shut |= {(f, l) for (f, one), how in his.items() if one == 'cpp' and how == 'wrong' for l in LANGUAGES}
+        waiting = [r for r in waiting if (r['flight'], r['language']) not in shut]
         # The first run shows whether a language draws the flight right, the others wait for it
         waiting = [r for r in waiting if r['language'] == 'cpp' or begun.get((r['flight'], r['language'])) == 'done' or not r['film'] and begun.get((r['flight'], r['language'])) == 'waiting']
         right = {f for f, in db.execute("select flight from run where language='cpp' and n=0 and exists (select 1 from result where flight=run.flight and language in ('cpp', 'check') and n >= 0 and key=run.key)")}
@@ -1414,7 +1421,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         find = "select * from run where state='waiting' and flight=? and language=? and (n < 0)=? order by n limit 1"
         if film or one['first']:
             return [dict(db.execute(find, (one['flight'], one['language'], film)).fetchone())]
-        runs = [dict(r) for l in sorted(holds) if (r := db.execute(find, (one['flight'], l, 0)).fetchone())]
+        runs = [dict(r) for l in sorted(holds) if (one['flight'], l) not in shut and (r := db.execute(find, (one['flight'], l, 0)).fetchone())]
         if 'cpp' not in [r['language'] for r in runs]:
             beside = dict(db.execute("select * from run where flight=? and language='cpp' order by n desc limit 1", (one['flight'],)).fetchone())
             runs.append({**beside, 'n': BESIDE + db.execute('select count(*) from handed').fetchone()[0]})
