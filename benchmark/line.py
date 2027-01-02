@@ -110,6 +110,7 @@ def database():
         create table if not exists result(at real, flight text, language text, n int, key text, vm text, took real, sent int, numbers text, job text);
         create index if not exists result_key on result(flight, language, key);
         create index if not exists result_vm on result(vm, at, n);
+        create index if not exists result_job on result(job);  -- alone() asks for it at every result. Without, each took 0.15 s among 280,000
         create index if not exists result_took on result(language, flight, took);
         create index if not exists result_timed on result(flight, took) where n >= 0;
         create table if not exists vm(name text primary key, first real, heard real, left real, started real, cpu text, host text, cores real, tested real, back int default 0, ahead text, checker int, step text, result real);

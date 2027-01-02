@@ -199,6 +199,10 @@ assert [queue.poor(db, db.execute('select * from vm where name=?', (n,)).fetchon
 db.execute("delete from vm where name='bad'"), db.execute("update vm set cores=0.4 where name like 'g%'")
 assert queue.poor(db, db.execute("select * from vm where name='new'").fetchone(), now), 'a new one goes also when many of those at work have it worse'
 
+for where in ("result where job='x'", "handed where job='x'", "unused where vm='x' and how='stolen' and at > 0", "result where flight='f' and language='cpp' and key='k'", "handed where vm='x' and at > 0"):
+    plan = ' '.join(r['detail'] for r in db.execute(f'explain query plan select * from {where}'))
+    assert 'SCAN' not in plan, f'each request asks for this, and the tables grow without end: {where}'
+
 # A queue that is behind drops the requests that no VM waits for any more, and takes no VM for silent meanwhile
 line.Queue.db = db
 for waited, runs, behind in (1, True, False), (15, True, True), (40, False, True):
