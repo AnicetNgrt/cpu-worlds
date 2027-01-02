@@ -36,7 +36,7 @@ export class Pictures{
     c.views??=new Map();c.works??=new Set()
     this.players.set(c.stream,c)
     if(c.stops?.ids.size&&this.#elsewhere(c,v)){for(const id of c.stops.ids)this.dealer.resume(id);c.stops.ids.clear()}
-    const cost=this.teams.view(c,elsewhere)
+    const cost=this.teams.view(c,elsewhere||last?.w!==v.w)
     const still=!c.h264||c.codec==='jpeg',n=c.views.at=(c.views.at??0)+1,most=c.vms?.wish?.[1]??this.teams.limit(c)??ANY
     c.views.set(n,{v,still,cost})
     this.dealer.see(stream(c,0),n,{w:v.w,h:v.h,quality:still?cfg.quality:Math.round(cfg.videoCrf*10),still,most,elsewhere},world,camera)
@@ -90,7 +90,7 @@ export class Pictures{
     if(!x)return
     this.teams.drawn(x.cost,d.cpu,now())
     x.drawn=d
-    mapped(c.p.id,d.areas,id=>this.cores(id))
+    mapped(c.p.id,d.areas,id=>this.cores(id),x.v.w,x.v.h)
   }
   #picture(id,frame,p){
     const c=this.players.get(id>>2)

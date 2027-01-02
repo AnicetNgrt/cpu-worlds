@@ -16,9 +16,11 @@ No new places or features before 1 to 3 are done.
 - All five planets hold up at 24 distances, and any spot can explain why it looks the way it does.
 - A full benchmark finishes in under an hour.
 
-## Never
+## Full resolution by default
 
-Reprojection, reused old tiles, missing areas, upscaling, lower resolution, stronger compression, camera smoothing or invented pictures.
+Players can explicitly choose a lower native resolution for pixel art. Flight checks and comparisons of engine speed always use 1080p.
+
+Never use reprojection, reused old tiles, missing areas, upscaling, lower resolution, stronger compression, camera smoothing or invented pictures to meet a speed target.
 
 ## The numbers to beat
 

@@ -1,5 +1,6 @@
 import './maps.mjs' // first of all: it ends a gateway that lacks a map
 import {lastLines} from './lines.mjs'      // first of all: from here on no log line holds up the game
+import {requestPixels,raster} from './pixel-size.mjs'
 import {everyone,both} from './helpers.mjs'
 import {attachSolvers,solverStats,alignSolvers,streetState} from './solverbus.mjs'
 import {scopeUpdates,localUpdates} from './interest.mjs'
@@ -203,6 +204,7 @@ function join(socket,origin,restored,pause=false,returning=false){
     if(msg.depart===true){c.departing=true;control(p,{pause:true});socket.close(1000);return}
     if(msg.recovery===1)people.issue(c)
     if(msg.loadMap!==undefined)watch(p.id,msg.loadMap===1?m=>{if(socket.readyState===1&&socket.bufferedAmount<65536)socket.send(JSON.stringify(m))}:null)
+    if(msg.pixelWidth!==undefined)requestPixels(c,msg.pixelWidth)
     if(msg.vms!==undefined)machineWish(c,msg.vms)
     if('dayRate' in msg||msg.pause===true)daylight.input(c,msg)
     if(Number.isFinite(msg.ping)&&(!c.pingAt||now()-c.pingAt>=450)){
@@ -282,6 +284,7 @@ import {crewPeer} from './habitat.mjs'
 import {cue as deckCue} from './passenger.mjs'
 import * as rides from './aboard.mjs'
 function view(c,clients,t){
+  const {w,h}=raster(c,cfg,now())
   const p=c.p
   const {name,pos,forward,up,right,tanHalf,speed,heading,near,alt,mode,shutter}=axes(p)
   const instant=worldSecond(t),date=stormDate(p,instant)
@@ -291,7 +294,7 @@ function view(c,clients,t){
   const frame=skyClock.frame(instant)
   const dayStamp=date===instant?frame:{offset:skyClock.time(date)-instant,speed:frame?.speed??1}
   const rideCars=rides.ready?rides.cars(p,clients):null
-  return {frame:0,batch,t,...(dayStamp?{dayStamp}:null),...(rideCars?{cars:rideCars}:null),world:epoch(),seq:c.appliedSeq||0,version:cfg.version,w:cfg.w,h:cfg.h,me:p.id,name,pos,forward,up,right,tanHalf,speed,heading,near,alt,shutter,agl:p.agl,mode,deck:deckCue(p),target:p.plan?.body?.id??null,following:p.following??null,peers,bodies:local?.bodies??bodies,...(local?{sector:p.sector,outer:p.outer}:null),...zoomFields(p),
+  return {frame:0,batch,t,...(dayStamp?{dayStamp}:null),...(rideCars?{cars:rideCars}:null),world:epoch(),seq:c.appliedSeq||0,version:cfg.version,w,h,me:p.id,name,pos,forward,up,right,tanHalf,speed,heading,near,alt,shutter,agl:p.agl,mode,deck:deckCue(p),target:p.plan?.body?.id??null,following:p.following??null,peers,bodies:local?.bodies??bodies,...(local?{sector:p.sector,outer:p.outer}:null),...zoomFields(p),
     ...(mode==='habitat'&&(p.landedSite||retirement?.portsClosed)?
        {place:p.landedSite?newSites.find(p.landedSite)?.name??'':'Settlement'}:null)}
 }
