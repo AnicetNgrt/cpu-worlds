@@ -37,24 +37,24 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Platform
 
-**One topic: the benchmark,** on the live game's own code, in five languages. Engine has our own version of the game, its deployment and its drawing VMs.
-**Every version flies all 250 flights before players get it,** and the round follows the version that players have by itself, see [release](../contracts/release.md). The last two answers took 13:49 and 13:17 minutes, the goal is 10.
-**Players have `8385d008` again since 10:09 UTC:** `9d37f0dd` was live from 06:27 until only 4 of its drawing VMs were left; it opens again soon, and the round stays on it. **Next** is the repaired form of `8c879ae1`, several pictures at once, after its own check of 250 flights.
-**A new build of a language joins a round only when fewer than 300 of its runs are left,** or when the flying build is broken. Before, it joined after the first pass, and every change threw 1,500 to 2,500 finished runs away. Old scores stay until new ones replace them.
-**The round on `9d37f0dd`** has 6,900 of about 17,900 runs at 11:55 UTC. Every flight has flown once in all five languages since 07:30; the table is useful now. About 135 runs a minute, so the rest needs until about 13:15. Old scores stay until new ones replace them.
-**The processor changes the numbers:** the same program needs 1.11 times the cycles on family 26 model 68 as on model 2 (middle of 994 flights), and 1.5 times on family 25. The page's scores are not touched: each language flies beside C++ on the same VM, all 8,232 pairs were checked. The check will count instructions instead, because cycles also grow on busy hosts.
-**Right pictures** are those that most C++ runs draw. 9 right runs of 10 are enough, for every language, and a wrong run never counts for speed. In C++ 1 of 2,459 runs is wrong.
-**Speed against C++ on `9d37f0dd`,** cycles, 3,600 pairs on one VM, middle of 240 to 249 flights: Odin 0.96, Blood 0.85, FTLC 0.69, Rattle 0.56. Aims: FTLC 0.9, Rattle 0.8, Blood level with C++.
-**Wrong pictures on `9d37f0dd`,** of 250 flights: Rattle 0, Blood 4 and Odin 7 (single pixels, small groups), FTLC 8, all with Moon capital in them, which `4f581720` on main should cure. C++ itself is not steady in 2 flights. All 246 failed runs belong to these flights; no program crashed.
-**Faster programs:** Blood runs hot town functions in AVX-512 as C++ does and has rock, snow and cables by hand; twelve flights equal C++ in every pixel (`69f37ac0`). Odin walks boxes faster (`800d6359`). Rattle takes 1.37 to 1.89 times the CPU time of C++ on its test flights.
-**Stood still from 07:30 to 11:26 UTC:** new VMs did not understand the queue's order to test their host (`47acd681`, repaired in `9302c468`), and the agents were stopped by a usage limit. 350 VMs did nothing for two hours, 150 dollars. New: a test for the words of queue and workers, and only 20 VMs are kept when less than a third of the normal runs come back for 20 minutes.
-**Cost:** 79 dollars an hour for 400 VMs, 425 dollars for this round so far. **Runs lost to busy hosts:** 11%. VMs that get 95% or more of their cores in the test lose 0.7%, those below 90% lose 22%, and 181 of 398 are below; a rule that swaps them for better ones is in trial.
-**Weak point:** the program that starts the VMs runs on a laptop. If it sleeps, checks and rounds stop.
-**Next:** a change of the workers goes to 5 VMs first; the five languages try Engine's branches (dealer, bricks, tiles, stored light) before they open; one repair for small loops that Blood and FTLC both found slow.
+**One topic: the benchmark,** on the live game's own code, in five languages. The game, its deployment and its drawing VMs are not ours.
+**Every version flies all 250 flights before players get it,** and the round follows the version that players have by itself, see [release](../contracts/release.md). A new version goes live every 1 to 3 hours, so most rounds end before all ten runs are flown. Old scores stay, flight by flight, until new ones replace them.
+**The round on `5f2d5eb`,** live since 01:44 UTC on 2 January, had 16 finished runs at 02:06 UTC. Two more versions, `cbed675` and `3ff470f`, fly their 250 flights at the same time.
+**The queue stood still from 01:45 to 02:02 UTC on 2 January.** The round changed, 400 VMs asked at once, something held the database, and the queue then answered only VMs that had already hung up. 10,792 runs were marked failed without having flown; they go back to waiting. Repair: `82638cfb` drops such requests and lets a run wait again when its VM goes silent. It reaches all VMs after the two checks. Open: what held the database. The brake, which orders no new VMs when little comes back, needs 20 minutes and acted at 02:06, just as results returned.
+**FTLC is not in this round,** it does not compile the game's new `render/cover-grid.hpp`; it last flew with `5cff5c4`. Rattle flies without 3 of its 4 parts written by hand, because the game's code under them changed.
+**Nobody worked on the benchmark from 12:35 UTC on 31 December to 02:00 UTC on 2 January** (usage limit). Rounds and checks went on by themselves, with the queue put right by hand several times.
+**Speed against C++, last full measurement, `9d37f0dd` of 31 December,** cycles, 3,600 pairs on one VM, middle of 240 to 249 flights: Odin 0.96, Blood 0.85, FTLC 0.69, Rattle 0.56. Aims: FTLC 0.9, Rattle 0.8, Blood level with C++.
+**Wrong pictures there,** of 250 flights: Rattle 0, Blood 4, Odin 7, FTLC 8. Three of Blood's are cured by `e2e4fadc`; FTLC's, all with Moon capital, should be cured by `4f581720`. C++ was not steady in 2 flights; cured, 0 of 543 repeats differ. **Right pictures** are those that most C++ runs draw. 9 right runs of 10 are enough, for every language, and a wrong run never counts for speed.
+**The processor changes the numbers:** the same program needs 1.11 times the cycles on family 26 model 68 as on model 2, and 1.5 times on family 25. Scores are not touched by it, each language flies beside C++ on the same VM.
+**A new build of a language joins a round only when fewer than 300 of its runs are left,** or when the flying build is broken or missing. Before, each change threw 1,500 to 2,500 finished runs away.
+**Runs lost to busy hosts:** 0.3 to 3.7% on 1 and 2 January, 11% before. VMs that get too little of their cores are swapped, 20 at a time. **A change of queue or workers goes to 5 VMs first** and to all when their runs have come back.
+**Cost:** about 74 dollars an hour for 370 VMs; 400 are wanted.
+**Weak points:** the program that starts the VMs runs on a laptop; if it sleeps, checks and rounds stop. The views that once crashed the program are not flown with each version yet: the limit of 60 s per picture is too short for them, 180 s is ready.
+**Next:** FTLC builds again; faster small loops for Blood through the shared translation; Rattle's hot functions in 8 lanes by a rule that follows the game.
 
 **Stopped, by the user's new order.** Runs by itself: the page's deployment, the hourly flight, the dashboard, the gallery. `tools/pair` is off until it has a VM of its own.
 
 - Menu trips without the old stop-and-go route: branch `t3/controls-and-travel-in-the-live-game`. Missing: one trip flew through the moon Cinder, a dead stop in open space when a plan comes late twice, removal of the old route.
 - On `main`: at Bell city a player flying by hand goes from 242 to 45 m/s in one step. Dropping onto a deck at Rim city is not tested.
 - The dashboard's line about the renderer must be pointed to the new version when players move to it, see [metrics](../contracts/metrics.md).
-- The builder VM ends on 6 January and the VM of the hourly flights on 29 January, unless they are extended.
+- The builder VM and the gateways end on 3 January at 11:27 UTC unless they are extended, the VM of the hourly flights on 29 January.
