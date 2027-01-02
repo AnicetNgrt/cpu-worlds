@@ -43,9 +43,9 @@ int main(){
             peak=std::max(peak,c.water);floor=std::max(floor,double(c.stage-g.at[i].z));
             if(c.water>.001)flow++;
         }
-        runoff::Channels local;local.build(g);
+        runoff::Channels local;isles::route(s,g,local);
         for(auto& p:local.segments)if(p.a.z<=p.b.z || !std::isfinite(p.a.speed+p.b.speed)||p.a.half<0||p.b.half<0)cycles++;
-        bytes+=local.segments.size()*sizeof(runoff::Segment)+4*(local.index.size()+local.start.size());
+        bytes+=local.segments.size()*sizeof(runoff::Segment)+4*(local.index.size()+local.start.size()+local.first.size()+local.near.size());
         segments+=local.segments.size();sinks+=owned;
         rain+=g.rain;water+=g.outflow+g.recharge;total+=land;routed+=flow;
         assert(std::abs(g.rain-g.outflow-g.recharge)<(1.e-10+g.rain*1.e-10));

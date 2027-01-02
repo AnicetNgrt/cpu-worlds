@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -130,10 +131,7 @@ struct Network {
 
 struct End {
     float x,y,z,half,depth,cut,speed;
-    End between(const End& q)const{
-        return {(.5f*(x+q.x)),(.5f*(y+q.y)),(.5f*(z+q.z)),(.5f*(half+q.half)),
-                (.5f*(depth+q.depth)),(.5f*(cut+q.cut)),(.5f*(speed+q.speed))};
-    }
+    float flux()const{return 2.f*(half-depth)*depth*speed;}
 };
 struct Segment {
     End a,b;
@@ -143,28 +141,55 @@ struct Channels {
     int n=0;
     float step=0,x0=0,y0=0;
     std::vector<Segment> segments;
-    std::vector<uint32_t> start,index;
-    void build(const Network& g){
-        segments.clear();start.clear();index.clear();n=0;
+    std::vector<uint32_t> start,index,first,near;
+    // The survey supplies cohesion and bed level at the points where
+    // a shear section meets the two banks. No drawing parameter enters.
+    struct Station {float x,y,z=0,sand=0;};
+    struct Heading {float x=0,y=0;};
+    struct Section {
+        End p;
+        Heading tangent;
+        float turn;
+        bool fixed;
+    };
+    template<class Survey> void build(const Network& g,Survey substrate){
+        segments.clear();start.clear();index.clear();near.clear();first.clear();n=0;
         if(g.order.empty())return;
-        // A first-order swale must collect runoff from several separate
-        // columns. The rise is continuous and follows discharge, not an
-        // independently drawn channel threshold at each resolution.
         const double onset=std::max(.0006,8.*g.step*g.step/31557600.);
         auto alive=[&](int i){return g.basin[i].water>onset;};
-        std::vector<int> incoming(g.at.size(),-1);
+        std::vector<int> incoming(g.at.size(),-1),parents(g.at.size());
         for(int i:g.order)if(alive(i)){
             int j=g.basin[i].to;
-            if(j>=0)incoming[j]=(incoming[j]==-1?i:-2);
+            if(j<0)continue;
+            ++parents[j];
+            if(incoming[j]<0||g.basin[i].water>g.basin[incoming[j]].water)incoming[j]=i;
+        }
+        auto dir=[](float x,float y){
+            const float length=std::sqrt(x*x+y*y);
+            return length>0?Heading{x/length,y/length}:Heading{};
+        };
+        // A junction is shared by every branch. Fair the intervening
+        // bends by curvature, conserving the heights of the flow graph.
+        std::vector<Heading> bed(g.at.size()),aux(g.at.size());
+        for(int i:g.order)bed[i]={g.at[i].x,g.at[i].y};
+        for(int pass=0;pass<2;pass++){
+            for(int i:g.order){
+                int a=incoming[i],b=g.basin[i].to;
+                aux[i]=bed[i];
+                if(a<0||b<0||parents[i]!=1)continue;
+                const float f=g.basin[a].length/(g.basin[a].length+g.basin[i].length);
+                auto relax=[&](float x,float y,float z){return y+.3625f*(x+f*(z-x)-y);};
+                aux[i]={relax(bed[a].x,bed[i].x,bed[b].x),relax(bed[a].y,bed[i].y,bed[b].y)};
+            }
+            bed.swap(aux);
         }
         auto end=[&](int i,int from){
             const auto& p=g.at[i];const auto& c=g.basin[i];
             const auto& q=c.sea?g.basin[from]:c;
-            float t=std::min(1.,std::max(0.,(q.water-onset)/onset));
+            float t=std::clamp(float((q.water-onset)/onset),0.f,1.f);
             float k=t*t*(3.f-2.f*t);
             float speed=float(q.water/(12.*double(q.depth)*q.depth));
-            // An incised outlet loses its banks on entering open water.
-            return End{p.x,p.y,c.stage,k*.5f*q.width,k*q.depth,
+            return End{bed[i].x,bed[i].y,c.stage,k*.5f*q.width,k*q.depth,
                        k*std::max(q.depth,std::max(0.f,p.z-c.stage)),speed};
         };
         auto connect=[&](End a,End b){
@@ -173,43 +198,113 @@ struct Channels {
             float inv=1.f/std::sqrt(d2);
             segments.push_back({a,b,dx,dy,1.f/d2,dx*inv,dy*inv});
         };
+        auto bearing=[&](int i,int j){return dir(bed[j].x-bed[i].x,bed[j].y-bed[i].y);};
+        auto tangent=[&](int i,Heading flow){
+            int a=incoming[i],b=g.basin[i].to;
+            if(a<0||b<0)return flow;
+            const auto u=bearing(a,i),v=bearing(i,b);
+            const auto guide=dir(u.x+v.x,u.y+v.y);
+            // An acute tributary joins its parent without doubling back.
+            if(guide.x*flow.x+guide.y*flow.y<.18f)return dir(flow.x+.65f*v.x,flow.y+.65f*v.y);
+            return guide;
+        };
+        std::vector<Section> sections;
+        std::vector<unsigned> runs(1);
+        std::vector<Station> points;
         for(int i:g.order){
             const int j=g.basin[i].to;
             if(j<0||!alive(i))continue;
             End a=end(i,i),b=end(j,i);
-            const int previous=incoming[i];
-            if(previous<0){
-                // Confluences and new sources retain their actual point.
-                connect(a,incoming[j]==i&&!g.basin[j].sea?a.between(b):b);
-                continue;
+            const Heading flow=bearing(i,j),ta=tangent(i,flow),tb=tangent(j,flow);
+            const float length=std::hypot(a.x-b.x,a.y-b.y);
+            const int count=std::clamp(int(std::ceil(length/std::max(.14f*g.step,2.f*(a.half+b.half)))),3,9);
+            const int steps=int(std::min(double(count),(double(a.z)-b.z)/
+                std::max(1.e-25,double(a.z)*std::numeric_limits<float>::epsilon())));
+            const int pieces=std::max(1,steps);
+            for(int k=0;k<=pieces;k++){
+                const float t=float(k)/pieces,r=1.f-t,s=t*t*(3.f-2.f*t);
+                auto mix=[&](float x,float y){return x+t*(y-x);};
+                auto bend=[&](float x,float y,float u,float v){
+                    return x+(y-x)*s+length*(t*r*r*u-r*t*t*v);
+                };
+                auto d=[&](float x,float y,float u,float v){
+                    return (y-x)*(6.f*t*r)+length*(r*(1.f-3.f*t)*u+t*(3.f*t-2.f)*v);
+                };
+                End p=k==0?a:(k==pieces?b:End{bend(a.x,b.x,ta.x,tb.x),bend(a.y,b.y,ta.y,tb.y),
+                    mix(a.z,b.z),mix(a.half,b.half),mix(a.depth,b.depth),mix(a.cut,b.cut),mix(a.speed,b.speed)});
+                const Heading axis=dir(d(a.x,b.x,ta.x,tb.x),d(a.y,b.y,ta.y,tb.y));
+                // Banks and thalweg have a common transverse survey.
+                const float arm=std::max(2.f*p.half,.08f*g.step);
+                points.push_back({p.x,p.y});
+                points.push_back({p.x-axis.y*arm,p.y+axis.x*arm});
+                points.push_back({p.x+axis.y*arm,p.y-axis.x*arm});
+                sections.push_back({p,axis,ta.x*tb.y-ta.y*tb.x,k==0||k==pieces});
             }
-            // Round a bend through its two half sections. A confluence
-            // is never smoothed into two rivers which miss each other.
-            End l=end(previous,previous).between(a);
-            End r=incoming[j]==i&&!g.basin[j].sea?a.between(b):b;
-            const End first=l.between(a),last=a.between(r),m=first.between(last);
-            const End lead=first.between(l).between(first.between(m));
-            connect(l,lead);connect(lead,m);
-            const End tail=last.between(m).between(last.between(r));
-            connect(m,tail);connect(tail,r);
+            runs.push_back(unsigned(sections.size()));
+        }
+        substrate(points);
+        for(unsigned i=1;i<runs.size();++i){
+            const unsigned lo=runs[i-1],hi=runs[i]-1;
+            for(unsigned k=lo;k<=hi;++k){
+                auto& s=sections[k];auto& p=s.p;
+                const auto& mid=points[3*k];const auto& left=points[3*k+1];const auto& right=points[3*k+2];
+                const float depth=p.depth,half=p.half;
+                const float drop=std::max(0.f,mid.z-p.z);
+                const float softness=mid.sand;
+                const float tide=std::clamp(1.f-p.z/std::max(.001f,4.f*depth),0.f,1.f);
+                const float released=std::clamp((2.f*depth-drop)/std::max(.00001f,2.f*depth),0.f,1.f);
+                float bend=0.f;
+                if(!s.fixed){
+                    const float t=float(k-lo)/float(hi-lo);
+                    const float envelope=16.f*t*t*(1.f-t)*(1.f-t);
+                    const float cross=right.z-left.z;
+                    const float downhill=cross/(std::abs(cross)+std::max(.002f,depth));
+                    const float sway=std::min(.045f*g.step,2.4f*half);
+                    bend=envelope*(downhill-.4f*s.turn*softness);
+                    p.x-=s.tangent.y*sway*bend;p.y+=s.tangent.x*sway*bend;
+                }
+                // Manning conveyance fixes depth and speed again after
+                // valley confinement or a tidal flat has changed the
+                // banks' separation. Preserve the same volume per second.
+                const float ratio=4.5f+softness*(3.f+3.f*released+1.6f*std::abs(bend))
+                    +1.5f*released+16.f*tide*tide;
+                const float area=2.f*(ratio-1.f);
+                const float radius=area/(area+2.f*(std::sqrt(5.f)-1.f));
+                const float before=12.f/(10.f+2.f*std::sqrt(5.f));
+                const float scale=std::pow(12.f/area,.375f)*std::sqrt(std::sqrt(before/radius));
+                p.depth=depth*scale;p.half=p.depth*ratio;
+                p.speed*=12.f/(area*scale*scale);
+                p.cut=std::max({p.depth,std::min(drop,2.f*p.half),softness*.65f*p.half});
+                if(k>lo)connect(sections[k-1].p,p);
+            }
         }
         if(segments.empty())return;
-        n=(g.size+3)/4;step=4*g.step;
-        x0=g.at[0].x-g.step;y0=g.at[0].y-g.step;
-        std::vector<std::vector<uint32_t>> bins(n*n);
-        auto bin=[&](float x){return std::clamp(int(x/step),0,n-1);};
-        for(uint32_t k=0;k<segments.size();k++){
-            const auto& a=segments[k].a;const auto& b=segments[k].b;
-            auto side=[](const End& p){return p.half+2.2f*p.cut;};
-            float r=std::max(side(a),side(b))+step;
-            const int x=bin(std::min(a.x,b.x)-r-x0),u=bin(std::max(a.x,b.x)+r-x0);
-            const int y=bin(std::min(a.y,b.y)-r-y0),v=bin(std::max(a.y,b.y)+r-y0);
-            for(int j=y;j<=v;j++)for(int i=x;i<=u;i++)bins[j*n+i].push_back(k);
-        }
-        for(auto& q:bins){
-            start.push_back(uint32_t(index.size()));index.insert(index.end(),q.begin(),q.end());
-        }
-        start.push_back(uint32_t(index.size()));
+        segments.shrink_to_fit();
+        x0=g.at[0].x-2*g.step;y0=g.at[0].y-2*g.step;
+        auto fill=[&](int side,float pitch,float pad,std::vector<uint32_t>& row,std::vector<uint32_t>& items){
+            auto bin=[&](float x){return std::clamp(int(x/pitch),0,side-1);};
+            row.resize(side*side+1);
+            // Count and scatter in source order. The extra radius includes
+            // the entire largest observer permitted to use this index.
+            auto sweep=[&](auto put){
+                for(uint32_t k=0;k<segments.size();k++){
+                    const auto& a=segments[k].a;const auto& b=segments[k].b;
+                    auto edge=[](const End& p){return p.half+2.2f*p.cut;};
+                    float r=std::max(edge(a),edge(b))+pad;
+                    const int x=bin(std::min(a.x,b.x)-r-x0),u=bin(std::max(a.x,b.x)+r-x0);
+                    const int y=bin(std::min(a.y,b.y)-r-y0),v=bin(std::max(a.y,b.y)+r-y0);
+                    for(int j=y;j<=v;j++)for(int i=x;i<=u;i++)put(j*side+i,k);
+                }
+            };
+            sweep([&](int i,uint32_t){++row[i+1];});
+            for(size_t i=1;i<row.size();++i)row[i]+=row[i-1];
+            auto cursor=row;
+            items.resize(row.back());
+            sweep([&](int i,uint32_t k){items[cursor[i]++]=k;});
+        };
+        n=(g.size+7)/4;step=4*g.step;
+        fill(n,step,step,start,index);
+        fill(4*n,g.step,.25f*g.step,first,near);
     }
 };
 struct Publication {

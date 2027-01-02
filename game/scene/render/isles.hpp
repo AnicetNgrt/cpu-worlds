@@ -413,6 +413,23 @@ inline runoff::Network survey(const Isle& s){
     map.route();
     return map;
 }
+inline void route(const Isle& s,const runoff::Network& net,runoff::Channels& out){
+    out.build(net,[&](std::vector<runoff::Channels::Station>& samples){
+        constexpr int lanes=sizeof(F)/sizeof(float);
+        for(size_t i=0;i<samples.size();i+=lanes){
+            F u,v;
+            const int count=std::min<size_t>(samples.size()-i,lanes);
+            for(int j=0;j<lanes;j++){
+                const auto& p=samples[i+std::min(j,count-1)];
+                u.v[j]=p.x;v.v[j]=p.y;
+            }
+            const auto bed=s.cool?crag(s,u,v,F(0),false,true):ground(s,u,v,F(0),false,true);
+            for(int j=0;j<count;j++){
+                auto& p=samples[i+j];p.z=bed.h.v[j];p.sand=bed.sand.v[j];
+            }
+        }
+    });
+}
 #endif
 // A longitudinal section's bank has a smooth cubic cross section.
 // Integrate the same profile over the receiver instead of turning
@@ -425,7 +442,7 @@ IN_FRAME const runoff::Channels& drainage(const Isle& s)
 #ifdef PART_FRAME
 {
     auto& p=*s.drains;
-    std::call_once(p.once,[&]{if(s.H>0.f&&s.core>0.f)p.water.build(survey(s));});
+    std::call_once(p.once,[&]{if(s.H>0.f&&s.core>0.f)route(s,survey(s),p.water);});
     return p.water;
 }
 #else
@@ -437,18 +454,23 @@ IN_FRAME Reach channel(const Isle& s,const runoff::Channels& map,F u,F v,F width
 {
     Reach found;
     if(!map.n)return found;
-    const F x=(u-map.x0)*(1.f/map.step),y=(v-map.y0)*(1.f/map.step);
-    Mask pending=(x>0.f)&(x<float(map.n))&(y>0.f)&(y<float(map.n))&(base.w>0.f);
+    const bool narrow=::peri::all(width<.125f*map.step);
+    const int n=narrow?4*map.n:map.n;
+    const auto& begin=narrow?map.first:map.start;
+    const auto& ids=narrow?map.near:map.index;
+    const float inv=(narrow?4.f:1.f)/map.step;
+    const F x=(u-map.x0)*inv,y=(v-map.y0)*inv;
+    Mask pending=(x>0.f)&(x<float(n))&(y>0.f)&(y<float(n))&(base.w>0.f);
     if(!pending)return found;
-    const F bin=floorF(x)+floorF(y)*float(map.n);
+    const F bin=floorF(x)+floorF(y)*float(n);
     const F span=hi(.0002f,width);
     F contact(1.e20f),reach(0),stage(0),bank(0),tx(0),ty(0),speed(0);
     while(pending){
         const int i=int(bin.v[__builtin_ctz(unsigned(pending))]);
         const Mask group=pending&(absF(bin-float(i))<.5f);
         pending&=~group;
-        for(uint32_t k=map.start[i];k<map.start[i+1];++k){
-            const auto& q=map.segments[map.index[k]];
+        for(uint32_t k=begin[i];k<begin[i+1];++k){
+            const auto& q=map.segments[ids[k]];
             const F a=u-q.a.x,b=v-q.a.y;
             const F t=sat((a*q.dx+b*q.dy)*q.inv);
             const F d2=sq(a-t*q.dx)+sq(b-t*q.dy);
@@ -484,14 +506,18 @@ IN_FRAME Reach channel(const Isle& s,const runoff::Channels& map,F u,F v,F width
     F weight=sel(width>0.f,sat((integral(hiEdge)-integral(loEdge))/span),sharp);
     // Receiving area cannot exceed the length of the contributing
     // reach. Very wide footprints are held by the surface integral.
-    F length=lo(1.f,map.step/span);
+    // The sea already occupies a submerged cross-section. As its
+    // column becomes as deep as the inflow, release that section to
+    // the receiving tide. Never build an artificial bank above it.
+    const F dilute=ease(sat((0.f-base.h)/hi(.0001f,found.depth)));
+    const F length=lo(1.f,map.step/span)*(1.f-dilute);
     found.cover=mask(hi(wet,weight)*length,active);
     found.wet=mask(wet*length,active);
     found.half=reach;
     found.margin=mask(contact,active);
-    found.volume=mask(12.f*sq(found.depth)*speed,active);
+    found.volume=mask(2.f*hi(0.f,reach-found.depth)*found.depth*speed,active);
     found.velocity=(V(s.east)*tx+V(s.north)*ty)*speed;
-    const F relief=stage-base.h;
+    const F relief=lo(stage,hi(0.f,base.h+.18f))-base.h;
     found.cut=mask(found.cover*relief,active);
     base.h=base.h+found.cut;
     base.rib=base.rib*(1.f-found.cover);
@@ -521,8 +547,7 @@ struct ChannelIntegral {
         depth+=m.inside.apply(s.a.depth,s.b.depth);
         const double rate=m.inside.apply(s.a.speed,s.b.speed);
         east+=rate*s.tx;north+=rate*s.ty;
-        auto at=[](const runoff::End& p){return 12.*p.depth*p.depth*p.speed;};
-        volume+=m.inside.apply(at(s.a),at(s.b));
+        volume+=m.inside.apply(s.a.flux(),s.b.flux());
     }
     template<class Put> static void sweep(const runoff::Channels& map,double extent,int n,Put&& put){
         const double pitch=2.*extent/n;
