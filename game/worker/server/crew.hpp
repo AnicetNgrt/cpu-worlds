@@ -29,6 +29,8 @@ public:
     bool drawn = true;
     int64_t cpu = 0, idle = 0; // us
     std::unique_ptr<uint8_t[]> rgb;
+    unsigned side = 0;
+    std::unique_ptr<float[]> depth;
     Light light;
     unsigned across() const { return (w + wide - 1) / wide; }
     unsigned tiles() const { return across() * ((h + high - 1) / high); }
@@ -48,10 +50,14 @@ public:
     wake.notify_all();
     for (auto &t : hands) t.join();
   }
-  void ask(Shown p, unsigned x, unsigned y, unsigned w, unsigned h) {
+  void ask(Shown p, unsigned x, unsigned y, unsigned w, unsigned h, unsigned side = 0) {
     auto a = std::make_shared<Piece>();
     a->of = std::move(p), a->x = x, a->y = y, a->w = w, a->h = h, a->left = a->tiles();
     a->rgb.reset(new uint8_t[size_t(w) * h * 3]);
+    if (side) {
+      a->side = side;
+      a->depth = std::make_unique<float[]>(size_t(w) * h);
+    }
     a->light.reset(int(x), int(y), int(w), int(h));
     {
       std::lock_guard l(gate);

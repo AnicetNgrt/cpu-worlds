@@ -80,7 +80,8 @@ def maps_inc():
 
 
 def worker():
-    return {**tree('worker'), 'server/maps.inc': maps_inc()}
+    depth = 'scene/render/between-target.hpp'
+    return {**tree('worker'), 'server/maps.inc': maps_inc(), depth: depth}
 
 
 def player():

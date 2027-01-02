@@ -55,18 +55,19 @@ export class Dealer {
     }
   }
 
-  #tell(kind, player, {frame = 0, w = 0, h = 0, quality = 0, most = 65535, still = false, elsewhere = false} = {}, ...data) {
+  #tell(kind, player, {frame = 0, w = 0, h = 0, quality = 0, most = 65535, still = false, elsewhere = false, pixelSamples, edgePercent} = {}, ...data) {
     const to = this.child?.stdin; if (!to?.writable) return false;
     const b = Buffer.alloc(SAY);
     b.writeUInt32LE(SAY - 4 + data.reduce((n, d) => n + d.length, 0), 0);
     [kind, player, frame].forEach((v, k) => b.writeUInt32LE(v, 4 + 4 * k));
-    [w, h, quality, most, +still, +elsewhere].forEach((v, k) => b.writeUInt16LE(v, 16 + 2 * k));
+    const edges = edgePercent ? (edgePercent << 4) | (Math.ceil(Math.sqrt(pixelSamples)) << 1) : 0;
+    [w, h, quality, most, edges | +still, +elsewhere].forEach((v, k) => b.writeUInt16LE(v, 16 + 2 * k));
     to.write(Buffer.concat([b, ...data])); return true;
   }
   // What this player should see now. The next picture that starts shows the newest view; those in between are never drawn.
   // most: never more VMs than so many draw for this player. quality: tenths of an x264 CRF step, or with still that of a JPEG that stands alone.
   // elsewhere: he has not come there by flying. Few VMs get such a place ready at a time while others fly, and older pictures are given up.
-  see(player, frame, {w, h, quality, still, most, elsewhere}, world, camera) { return this.#tell(SEE, player, {frame, w, h, quality, still, most, elsewhere}, world, camera); }
+  see(player, frame, {w, h, quality, still, most, elsewhere, pixelSamples, edgePercent}, world, camera) { return this.#tell(SEE, player, {frame, w, h, quality, still, most, elsewhere}, world, camera); }
   leave(player) { this.#tell(LEAVE, player); }
   key(player) { this.#tell(KEY, player); }
   resume(player) { this.#tell(RESUME, player); }

@@ -2,6 +2,7 @@
 // and a native program can use Player itself. All numbers are little endian.
 #pragma once
 #include "../worker/server/strip.hpp"
+#include "../worker/server/depth-edges.hpp"
 #include "still.hpp"
 #include "video.hpp"
 #include <algorithm>
@@ -28,7 +29,7 @@ struct Head { // in front of every message to the program
   uint16_t quality; // begin: tenths of an x264 CRF step, or the quality of a JPEG
   uint32_t player, picture;
   uint16_t x, y, w, h; // piece: its place in the picture. begin: w and h of the picture
-  uint16_t left, top;  // piece: where that place begins in what the worker drew. begin: left 1 = every picture a JPEG that stands alone, without its lights
+  uint16_t left, top;  // piece: where that place begins in what the worker drew. begin: left = JPEG, top = closest edge percent
 };
 static_assert(sizeof(Head) == 28);
 enum Kind { Piece = 1, Leave, Key, Begin, Drop }; // Key: the next picture must stand alone. Drop: this picture will not be finished
@@ -36,7 +37,7 @@ constexpr size_t under_way = 32; // pictures per player
 struct Coded { // in front of every coded picture
   uint32_t size, player, picture, key;
   uint32_t gather, code; // us from the first piece to the last, and from there to the end of coding
-  uint32_t config, light; // bytes: decoder description (key pictures only), then the lights, then the NAL units
+  uint32_t config, light; // bytes: decoder description (key pictures only), then optional edge choices and lights, then pictures
 };
 static_assert(sizeof(Coded) == 32);
 
@@ -48,6 +49,8 @@ struct Picture {
   uint32_t number = 0;
   int width = 0, height = 0, quality = 0;
   bool still = false;
+  unsigned percent = 0;
+  std::vector<depth_edges::Edge> edges;
   size_t covered = 0; // pixels that are there
   std::set<uint32_t> taken; // places of the pieces that came. The first answer counts
   Bytes planes, light;
@@ -136,8 +139,10 @@ class Player {
       }
       if (p->still) {
         Bytes out(sizeof(Coded));
+        if (p->percent) depth_edges::select(out, p->edges, p->percent);
+        const auto extras = uint32_t(out.size() - sizeof(Coded));
         still(p->planes.data(), unsigned(p->width), unsigned(p->height), p->quality, out);
-        const Coded head{uint32_t(out.size() - 4), id, p->number, 1, us(p->first, p->last), us(p->last, Clock::now()), 0, 0};
+        const Coded head{uint32_t(out.size() - 4), id, p->number, 1, us(p->first, p->last), us(p->last, Clock::now()), 0, extras};
         std::memcpy(out.data(), &head, sizeof head);
         coded(*p, std::move(out));
         std::lock_guard l(gate);
@@ -152,9 +157,11 @@ class Player {
       Bytes out(sizeof(Coded));
       if (fresh) out.insert(out.end(), video->avcc.begin(), video->avcc.end());
       const uint32_t config = uint32_t(out.size() - sizeof(Coded));
+      if (p->percent) depth_edges::select(out, p->edges, p->percent);
       out.insert(out.end(), p->light.begin(), p->light.end());
+      const auto extras = uint32_t(out.size() - sizeof(Coded) - config);
       const bool isKey = video->encode(p->planes.data(), fresh, out);
-      const Coded head{uint32_t(out.size() - 4), id, p->number, isKey, us(p->first, p->last), us(p->last, Clock::now()), config, uint32_t(p->light.size())};
+      const Coded head{uint32_t(out.size() - 4), id, p->number, isKey, us(p->first, p->last), us(p->last, Clock::now()), config, extras};
       std::memcpy(out.data(), &head, sizeof head);
       coded(*p, std::move(out));
       std::lock_guard l(gate);
@@ -182,6 +189,7 @@ public:
     p->height = h.h;
     p->quality = h.quality;
     p->still = h.left == 1;
+    p->percent = h.top <= 100 ? h.top : 0;
     std::lock_guard l(gate);
     if (!spare.empty()) { p->planes = std::move(spare.back()); spare.pop_back(); }
     p->planes.resize(size_t(h.w) * h.h * 3 / 2);
@@ -198,7 +206,7 @@ public:
   bool put(const Head &h, const Bytes &body) {
     unsigned w = h.w, rows = h.h;
     thread_local Bytes tight;
-    const size_t lights = body.empty() ? 0 : strip::read(body.data(), body.size(), w, rows, tight);
+    size_t lights = body.empty() ? 0 : strip::read(body.data(), body.size(), w, rows, tight);
     std::shared_ptr<Picture> p;
     {
       std::lock_guard l(gate);
@@ -212,6 +220,11 @@ public:
         return false;
       }
       if (!p->taken.insert(uint32_t(h.y) << 16 | h.x).second) return true;
+      if (p->percent && !depth_edges::read(body, lights, size_t(h.w) * h.h / 4, p->edges)) {
+        open.erase(at);
+        pass();
+        return false;
+      }
       if (p->taken.size() == 1) p->first = Clock::now();
     }
     paste(*p, h, tight.data(), w, rows, h.left, h.top);

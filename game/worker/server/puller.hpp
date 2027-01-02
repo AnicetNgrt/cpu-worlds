@@ -3,6 +3,8 @@
 #include "crew.hpp"
 #include "pieces.hpp"
 #include "strip.hpp"
+#include "depth-edges.hpp"
+#include "../scene/render/between-target.hpp"
 #include "stand.hpp"
 namespace puller {
 struct Picture {uint32_t number=0,view=0;picture_state::Stamp world{};Camera camera;};
@@ -37,6 +39,7 @@ static void tile(Crew::Piece& a,unsigned x0,unsigned x1,unsigned y0,unsigned y1)
     peri::colonies::workerFrame=all;peri::geo::gardenPieces={};peri::geo::gardenBand={0,c.h,0,c.w};
     {
         const peri_glow::Scope light(&a.light);
+        const between::Scope distances({a.depth.get(),int(a.x),int(a.y),int(a.w),int(a.h)});
         for(unsigned y=y0;y<y1;y+=8)renderStrided(c,int(x0),int(x1),int(y),int(std::min(y1,y+8)),a.rgb.get()+3*(size_t(y-a.y)*a.w+x0-a.x),int(a.w));
     }
     peri::geo::gardenBand={};peri::colonies::workerFrame={};
@@ -46,6 +49,10 @@ static Bytes packed(const Crew::Piece& a){
     Bytes planes(n*3/2+64),body;
     peri_live_convert(a.rgb.get(),int(3*a.w),planes.data(),int(a.w),planes.data()+n,int(a.w/2),planes.data()+n+n/4,int(a.w/2),int(a.w),int(a.h));
     strip::write(body,planes.data(),a.w,a.h);
+    if(a.depth){
+        const auto& c=a.of->camera;
+        depth_edges::write(body,a.depth.get(),a.x,a.y,a.w,a.h,c.w,c.h,c.tanHalf,a.side);
+    }
     strip::light(body,a.light.encode());
     return body;
 }
@@ -98,7 +105,8 @@ class Puller {
             if(at==known.end()||o.kind!=pieces::draw)return;
             const Camera& c=(*at)->camera;
             if(o.w<32||o.h<32||o.w%16||o.x%16||o.h%2||o.y%2||o.x+o.w>c.w||o.y+o.h>c.h)return;
-            crew.ask(*at,o.x,o.y,o.w,o.h);
+            if(o.size&&(o.size<2||o.size>4||o.w%o.size||o.h%o.size||o.x%o.size||o.y%o.size))return;
+            crew.ask(*at,o.x,o.y,o.w,o.h,o.size);
         }
     }
     void run(){

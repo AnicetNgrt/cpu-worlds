@@ -2,6 +2,7 @@
 // newest view whenever the drawing VMs have room. The finished picture comes back coded and gets its header here.
 import {performance} from 'node:perf_hooks'
 import {Dealer} from './deal.mjs'
+import {edgeSamples} from './pixel-size.mjs'
 import {CameraTeams} from './camera-teams.mjs'
 import {cameras,follow} from './pool.mjs'
 import {stamp} from './world-stamp.mjs'
@@ -39,7 +40,7 @@ export class Pictures{
     const cost=this.teams.view(c,elsewhere||last?.w!==v.w)
     const still=!c.h264||c.codec==='jpeg',n=c.views.at=(c.views.at??0)+1,most=c.vms?.wish?.[1]??this.teams.limit(c)??ANY
     c.views.set(n,{v,still,cost})
-    this.dealer.see(stream(c,0),n,{w:v.w,h:v.h,quality:still?cfg.quality:Math.round(cfg.videoCrf*10),still,most,elsewhere},world,camera)
+    this.dealer.see(stream(c,0),n,{w:v.w,h:v.h,quality:still?cfg.quality:Math.round(cfg.videoCrf*10),still,most,elsewhere,pixelSamples:v.pixelSamples,edgePercent:v.edgePercent},world,camera)
     if(c.turned){c.turned=false;this.dealer.hurry(stream(c,0))}
     if(!c.surround)return true
     look(c,v,near)
@@ -108,9 +109,10 @@ export class Pictures{
     }
     pictures.made++
     const {strips,workers}=this.#makers(c,x.v,x.drawn),head={...x.v,merged:true,ms:x.drawn.ms,gatherMs:p.gather,codeMs:p.code,workers,strips,ackMs:Math.round(c.ackDelay||0)}
-    if(x.still)return this.send(c,head,[p.units])
+    const samples=head.edgePercent?[edgeSamples(head,p)]:[]
+    if(x.still)return this.send(c,head,[...samples,p.units])
     if(p.key)c.avc='avc1.'+p.config.toString('hex',1,4).toUpperCase() // the bytes that say profile, limits and level
-    this.send(c,{...head,native:true,codec:'h264',key:p.key,avc:c.avc,config:p.config.length,light:p.lights.length},[p.config,p.lights,p.units])
+    this.send(c,{...head,native:true,codec:'h264',key:p.key,avc:c.avc,config:p.config.length,light:p.lights.length},[...samples,p.config,p.lights,p.units])
   }
   // Who drew what, as the page shows it: rectangles of one VM each, and every VM once.
   #makers(c,v,{areas,ms}){

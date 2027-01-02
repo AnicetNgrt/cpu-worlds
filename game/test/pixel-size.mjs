@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {requestPixels, raster} from '../server/pixel-size.mjs'
+import {requestPixels, raster, edgeSamples} from '../server/pixel-size.mjs'
 import {watch,mapped} from '../server/loadmap.mjs'
 
 const cfg={w:1920,h:1080}, pilot={}, other={}
@@ -38,4 +38,32 @@ for(const w of [1920,1280,960,768,640,480,384,320,192]){
   assert.equal(grid.at(-1),255)
   assert.equal(grid[14],0)
   assert.equal(grid[15],255)
+}
+
+// Only the supported output sizes may trigger a larger camera. A slider
+// movement at the same size must not restart the video encoder.
+for(const n of [1,4,8,16])for(const output of [192,320,384,480,640,960]){
+  const c={},w=output*Math.ceil(Math.sqrt(n)),h=w*9/16
+  for(const percent of [1,10,79,100]){
+    requestPixels(c,w,n,percent)
+    const v=raster(c,cfg,percent)
+    assert.deepEqual(v,{w,h,pixelSamples:n,edgePercent:n===1?0:percent})
+    if(n===1)continue
+    const count=101,take=Math.ceil(count*percent/100)
+    const selected=Buffer.alloc(take*4,7),light=Buffer.of(8,1,3)
+    const coded={lights:Buffer.concat([Buffer.alloc(4),selected,light])}
+    coded.lights.writeUInt32LE(count)
+    const head={...v}
+    assert.deepEqual(edgeSamples(head,coded),selected)
+    assert.deepEqual(coded.lights,light)
+    assert.equal(head.edgeCount,count)
+    assert.throws(()=>edgeSamples(head,{lights:Buffer.of(255,255,255,0)}))
+  }
+  requestPixels(c,0)
+  assert.equal(raster(c,cfg,600),cfg)
+}
+for(const invalid of [[3840],[960,2],[3840,4],[3840,'16'],[3840,16,101],[960,4,0],[960,4,NaN],[960,4,2.5],['960',4,10]]){
+  const c={}
+  requestPixels(c,...invalid)
+  assert.equal(raster(c,cfg,0),cfg)
 }

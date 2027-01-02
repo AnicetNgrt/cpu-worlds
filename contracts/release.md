@@ -17,6 +17,10 @@ Owner: platform. A landing on `main` goes live on the user's link by itself. Thi
 
 ## Player picture size
 
-A page can send `pixelWidth` on its own connection. Zero or no request keeps the configured full picture. Accepted widths are 1920, 1280, 960, 768, 640, 480, 384, 320 and 192. The pixel art page requests twice the displayed grid width and height. It averages the four lit samples of each output pixel before choosing inks. Each gives a 16 by 9 frame with whole video blocks. The gateway changes only the dimensions of subsequent cameras on this connection. The dealer and workers use the same scene, lighting and quality settings. Frame headers always carry the actual width and height, including while changing size or moving to a different gateway. The page asks again on reconnect. An older gateway ignores the request.
+A page can send `pixelWidth` on its own connection. Zero or no request keeps the configured full picture. Pages that send just the width may request 1920, 1280, 960, 768, 640, 480, 384, 320 or 192. The page asks again on reconnect.
+
+The optional `pixelSamples` field selects 1, 4, 8 or 16 lit samples per output pixel. Divide the requested camera width by 1, 2, 3 or 4 respectively to get the output width, which must be 960, 640, 480, 384, 320 or 192. Eight uses the perimeter of a 3 × 3 square. Frame headers name the actual camera size and the sample count for that frame. Scene, lighting and quality stay the same.
+
+For multisampling, `edgePercent` is an integer from 1 to 100, default 10. Workers keep sample squares whole and send depth discontinuities to the joiner. It ranks the foreground hit of each by distance across the whole frame. The response header gives `edgeCount` and `edgePercent`. Ahead of the usual JPEG or H.264 payload come ceil(edgeCount × edgePercent / 100) little-endian uint32 values. Each is the output pixel index times the area of the sample square plus the offset of the nearest ray inside that square, both in row order. These pixels take that one sample. The rest average the chosen pattern before matching inks.
 
 The normal flight and every performance reference remain at 1920 × 1080. The optional pixel art view is measured separately.

@@ -11,7 +11,7 @@ struct Say { // from the gateway, all little endian
   uint32_t frame;             // see: the gateway's number of this view
   uint16_t w, h, quality;
   uint16_t most;              // see: never more VMs than so many for this player
-  uint16_t still, elsewhere;  // see: elsewhere 1 = he has not come there by flying, and it is a hurry too. still 1 = a JPEG, quality is then that of the JPEG
+  uint16_t options, elsewhere;  // see: elsewhere 1 = he has not come there by flying, and it is a hurry too. options: bit 0 JPEG, bits 1..3 square side, 4..10 closest edge percent
 };                            // see: then the state of the world and the camera
 static_assert(sizeof(Say) == 28);
 enum { see = 1, leave, key, resume, hurry }; // hurry: the player has pressed or let go a key and see has just told what he sees now. resume: a player who was stopped looks at something else now
@@ -116,7 +116,10 @@ int main(int argc, char **argv) {
       {
         std::lock_guard l(p->gate);
         p->frame = s.frame;
-        p->view = {s.w, s.h, s.quality, s.still == 1, deal::Clock::now(), std::move(body)};
+        p->view = {s.w, s.h, s.quality, bool(s.options & 1), deal::Clock::now(), std::move(body)};
+        const unsigned side = s.options >> 1 & 7, percent = s.options >> 4;
+        if (side >= 2 && side <= 4 && percent && percent <= 100 && !(s.w % side) && !(s.h % side))
+          p->view.side = side, p->view.percent = percent;
       }
       if (fresh) dealer.enter(s.player,
         [w = p, id = s.player](deal::View &v, uint32_t number) {

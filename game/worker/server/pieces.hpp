@@ -14,11 +14,11 @@ struct Order { // to the VM
   uint32_t kind, picture;   // picture: a number that only grows, over all players
   uint16_t x, y, w, h;      // draw, forget: the piece. w is a multiple of 16, h is even, both at least 32
   uint32_t size;            // look: bytes that follow: the state of the world it needs, then the camera.
-                            // draw: what the piece holds. 0: the colours of all its pixels, then its lights. Other numbers are free for depths and for a part of the pixels
+                            // draw: 0 for normal color and light. 2, 3 or 4 for the side of a square of samples with depth edges
 };
 static_assert(sizeof(Order) == 20);
 struct Answer { // to the dealer
-  uint32_t size;            // bytes that follow: the piece as strip.hpp writes it, then its lights. 0: not drawn, the world has moved on
+  uint32_t size;            // bytes that follow: the piece as strip.hpp writes it, optional depth edges, then lights. 0: not drawn, the world has moved on
                             // begun: no bytes follow, a thread has it now
   uint32_t picture;
   uint16_t x, y, w, h;

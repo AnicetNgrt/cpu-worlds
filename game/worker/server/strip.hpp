@@ -1,5 +1,5 @@
 // The strips of a picture on their way from a worker to the joiner: 4:2:0 without loss.
-// {tag, w, h, bytes of Y, U and V}, the three planes, then the lights of the strip, each as {bytes, record}.
+// {tag, w, h, bytes of Y, U and V}, the three planes, optional depth edges (depth-edges.hpp), then the lights of the strip, each as {bytes, record}.
 #pragma once
 #include "packed420.hpp"
 #include <cstdint>

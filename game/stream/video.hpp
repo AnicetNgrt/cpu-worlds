@@ -28,7 +28,8 @@ public:
     p.i_threads = threads;
     p.i_fps_num = 60;
     p.i_fps_den = 1;
-    p.i_level_idc = 42;
+    // Up to 3840 x 2160 at 60 Hz when the page averages a 4 x 4 grid.
+    p.i_level_idc = w > 1920 || h > 1080 ? 52 : 42;
     p.i_keyint_max = X264_KEYINT_MAX_INFINITE; // the connection loses nothing: another key picture only when the page asks
     p.i_scenecut_threshold = 0;
     p.rc.i_rc_method = X264_RC_CRF;

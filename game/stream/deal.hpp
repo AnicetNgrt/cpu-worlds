@@ -40,6 +40,7 @@ struct View { // what a picture shows
   bool still = false; // a JPEG that stands alone, not a part of the video
   Clock::time_point at = Clock::now(); // the moment of its camera
   Bytes state; // the state of the world it needs, then its camera, as the VMs read them
+  uint16_t side = 0, percent = 0; // square of samples, and how many edges should use one ray
 };
 struct Settings {
   unsigned wide = 128, high = 64; // a piece
@@ -383,7 +384,7 @@ private:
       v.knows.push_back(s.number);
       if (v.knows.size() > pieces::known) v.knows.erase(v.knows.begin());
     }
-    send(v, {pieces::draw, s.number, p.x, p.y, p.w, p.h, 0});
+    send(v, {pieces::draw, s.number, p.x, p.y, p.w, p.h, s.view.side});
     if (p.holders.empty()) --s.fresh; else ++total.twice;
     p.holders.push_back(v.id);
     Player &who = players.at(s.player);
@@ -492,6 +493,12 @@ private:
     draws = (draws + once + each * double(n)) / fast;
     start(p, std::exchange(p.keeps, {}), draws);
   }
+  // No sample square can straddle a worker boundary. Maintain the
+  // worker's 16-column and even-row constraints as well.
+  unsigned pieceHeight(const View &v) const {
+    const unsigned step = v.side == 3 ? 6 : v.side == 4 ? 4 : 2;
+    return (set.high + step - 1) / step * step;
+  }
   void start(Player &p, std::vector<unsigned> team, double draws) {
     Shot s;
     s.number = ++numbers, s.player = p.id, s.team = std::move(team), s.draws = draws;
@@ -499,22 +506,24 @@ private:
     s.urgent = std::exchange(p.hurried, false);
     s.sum = pieces::sum(s.view.state.data(), s.view.state.size());
     s.began = p.began = Clock::now();
+    const unsigned wide = s.view.side == 3 ? (set.wide + 47) / 48 * 48 : set.wide;
+    const unsigned high = pieceHeight(s.view);
     // No piece is narrower or lower than 32: the one before takes the rest.
     const auto cut = [](unsigned all, unsigned step, unsigned at) { return all - at < step + 32 ? all - at : step; };
     for (unsigned y = 0, h; y < s.view.h; y += h) {
-      h = cut(s.view.h, set.high, y);
+      h = cut(s.view.h, high, y);
       for (unsigned x = 0, w; x < s.view.w; x += w) {
-        w = cut(s.view.w, set.wide, x);
+        w = cut(s.view.w, wide, x);
         s.pieces.push_back({uint16_t(x), uint16_t(y), uint16_t(w), uint16_t(h), {}});
       }
     }
     // Keep each VM close to a rectangle. Walk down one column and up
     // the next, turning back at the edge for the next third of the picture.
     // The order stays fixed as VMs join and leave, so costs keep their places.
-    const unsigned cols = (s.view.w + set.wide - 1) / set.wide;
-    const unsigned rows = ((s.view.h + set.high - 1) / set.high + 2) / 3;
+    const unsigned cols = (s.view.w + wide - 1) / wide;
+    const unsigned rows = ((s.view.h + high - 1) / high + 2) / 3;
     const auto index = [&](const Piece &p) {
-      const unsigned x = p.x / set.wide, y = p.y / set.high, band = y / rows;
+      const unsigned x = p.x / wide, y = p.y / high, band = y / rows;
       const unsigned col = band % 2 ? cols - 1 - x : x;
       return (band * cols + col) * rows + (col % 2 ? rows - 1 - y % rows : y % rows);
     };
@@ -528,7 +537,7 @@ private:
     }
     runs(s, p.cost);
     join::Head h{};
-    h.quality = s.view.quality, h.player = p.id, h.picture = s.number, h.w = s.view.w, h.h = s.view.h, h.left = s.view.still;
+    h.quality = s.view.quality, h.player = p.id, h.picture = s.number, h.w = s.view.w, h.h = s.view.h, h.left = s.view.still, h.top = s.view.percent;
     p.join->begin(h, s.view.at);
     shots.push_back(std::move(s));
   }
@@ -671,7 +680,7 @@ private:
       // The next column of directions can share a chart already under
       // construction. Borrow from the nearest edge of the original run.
       // Keep that edge fixed so borrowing cannot walk across the picture.
-      const size_t column = (s.view.h + set.high - 1) / set.high;
+      const size_t high = pieceHeight(s.view), column = (s.view.h + high - 1) / high;
       const size_t count = s.rank.size();
       size_t lo = count, hi = 0, nearest = count;
       for (size_t k = 0; k < count; ++k) if (s.pieces[k].run == v.id) {
