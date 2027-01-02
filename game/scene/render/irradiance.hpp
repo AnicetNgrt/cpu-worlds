@@ -258,8 +258,19 @@ struct Context {
             V upward(0),downward(0),lobe(0);
             if(body==0||body>=3){
                 Coefficients coefficients(body);
-                auto field=coefficients.read(h,mu,floorColor,beam(body,n,F(0),mu,.0055f,seconds));
-                auto companion=coefficients.read(h,sun,floorColor,beam(body,n,F(0),sun,.0029f,seconds));
+                // A hull can be above a cloud whose shadow still covers
+                // the water or ground below. Attenuate each direct source
+                // at the receiving boundary before solving its diffuse
+                // return, independently of the direct beam at the hull.
+                const bool resolvedSky=body==0&&nearsky::there();
+                V floorKey=beam(body,n,F(0),mu,.0055f,seconds);
+                V floorRim=beam(body,n,F(0),sun,.0029f,seconds);
+                if(resolvedSky){
+                    floorKey=floorKey*visibility<0>(n,F(base(0)),peri::key(),seconds,&eclipse);
+                    floorRim=floorRim*visibility<0>(n,F(base(0)),sunlight(),seconds,nullptr);
+                }
+                auto field=coefficients.read(h,mu,floorColor,floorKey);
+                auto companion=coefficients.read(h,sun,floorColor,floorRim);
                 upward=field.sky*primary()+companion.sky*amber();
                 downward=field.ground*primary()+companion.ground*amber();
                 // Correlation of the angular intensity with the tangent
@@ -287,7 +298,7 @@ struct Context {
                     // Nearest sky radiance comes from the same three
                     // weather integrals used by terrain. Keep the lower
                     // hemisphere supplied by the actual ground response.
-                    V floor=downward*(.42f+.58f*cover);
+                    V floor=resolvedSky?downward:downward*(.42f+.58f*cover);
                     // The surveyed site receives the same dome as the
                     // neighboring terrain. Its ambient coefficients already
                     // integrate the clamped cosine. Fresnel reflection and

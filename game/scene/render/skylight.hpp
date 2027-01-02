@@ -45,6 +45,47 @@ struct Expansion {
         .0506142681451881,.111190517226687,.156853322938944,.181341891689181,
         .181341891689181,.156853322938944,.111190517226687,.0506142681451881};
     static constexpr int packets=sectors*rings/lanes;
+    // The azimuth of the brightest lobe can cross a quadrature cell.
+    // Sample its actual angular support before projecting it onto the
+    // low-order basis. The radial measure of the projection is d sqrt(z),
+    // so the cumulative radial weights partition its whole hemisphere.
+    static V receive(const Weather& sky,D n,D u,D v,int i,int first,V d){
+        V c=energy(trace(sky,d));
+        if(sky.id!=0||!nearsky::there())return c;
+        constexpr double turn=shadeworld::tau/sectors;
+        const double t=positions[i];
+        double loT=0;
+        for(int j=0;j<i;j++)loT+=weights[j];
+        const double hiT=loT+weights[i];
+        const double deltaPhi=turn*std::sqrt(1.-t*t*t*t);
+        const double deltaTheta=std::acos(loT*loT)-std::acos(hiT*hiT);
+        const double span=std::sqrt(deltaPhi*deltaPhi+deltaTheta*deltaTheta);
+        const F dist=lo(1.f-dot(d,sky.light),1.f-dot(d,sunlight()));
+        const F adjust=smooth(float(1.-std::cos(span*1.5)),float(1.-std::cos(span*.75)),dist);
+        for(unsigned bits=adjust>0.f;bits;bits&=bits-1){
+            const int j=__builtin_ctz(bits);
+            const double angle=(first+j+.3819660113*i)*turn;
+            constexpr double q[]={.0694318442029737,.330009478207572,.669990521792428,.930568155797026};
+            constexpr double w[]={.173927422568727,.326072577431273,.326072577431273,.173927422568727};
+            V beam(0.f);F weight(0.f);
+            for(int y=0;y<4;y++){
+                const double t_=loT+weights[i]*q[y],z=t_*t_,r=std::sqrt(std::max(0.,1.-z*z));
+                for(int x=0;x<4;x++){
+                    const double a=angle+turn*(q[x]-.5);
+                    const D sample=n*z+(u*std::cos(a)+v*std::sin(a))*r;
+                    const int k=4*y+x;
+                    beam.x.v[k]=float(sample.x);beam.y.v[k]=float(sample.y);beam.z.v[k]=float(sample.z);
+                    weight.v[k]=float(w[x]*w[y]);
+                }
+            }
+            const V sum=energy(trace(sky,beam))*weight;
+            auto blend=[&](F& target,F child){
+                target.v[j]+=adjust.v[j]*(_mm512_reduce_add_ps(child.v)-target.v[j]);
+            };
+            blend(c.x,sum.x);blend(c.y,sum.y);blend(c.z,sum.z);
+        }
+        return c;
+    }
     struct Projection {
         alignas(64) float red[rings][sectors],green[rings][sectors],blue[rings][sectors];
         void sample(const Weather& atmosphere,D n,D pole,int k){
@@ -58,7 +99,7 @@ struct Expansion {
                 dx[j]=float(d.x);dy[j]=float(d.y);dz[j]=float(d.z);
             }
             V d(packet(dx),packet(dy),packet(dz));
-            V light=energy(trace(atmosphere,d));
+            V light=receive(atmosphere,n,u,v,i,first,d);
             extract(red[i]+first,light.x);
             extract(green[i]+first,light.y);
             extract(blue[i]+first,light.z);
@@ -86,7 +127,7 @@ struct Expansion {
                 std::memcpy(blue,recorded->blue[i],sizeof(blue));
             }else for(int j=0;j<sectors;j+=lanes){
                 V d(packet(dx+j),packet(dy+j),packet(dz+j));
-                V light=energy(trace(weather,d));
+                V light=receive(weather,n,u,v,i,j,d);
                 extract(red+j,light.x);extract(green+j,light.y);extract(blue+j,light.z);
             }
             for(int j=0;j<sectors;++j){
@@ -204,6 +245,16 @@ struct Dome: Expansion {
         V d=key();
         F t=-dot(sky.p,d);
         if(!any(t<0))return 0;
+        if(sky.id==0&&nearsky::there()){
+            // Solar transmission for this station. Give the detector
+            // the solid angle of the photosphere and the same three-
+            // dimensional water and ice that light the sky dome.
+            const F at[2]={0.f,128.f};
+            F rows[2*nearsky::fields];
+            const float width=1.77245385f*sky.eclipse.apparent;
+            nearsky::look(sky.p,sky.altitude,d,d,width,sky.seconds,at,rows,1);
+            return rows[nearsky::fields+4];
+        }
         V q=sky.p+d*t;
         F r2=dot(q,q);
         F in=hi(0,t+sqrtF(sq(sky.R+sky.inner)-r2));

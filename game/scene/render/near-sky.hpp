@@ -3,7 +3,7 @@
 namespace nearsky {
 bool there();
 // The share of a star's light that gets through the clouds above a place.
-F shade(V eye,V pos,F height,V sun,double time);
+F shade(V eye,V pos,F height,V sun,double time,F extent=0,float halfAngle=0,unsigned revision=0);
 // Rain at a place and height, in mm of water an hour. n: upward.
 F falls(V n,F height,double time);
 // What the clouds along a ray send to the eye before each of some distances, in shares of the light that falls on them:

@@ -2713,7 +2713,7 @@ inline Eclipse::Footprint Eclipse::surface(V pos,F h,F cone)const{
 IN_AIR F Eclipse::ground(V pos,F h,F baseline,F cone,Footprint footprint)const
 {
     if(nearest){
-        return nearsky::shade(eye,pos,h,beam,now);
+        return nearsky::shade(eye,pos,h,beam,now,cone,apparent,::synoptic::revision());
     }
     if(!(supportWeight>0))return baseline;
     F far=footprint.direct,projected=footprint.projected;

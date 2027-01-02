@@ -2047,7 +2047,7 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
         struct Facets {decltype(make)& of;std::optional<SeaGlint> now;} facets{make,{}};      // worked out when the first lamp asks
         std::optional<metropolis::LampMirror> mirror;
         if(lamps)mirror.emplace(&facets,[](const void* o,V way,F wide){Facets& q=*static_cast<Facets*>(const_cast<void*>(o));if(!q.now)q.now.emplace(q.of());return q.now->disc(way,wide);});
-        field.receive(frame,hit,d,n,ng,wave,soaked,soakedAmber,1.f-shore,illumination);
+        field.receive(frame,hit,d,n,ng,wave,soaked,soakedAmber,1.f-shore,illumination,pixel);
         if(mirror)lampPath=mirror->sum*(1.f-shore);
     }
     if(litWater&&district.front&&district.front->ice){

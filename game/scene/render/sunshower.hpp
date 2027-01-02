@@ -163,7 +163,7 @@ struct Window {
             nimbus::Stack stack(time);
             auto chart=nimbus::uv(n);
             auto view=stack.query(chart,altitude);
-            const V star_(solar.single());coverage=nearsky::there()?1.f-_mm512_cvtss_f32(nearsky::shade(n,n*(10.f+altitude),F(altitude),star_,time).v):std::clamp(1.f-nimbus::Stack::direct(view.overhead,F(float(normal.dot(solar)))).v[0],0.f,1.f);
+            const V star_(solar.single());coverage=nearsky::there()?1.f-_mm512_cvtss_f32(nearsky::shade(n,n*(10.f+altitude),F(altitude),star_,time,F(0),float(ephemeris::sun().mainAngle),::synoptic::revision()).v):std::clamp(1.f-nimbus::Stack::direct(view.overhead,F(float(normal.dot(solar)))).v[0],0.f,1.f);
             weather.prepare(n,time,altitude,1.f);
             cloudTop=weather.ceiling;
             extinction=weather.peak;

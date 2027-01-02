@@ -53,6 +53,18 @@ inline V albedo(int body){
 template<int body> F visibility(V n,F h,V sun,double time,const pelagic::Eclipse* eclipse)
 #ifdef PART_AIR
 {
+    if constexpr(body==0){
+        // Moving craft and the companion sun have no primary eclipse
+        // cache. Follow the actual source direction through the same
+        // current water and ice as their neighbours.
+        if(nearsky::there()){
+            const auto& lamps=ephemeris::sun();
+            const V a=sun-peri::key(),b=sun-sunlight();
+            const bool second=dot(b,b).v[0]<dot(a,a).v[0];
+            float angle=float(second?lamps.amberAngle:lamps.mainAngle);
+            return nearsky::shade(n,n*(10.f+h),h,sun,time,F(0),angle,::synoptic::revision());
+        }
+    }
     if(!atmosphere::fields[0].valid())return F(1);
     F mu=dot(n,sun);
     if constexpr(body==0){

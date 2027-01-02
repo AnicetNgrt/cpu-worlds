@@ -22,7 +22,7 @@ struct Incident {
     inline V transfer(V n)const{return root(power(n));}
     // The same shade without the part of the lamps' light that is lost below the surface; `kept` is the part that arrives.
     inline V sunk(V shade,V kept)const{const V q=shade*shade-artificial*(V(1)-kept);return root(V(hi(F(0),q.x),hi(F(0),q.y),hi(F(0),q.z)));}
-    inline void receive(const Frame& f,const Intersection& hit,V d,V n,V bed,V wave,F sun,F red,F water,const foliage::Field* illumination){
+    inline void receive(const Frame& f,const Intersection& hit,V d,V n,V bed,V wave,F sun,F red,F water,const foliage::Field* illumination,F footprint){
         // Use the common ground model for both sides of a waterline.
         // Fine angular parallax uses the instantaneous tangent. The sky
         // coefficients approach their geodetic value across wide shots.
@@ -32,7 +32,7 @@ struct Incident {
         auto read=[&](V a,V b){return sel(near<1,mix(b,a,near),a);};
         foliage::Field candidate;
         if(!illumination&&any((near<1)&(water>0)))
-            candidate.at(n,7790.f+hit.field.lake,f.now,reference.aperture);
+            candidate.at(n,7790.f+hit.field.lake,f.now,reference.aperture,footprint);
         auto& geodetic=illumination?*illumination:candidate;
         sky=read(reference.up,geodetic.up);
         if(foliage::localReturn&&foliage::localReturn->cover){

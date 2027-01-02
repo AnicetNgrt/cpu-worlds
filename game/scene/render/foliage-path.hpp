@@ -445,7 +445,17 @@ struct Field {
                          radiometry::beam(0,normal,z,mu,second?.0029f:.0055f,seconds);
             F light=1.f;
             auto reached=(mu>-.059f)&(unoccluded.x+unoccluded.y+unoccluded.z>.000001f);
-            if(any(reached)){
+            if(any(reached)&&nearsky::there()){
+                // The observer, ground, water, canopy and masonry have
+                // the same two sources at every distance. The older
+                // coarse atlas describes a different atmosphere.
+                const double instant=eclipse&&eclipse->nearest?eclipse->now:double(seconds);
+                const auto& lamps=ephemeris::sun();
+                float radius=float(second?lamps.amberAngle:lamps.mainAngle);
+                const F cone=footprintMetres*1.e-6f;
+                const F span=sel(reached,height,F(.09f));
+                light=sel(reached,nearsky::shade(normal,normal*(10.f+height),span,axis,instant,cone,radius,::synoptic::revision()),light);
+            }else if(any(reached)){
                 // Keep the solved spectral beam and diffuse moments at
                 // every scale. Project shadow support onto the receiver.
                 // A zero-cone atlas lookup for an orbital texel would
