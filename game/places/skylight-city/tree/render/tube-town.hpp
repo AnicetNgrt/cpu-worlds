@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include "civ-part-trees.hpp"
+#include "civ-tiles.hpp"
 #include "civ-ahead.hpp"
 #include "wall.hpp"
 // civ/moon: TOWNS IN LAVA TUBES. One rule with parameters (struct Plan), many places: the seed chooses the plan. Seed 0: the skylight city on Cinder, 2.39 S 53.18 E.
@@ -427,7 +428,21 @@ struct Bulb {P c;double area;bool shop=false;};
         case Cast:c=cast(h.owner);rough=.6;break;case Front:c=cast(h.owner)*.8;rough=.5;break;
         case Wall:{bool tiles;c=stone(e.z,key,tiles);if(tiles)rough=.28;break;}case Trim:{bool tiles;const P s_=stone(e.z,key,tiles);c=s_.x+s_.y+s_.z>.9?s_*.62:s_*.4+P{.26,.23,.19}*.6;break;}case Pave:c=P{.50,.48,.445};if(const double q_=squares_.empty()||n.y<=.7?1e9:rim_(e.x,e.z,e.y);q_<.06)c=square(e,q_,w);break;case Steel:c={.20,.21,.22};rough=.5;break;
         case Earth_:{const double g=std::clamp(.62+.5*n3(e.x,e.y,e.z,6,87),0.,1.);c=P{.10,.070,.046}*(1-g)+P{.060,.098,.030}*g;rough=.95;break;}case Beds:{static const int of[7]={5,3,0,4,3,0,4};const P r_=kind(of[(quarter(e.z)+int(p.stones))%7]);c=P{.40,.375,.335}*.62+r_*.30;break;}case Brass:c={.42,.30,.16};rough=.45;break;case Cloth_:{static constexpr double k[5][3]={{.62,.30,.12},{.20,.30,.42},{.66,.60,.48},{.50,.14,.11},{.60,.46,.16}};const int i=int(rnd(int((s.name>>24)==0x51u?h.owner*2654435761u^(s.name>>6):key),2,72)*4.99);c={k[i][0],k[i][1],k[i][2]};break;}case Inlay:c={.60,.46,.24};rough=.4;break;case Glaze:{static constexpr double k[6][3]={{.088,.126,.108},{.215,.108,.078},{.115,.140,.088},{.38,.25,.115},{.085,.088,.105},{.40,.34,.26}};const int i=rnd(int(key),2,77)<.70?(quarter(e.z)*5+(e.x>cx(e.z)?3:0))%6:int(rnd(int(key),7,77)*5.99);c={k[i][0],k[i][1],k[i][2]};rough=.24;break;}case Copper:{const double age=rnd(int(key),9,78);c=(age<.62?P{.27,.145,.085}:P{.17,.29,.23})*(.8+.4*rnd(int(key),3,78));}rough=.6;break;
-        case RibDark:c={.105,.095,.092};break;case RibRed:c={.27,.092,.055};break;case RibPale:c={.50,.44,.36};break;case Bark:c={.13,.095,.065};break;case Blade:{c={.70,.71,.72};rough=.35;const P q=h.local-s.c;const double a=q.dot(s.u)/5.2,b_=q.dot(s.w)/4.1;const int i=int(std::floor(a)),j=int(std::floor(b_));const double r1=rnd(int(s.name)*131+i,j,171),v=see(4.),line=std::max(1-std::min(std::abs(a-i),std::abs(a-i-1))*5.2/.09,1-std::min(std::abs(b_-j),std::abs(b_-j-1))*4.1/.09);facet_=.052*(1-v)+(r1>.90?.26:.018+.030*rnd(i,int(s.name)*7+j,172))*v;if(line>0&&see(.3)>0){c=c*(1-.8*see(.3));facet_*=1-.85*see(.3);}break;}case Pool:{c={.018,.030,.030};rough=.07;P m=n;for(double a:{2.6,.9,.33})if(const double v=see(a*.7);v>0)m=m+P{n3(e.x,0,e.z,a,151),0,n3(e.x,9,e.z,a,152)}*(.022*v);out.normal=m.unit();break;}case Glassy:c={.05,.07,.075};rough=.08;break;
+        case RibDark:c={.105,.095,.092};break;case RibRed:c={.27,.092,.055};break;case RibPale:c={.50,.44,.36};break;case Bark:c={.13,.095,.065};break;case Blade:{
+            // Each mirror has physical tiles and dark joints. Integrate both
+            // material and material times incident light over those same
+            // cells. Averaging the two separately brightens dark seams.
+            const P q=h.local-s.c;
+            const auto part=[&](P axis,double half,double pitch){
+                return civ::texture::Interval::face(q.dot(axis),half,pitch,.09,
+                                                       w,h.ld,h.ln,axis);
+            };
+            const auto tiles=civ::texture::tiles(part(s.u,s.h.x,5.2),part(s.w,s.h.z,4.1),
+                [id=int(s.name)](int i,int j){
+                    return rnd(id*131+i,j,171)>.90?.26:.018+.030*rnd(i,id*7+j,172);
+                },.2,.15);
+            c=P{.70,.71,.72}*tiles.colour;rough=.35;facet_=tiles.light/tiles.colour;
+            break;}case Pool:{c={.018,.030,.030};rough=.07;P m=n;for(double a:{2.6,.9,.33})if(const double v=see(a*.7);v>0)m=m+P{n3(e.x,0,e.z,a,151),0,n3(e.x,9,e.z,a,152)}*(.022*v);out.normal=m.unit();break;}case Glassy:c={.05,.07,.075};rough=.08;break;
         case Crown:{const double v=rnd(int(h.owner),s.name,79),far_=see(.5);{static const P tone_[3]={{.034,.066,.022},{.050,.088,.026},{.078,.106,.034}};const double g=std::clamp(1.5*v+.9*see(.5)*n3(e.x,e.y,e.z,1.3,87)+.3*rnd(int(h.owner),5,80)-.25,0.,1.999);const int i=int(g);c=tone_[i]*(1-(g-i))+tone_[i+1]*(g-i);
             const P o_=h.local-s.c;const double q=o_.size()/std::max({.05,s.h.x,s.h.y,s.h.z});c=c*(.50+.50*moonfield::soft(.45,.95,q)+.10*v)+P{.045,.020,0}*(rnd(int(h.owner),4,80)>.8?.9:0);}P m=n;for(double a:{1.1,.38,.13})if(const double q=see(a*.6);q>0)m=m+P{n3(e.x,e.y,e.z,a,85),n3(e.x+300,e.y,e.z,a,85),n3(e.x,e.y,e.z+300,a,85)}*(.62*q);c=c*(1+.5*far_*n3(e.x,e.y,e.z,.45,86));out.normal=(m+P{0,.25,0}).unit();if(out.normal.dot(d)>-.02)out.normal=(out.normal-d*(out.normal.dot(d)+.02)).unit();rough=.75;break;}case Ware:{static constexpr double k[16][3]={{.50,.075,.045},{.58,.24,.045},{.62,.42,.07},{.23,.33,.06},{.29,.055,.115},{.42,.27,.13},{.56,.33,.055},{.44,.26,.115},{.30,.12,.07},{.10,.19,.20},{.52,.47,.38},{.14,.20,.34},{.50,.13,.08},{.55,.49,.38},{.30,.33,.20},{.42,.25,.33}};const double* q=k[s.name&15u];const double v=.85+.3*rnd(int(s.name>>4),1,81);c={q[0]*v,q[1]*v,q[2]*v};rough=(s.name&15u)<8||(s.name&15u)>10?.6:.25;break;}case Plank:{const double v=.75+.5*rnd(int(key),4,82);c=P{.27,.165,.09}*(v*(1+.22*see(.05)*n3(e.x*.3,e.y*3,e.z*.3,.05,83)));rough=.7;break;}case Lantern:c={.9,.9,.9};break;case Silver:c={.88,.89,.90};rough=.04;metal=1;break;}
         if(h.mat==Wall||h.mat==Cast||h.mat==Front||h.mat==Trim||h.mat==Pave||h.mat==Beds||h.mat==Earth_||h.mat==RibDark||h.mat==RibRed||h.mat==RibPale){const P l=e;const bool floor_=h.mat==Pave&&steep>.7,cut=(h.mat==Wall||h.mat==Front||h.mat==Trim)&&rough>.3||floor_;P laid=n;
