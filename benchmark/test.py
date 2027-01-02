@@ -167,6 +167,17 @@ assert collections.Counter(fly(f'vm{i}', over=False)[0] for i in range(6)) == {'
 assert fly('holds', holds=['b'], over=False)[0] == 'b', 'a VM stays with the version whose program it holds'
 assert [fly(f'more{i}', over=False)[0] for i in range(5)].count('t') == 0 and fly('last', over=False)[0] == 't', 'a trial comes last'
 db.execute("update run set state='done'")
+# Many VMs share the same towns while those who were first still get ready, and few when they fly already
+with open(f'{HOME}/towns', 'w') as f:
+    f.write('slow 0 0 0 0 0 1200\n')
+check('m')
+db.execute("update run set towns='slow' where language='check' and n=(select max(id) from version)")
+assert [fly(f'm{i}', over=False) is not None for i in range(5)] == [True] * 5, 'who comes at once helps'
+assert db.execute("select count(*) from run where language='check' and state='waiting'").fetchone()[0] == 1
+db.execute("update handed set at=at - 140 where vm like 'm%'")
+assert fly('m9', over=False) is None, 'who comes late would be ready when the others are done'
+db.execute("update run set state='done', towns='' where language='check'")
+open(f'{HOME}/towns', 'w').close()
 check('c')
 assert len([fly(f'c{i}') for i in range(6)]) == 6 and (found('c')['flown'], found('c')['of'], found('c')['passed']) == (6, 6, True), 'the views count in a check'
 check('d')
