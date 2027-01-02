@@ -1,5 +1,6 @@
 #pragma once
 #include "aperture-cone.hpp"
+#include "optical-pyramid.hpp"
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>

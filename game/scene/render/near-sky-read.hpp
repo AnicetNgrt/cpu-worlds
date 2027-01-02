@@ -79,24 +79,20 @@ struct Projection {
                 count+=size_t(w)*w*((q.m+depth-1)/depth)*knots;
         sigma.reserve(count);
     }
-    void build(int k,const Kind& q,const std::vector<double>& finer){
+    void build(int k,const Kind& q,std::vector<double> finer){
         if(!supports(q))return;
         const int W=q.n/width,D=(q.m+depth-1)/depth;
         int octave=0;while((W>>octave)>1)octave++;
         if(octave>=slots||W*width!=q.n)return;
         enabled[k]=-1;layers[k]=D;last[k]=octave;
         constexpr int per=knots;
-        std::vector<double> pass(size_t(W)*W*D*per);
-        for(int y=0;y<W;y++)for(int x=0;x<W;x++){
-            const int a=(2*y*(W*2)+2*x)*D*per,b=(y*W+x)*D*per;
-            for(int i=0;i<D*per;i++)
-                pass[b+i]=finer[a+i]+finer[a+D*per+i]+finer[a+2*W*D*per+i]+finer[a+(2*W+1)*D*per+i];
-        }
-        // Every level carries the same rays from the top of the atmosphere.
-        // Never allow light to change columns between two depth intervals.
-        double area=width*width;
-        int w=W;
-        for(int l=0;l<=octave;l++,w/=2,area*=4.){
+        // The finest input consists of the same column integrals used
+        // inside the volume. Publish only the larger cuts here.
+        footprint::OpticalPyramid<double>::stream(2*W,1,size_t(D)*per,std::move(finer),[&](int h,auto level){
+            if(!h)return;
+            const int l=h-1,w=level.side();
+            const auto* pass=level.data();
+            const double area=double(width<<l)*(width<<l);
             start[k*slots+l]=int(sigma.size());
             const size_t n=size_t(w)*w*D*per;
             sigma.resize(sigma.size()+n);
@@ -108,12 +104,7 @@ struct Projection {
                     out[off+r]=uint16_t(std::clamp(coded(a/area)-coded(b/area),0,65535));
                 }
             }
-            if(w<=1)break;
-            for(int y=0;y<w/2;y++)for(int x=0;x<w/2;x++){
-                const int a=(2*y*w+2*x)*D*per,b=(y*(w/2)+x)*D*per;
-                for(int e=0;e<D*per;e++)pass[b+e]=pass[a+e]+pass[a+D*per+e]+pass[a+w*D*per+e]+pass[a+(w+1)*D*per+e];
-            }
-        }
+        });
     }
 };
 // Use the same physical aperture and depth intervals as Projection. The
@@ -196,13 +187,14 @@ struct Sunlight {
                 }
             }
         }
-        int w=W;
-        for(int l=0;w&&l<8;l++,w/=2){
+        footprint::OpticalPyramid<float>::stream(W,D,per,std::move(flux),[&](int l,auto level){
+            const auto* input=level.data();
+            const int w=level.side();
             last[k]=l;start[k*8+l]=int(bytes.size());
             bytes.resize(bytes.size()+size_t(w)*w*D*stride);
             auto* next=bytes.data()+start[k*8+l];
             for(int p=0;p<w*w*D;p++){
-                const auto* in=flux.data()+size_t(p)*per;
+                const auto* in=input+size_t(p)*per;
                 auto* out=next+size_t(p)*stride;
                 const float mass=in[channels];
                 if(mass>0.f){
@@ -216,13 +208,7 @@ struct Sunlight {
                     out[77]=uint8_t(quant);out[78]=uint8_t(quant>>8);
                 }
             }
-            if(w==1)break;
-            const int half=w/2;
-            for(int z=0;z<D;z++)for(int y=0;y<half;y++)for(int x=0;x<half;x++){
-                const int a=((z*w+y*2)*w+x*2)*per,b=((z*half+y)*half+x)*per;
-                for(int e=0;e<per;e++)flux[b+e]=flux[a+e]+flux[a+per+e]+flux[a+w*per+e]+flux[a+(w+1)*per+e];
-            }
-        }
+        });
     }
 };
 #include "cloud-pressure.hpp"
@@ -701,7 +687,7 @@ struct Sky {
             stratum[k]=humidity(q,static_cast<const uint8_t*>(all))?-1:0;
             auto fine=inner_.build(k,q,static_cast<const uint8_t*>(all),stratum[k]||((highKinds>>k)&1u),stratum[k]);
             invert(k,q,fine);
-            columns_.build(k,q,fine);
+            columns_.build(k,q,std::move(fine));
             sunlight_.build(k,q,static_cast<const uint8_t*>(all));
             spectrum[k].measure(q,static_cast<const uint8_t*>(all));
             massCentre[k]=spectrum[k].offset;
