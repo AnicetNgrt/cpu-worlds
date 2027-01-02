@@ -517,14 +517,14 @@ os.environ.update(CPUW_QUEUE='https://none', CPUW_COOKIE='')
 with open(f'{HERE}/worker.py') as f:
     worker = {'__file__': f'{HERE}/worker.py', '__name__': 'worker'}
     exec(compile(f.read().split("if sys.argv[1:2] != ['fetch']:")[0], 'worker', 'exec'), worker)
-flown, told = [], []
+flown, told, draws_now = [], [], {}
 
 
 class Player:
     all = {}
 
     def __init__(self, sha, towns, folder):
-        self.sha, self.towns, self.it = sha, towns, type('It', (), {'poll': lambda self: None})()
+        self.sha, self.towns, self.it, self.flew, self.errors = sha, towns, type('It', (), {'poll': lambda self: None})(), [], __file__
         Player.all[sha] = self
 
     def wait(self):
@@ -538,7 +538,7 @@ class Player:
         if self.sha == 'odin' and len(Player.all) > 1:
             self.stop()
             return {'error': 'the player ended with -9: no memory'}
-        return {}
+        return dict(draws_now)
 
 
 class Now:
@@ -553,9 +553,37 @@ class Now:
 
 
 worker.update(Player=Player, KEEP=HOME, cpu='', started=type('Yes', (), {'result': lambda self: True})(), check=lambda list: Now(), files=lambda list: [], keep=lambda *a: 'x', say=lambda path, sent=b'', **more: told.append(more) if path == '/result' else {'go': True})
-assert worker['do']({'job': 'j', 'data': 'd', 'pictures': 30, 'runs': [{'n': 0, 'language': l, 'program': l, 'track': 't', 'towns': ['a']} for l in ('cpp', 'odin')]})
+assert worker['do'](job := {'job': 'j', 'data': 'd', 'pictures': 30, 'right': {'marks': ['a', 'b'], 'kept': None}, 'runs': [{'n': 0, 'flight': 'f', 'language': l, 'program': l, 'track': 't', 'towns': ['a']} for l in ('cpp', 'odin')]})
 assert flown == [('cpp', 2), ('odin', 2), ('cpp', 1), ('odin', 1)], flown
 assert [(t['run']['language'], 'error' in t['numbers'], bool(t['numbers']['beside'])) for t in told] == [('cpp', False, True), ('odin', False, True)], 'both say that they flew alone'
+worker['compare'] = lambda *a: b'film'
+draws_now['marks'], told[:] = ['a', 'x'], []
+assert worker['do'](job) and ['odd' in t['numbers'] for t in told] == [True, False], 'C++ that draws something else sends the log of its player'
+assert told[0]['numbers']['odd']['flew'] == ['f'], 'and which flights the same process flew before'
+log = told[0]['numbers']['odd']['log']
+draws_now['marks'], told[:] = ['a', 'b'], []
+assert worker['do'](job) and not any('odd' in t['numbers'] for t in told), 'others send none'
+
+# Of a C++ run with one or two wrong pictures all is kept, but only of the last ones
+db.execute('savepoint odds'), os.makedirs(f'{HOME}/right', exist_ok=True)
+db.execute("insert into vm(name, first, heard) values('strange', 1, 1)")
+with open(f'{HOME}/right/best', 'wb') as f:
+    f.write(b'best')
+
+
+def strange(*marks, at=0):
+    line.odd(db, {'flight': 'z', 'language': 'cpp', 'n': 1}, numbers := {'marks': list(marks), 'odd': {'flew': ['y'], 'log': log}}, KEY, b'film', 'strange', at)
+    assert 'odd' not in numbers, 'it does not go into the table'
+    return sorted(os.listdir(f'{HOME}/odd')) if os.path.exists(f'{HOME}/odd') else []
+
+
+kept = lambda vm: db.execute("insert into result(at, flight, language, n, key, vm, numbers) values(1,'z','cpp',0,?,?,?)", (KEY, vm, json.dumps({'marks': ['a', 'b', 'c'], 'kept': 'best'}, separators=(',', ':'))))
+assert kept('v1') and strange('a', 'b', 'x') == [], 'one VM against one says nothing'
+assert kept('v2') and strange('a', 'b', 'c') == strange('x', 'x', 'x') == [], 'neither right pictures nor many wrong ones'
+assert strange('a', 'b', 'x') == ['01-01-000000-z-range']
+assert {name: open(f'{HOME}/odd/01-01-000000-z-range/{name}', 'rb').read() for name in ('film', 'right')} == {'film': b'film', 'right': b'best'} and open(f'{HOME}/odd/01-01-000000-z-range/player.log').read() == open(__file__).read()
+assert [len(strange('a', 'b', 'x', at=i)) for i in range(1, 25)][-1] == line.CASES and not os.path.exists(f'{HOME}/odd/01-01-000000-z-range'), 'the oldest go'
+db.execute('rollback to odds'), db.execute('release odds'), os.remove(f'{HOME}/right/best')
 
 # The objects of C++: two VMs share what is missing, all arrive, and nobody stays behind
 mini = f'{HOME}/mini'

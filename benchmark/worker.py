@@ -4,7 +4,7 @@
 worker.py fetch   only brings this VM's files up to date and starts the program once. What it then has in world/, cache/ and python/ is what new VMs start with, see benchmark/run.
 CPUW_QUEUE is the queue's link, CPUW_COOKIE what opens it, CPUW_STARTED the time its VM was asked for.
 """
-import concurrent.futures, errno, hashlib, http.client, importlib, json, os, re, resource, socket, ssl, subprocess, sys, threading, time, traceback, urllib.parse
+import base64, concurrent.futures, errno, hashlib, http.client, importlib, json, os, re, resource, socket, ssl, subprocess, sys, threading, time, traceback, urllib.parse, zlib
 
 LINK = urllib.parse.urlparse(os.environ['CPUW_QUEUE'])
 COOKIE = os.environ['CPUW_COOKIE']
@@ -251,7 +251,7 @@ class Player:
 
     def __init__(self, sha, towns, folder):
         settings = {k: v.replace('{game}', f'{DATA}/data').replace('{cache}', f'{DATA}/cache') for k, v in json.load(open(f'{folder}/worker.json')).items()}
-        self.sha, self.towns, self.errors = sha, towns, f'{KEEP}/errors-{sha[:8]}'
+        self.sha, self.towns, self.errors, self.flew = sha, towns, f'{KEEP}/errors-{sha[:8]}', []  # the flights of this process
         # Exactly the towns of the flight's worlds. All of them take minutes and most of the memory, and one more or less can change a few pixels.
         index = settings['PERI_CIV_PLACES']
         settings['PERI_CIV_PREPAREFIRST'] = ','.join(towns)
@@ -269,7 +269,7 @@ class Player:
         for player in Player.all.values():
             for pipe in (player.it.stdin, player.it.stdout):
                 os.set_inheritable(pipe.fileno(), True)
-            rows.append([player.sha, player.towns, player.errors, player.it.pid, player.it.stdin.fileno(), player.it.stdout.fileno()])
+            rows.append([player.sha, player.towns, player.errors, player.it.pid, player.it.stdin.fileno(), player.it.stdout.fileno(), player.flew])
         with open(f'{KEEP}/players.json', 'w') as f:
             json.dump([os.getpid(), rows], f)
 
@@ -281,11 +281,11 @@ class Player:
             os.remove(f.name)
         except FileNotFoundError:
             return
-        for sha, towns, errors, pid, to, back in rows if mine == os.getpid() else ():
+        for sha, towns, errors, pid, to, back, *flew in rows if mine == os.getpid() else ():
             player, it = Player.__new__(Player), subprocess.Popen.__new__(subprocess.Popen)
             it.args, it.pid, it.returncode, it._child_created, it._waitpid_lock, it.stderr = [], pid, None, True, threading.Lock(), None
             it.stdin, it.stdout = os.fdopen(to, 'w'), os.fdopen(back)
-            player.sha, player.towns, player.errors, player.it = sha, towns, errors, it
+            player.sha, player.towns, player.errors, player.it, player.flew = sha, towns, errors, it, flew[0] if flew else []
             Player.all[sha] = player
 
     def wait(self):
@@ -516,6 +516,10 @@ def do(job):
                 numbers['towns'] = len(player.towns) if player else 0
                 numbers['cpu'] = cpu
                 if 'error' not in numbers:
+                    if run['language'] == 'cpp' and timed and job['right'] and 'marks' in numbers and numbers['marks'] != job['right']['marks']:  # for the search for the cause, see odd() in line.py
+                        with open(player.errors, 'rb') as f:
+                            numbers['odd'] = {'flew': list(player.flew), 'log': base64.b64encode(zlib.compress(f.read())).decode()}
+                    player.flew.append(run['flight'] if timed else 'a film')
                     sent = open(film, 'rb').read() if not timed else compare(numbers, shown, job, run) if 'marks' in numbers else b''
                 done.append([run, sent, numbers, time.time() - start_])
             memory = short

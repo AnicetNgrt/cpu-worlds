@@ -22,7 +22,7 @@ line.py report SECONDS         how well the last SECONDS went
 A run is one flight in one language on one VM. Its key names the C++ program, the language's own program and the
 flight. A run with an up-to-date key is never queued again, whatever else changes. All state is in one SQLite file.
 """
-import collections, contextlib, fcntl, hashlib, http.client, http.server, json, math, os, random, re, resource, shutil, sqlite3, statistics, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import base64, collections, contextlib, fcntl, hashlib, http.client, http.server, json, math, os, random, re, resource, shutil, sqlite3, statistics, struct, subprocess, sys, tempfile, threading, time, urllib.parse, zlib
 
 HOME = os.environ.get('CPUW_BENCH', os.path.expanduser('~/bench'))
 PORT = int(os.environ.get('CPUW_PORT', 8970))
@@ -70,6 +70,7 @@ LONG = 150  # seconds after which a flight of a check is also given to another V
 EXTRA = 250  # times at most in one check, so that a version that hangs everywhere does not take all VMs
 CHECKERS = 125  # VMs that fly a check. Its 250 flights take about 22,000 seconds, and getting towns ready takes up to 140: that is 6 minutes, with 50 it was 12
 QUICK = ' family 26 '  # the processors that fly them. The older ones need 1.3 to 1.75 times the time: on 2 January they began 7 of 100 flights, and the last one to come back in 12 of 23 checks
+FAINT, CASES = 2, 20  # of a C++ run with so few wrong pictures everything is kept, and of so many such runs, see odd()
 WARM = 25  # of these do nothing but checks and wait for the next one. The others do runs until a check is asked for
 STAY = 5400  # seconds after the last check was asked for that those wait
 SOON = 900  # So long after the last answer the VMs of a round that is done wait too, as many as fly a check: the next round or check comes
@@ -634,6 +635,26 @@ def right(db, flight, key):
     Their marks, and the name under which they are kept, None if that file is gone: the next C++ run brings it again. None before there are any."""
     marks, (_, kept) = max(((m, v) for m, v in drawn(db, flight, key).items() if v[1]), key=lambda h: len(h[1][0]), default=(None, (0, None)))
     return marks and {'marks': json.loads(marks), 'kept': kept if os.path.isfile(f'{HOME}/right/{kept}') else None}
+
+
+def odd(db, run, numbers, cpp, video, vm, now):
+    """Keeps what there is of a C++ run with FAINT wrong pictures or fewer, for the search for the cause: its pictures and the right ones, packed, the whole log of
+    its player, which flights the same process flew before, and about its VM and host. Only the last CASES of them stay. Nothing waits for this."""
+    more, best = numbers.pop('odd'), right(db, run['flight'], cpp)
+    wrong = [i for i, (ours, its) in enumerate(zip(numbers['marks'], best['marks'])) if ours != its] if best else []
+    if not 0 < len(wrong) <= FAINT or len(drawn(db, run['flight'], cpp)[json.dumps(best['marks'], separators=(',', ':'))][0]) < 2:  # one VM against one: nobody knows yet which is wrong
+        return
+    folder = f"{HOME}/odd/{time.strftime('%m-%d-%H%M%S', time.gmtime(now))}-{run['flight']}-{vm[-5:]}"
+    os.makedirs(folder, exist_ok=True)
+    if best['kept']:
+        os.link(f"{HOME}/right/{best['kept']}", f'{folder}/right')
+    about = {'run': run, 'wrong': wrong, 'flew': more['flew'], 'right': best, 'numbers': numbers, 'vm': dict(db.execute('select * from vm where name=?', (vm,)).fetchone())}
+    for name, data in ('film', video), ('player.log', zlib.decompress(base64.b64decode(more['log']))), ('about.json', json.dumps(about).encode()):
+        with open(f'{folder}/{name}', 'wb') as f:
+            f.write(data)
+    print(f"{run['flight']} on {vm} has {len(wrong)} wrong pictures of its own, all about it is in odd/{os.path.basename(folder)}", flush=True)
+    for old in sorted(os.listdir(f'{HOME}/odd'))[:-CASES]:
+        shutil.rmtree(f'{HOME}/odd/{old}')
 
 
 def off(numbers, right):
@@ -1224,6 +1245,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
         who, how = (run['flight'], run['language'], run['n']), 'done'
         mine = run['n'] >= BESIDE or self.mine(db, run, vm)
         timed, cpp = run['n'] >= 0 and run['language'] != 'check' and 'error' not in numbers, of_cpp(run['key'])
+        if 'odd' in numbers:
+            odd(db, run, numbers, cpp, video, vm, now)
         judges = 'marks' in numbers and (run['language'] == 'check' or timed and run['language'] == 'cpp' and mine)  # what it drew counts in what is right
         before = (timed or judges) and right(db, run['flight'], cpp)
         if judges and run['language'] == 'check':
