@@ -573,10 +573,10 @@ struct View {const Place& at;P eye,sun[2];double radius[2];int open,rays;double 
     std::shared_ptr<const SunFootprint> footprints[2];
     int cellOf(P d)const{const double z=d.dot(ahead);if(z<=0)return 0;const int x=int(std::floor(d.dot(right)/z*scale+w*.5)),y=int(std::floor(d.dot(over)/z*scale+h*.5));return (x&3)|(y&3)<<2;}};      // place of a pixel in its 4 x 4 block
 // place: only where it is and how it faces are wanted, not its light.
-static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best,bool place=false,bool source=false){
+static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best,bool place=false,bool source=false,bool sole=false){
     bool any=false;
     v.forms->walk(o,d,from,far,[&](const Posed& q){
-        const P a=q.into(o-q.at),b=q.into(d);FormHit h;h.sourceOnly=source;const P suns_[2]={q.into(v.sun[0]),q.into(v.sun[1])};if(!place&&civ::farmean::shades())h.suns=suns_;
+        const P a=q.into(o-q.at),b=q.into(d);FormHit h;h.sourceOnly=source;h.onlyForm=sole;const P suns_[2]={q.into(v.sun[0]),q.into(v.sun[1])};if(!place&&civ::farmean::shades())h.suns=suns_;
         if(q.near(a,b,from,far)&&q.form->trace(a,b,from,far,pixel,h)&&h.t<far){far=h.t;best=h;best.suns=nullptr;best.flat=q.back(h.flat);best.normal=q.back(h.normal);best.paneN=q.back(h.paneN);any=true;}
         return false;
     });
@@ -964,7 +964,8 @@ static unsigned traceSurface(const View& v,const Rays& r_,int lanes,Hits& out){
             const auto met=[&]{const double far=found?h.t:std::max(open_,under?0.:double(r.far[i]));
                 if(Kept::once()&&v.kept&&!under){const double z=d.dot(v.ahead);if(z>0){const double a=d.dot(v.right)/z*v.scale+v.w*.5,b=d.dot(v.over)/z*v.scale+v.h*.5;const int x=int(std::floor(a)),y=int(std::floor(b));
                     if(x>=0&&y>=0&&x<v.kept->w&&y<v.kept->h&&std::abs(a-x-.5)<.02&&std::abs(b-y-.5)<.02){const P way=(v.ahead+v.right*((x+.5-v.w*.5)/v.scale)+v.over*((y+.5-v.h*.5)/v.scale)).unit();const double wide=way.dot(v.ahead)/v.scale;if(std::abs(r.pixel[i]-wide)<1e-3*wide)return meetEyed(v,x,y,way,far,wide,form);}}}
-                return meet(v,v.eye,d,.02,far,r.pixel[i],form,false,emissionOnly);};
+                return meet(v,v.eye,d,.02,far,r.pixel[i],form,false,emissionOnly,
+                            emissionOnly&&v.forms->all.size()==1&&(!found||h.mat!=Lamp));};
             if(!v.forms->empty()&&met()){own=found=true;lift=open_>0&&form.t>r.far[i]?std::max(0.,cover-(v.eye+d*form.t).y):0;if(form.t<r.far[i])hall=nullptr;h.t=form.t;h.n=form.flat;}}
         double glassT=0;P glassN{0,1,0};if(found&&v.at.clear>=0&&!(own&&form.pane)){Found g;g.t=h.t;if(f.trace(v.at.clear,v.eye,d,.02,g)){glassT=g.t;glassN=g.n;}}      // the eye looks through it
         if(!found)continue;

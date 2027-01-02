@@ -278,7 +278,8 @@ static int wallUse(double lux){return lux<40?Amber:lux<100?Warm:lux<200?Neutral:
             }else{
                 const Solid& s=p.solid[size_t(i)];
                 to.body(s.c,s.u*s.h.x,s.v*s.h.y,s.w*s.h.z,
-                        s.kind==civ::Oval?1:s.kind==civ::Cylinder?2:0);
+                        s.kind==civ::Oval?1:s.kind==civ::Cylinder?2:0,
+                        peri::civ::lampvalue::listGlow(float(bright(s.mat))));
             }
         }
     }
@@ -375,7 +376,7 @@ static int wallUse(double lux){return lux<40?Amber:lux<100?Warm:lux<200?Neutral:
         else if(m==Solar||m==SolarOld){rough=m==Solar?.12:.3;}
         else if(m==Water){rough=.035;}
         else if(m==Mirror){rough=.03;metal=1;}
-        else if(m==Glim){const double k=peri::civ::lampvalue::listGlow(2500.f)/10.04;r.glow={12.5*k,9.7*k,6.2*k};}      // the shining body of a lamp, 2,500 cd/m2; warm white, 10.04 = brightness of the colour
+        else if(m==Glim){const double k=peri::civ::lampvalue::listGlow(float(bright(Glim)))/10.04;r.glow={12.5*k,9.7*k,6.2*k};}      // the shining body of a lamp, 2,500 cd/m2; warm white, 10.04 = brightness of the colour
         else if(m==Flood){const double k=peri::civ::lampvalue::listGlow(float(bright(Flood)))/10.;r.glow=tint(Flood)*(10*k);}
         else if(m==WhiteMark){r.glow=MarkWhite;}
         else if(m==Beacon){r.glow={2.2,.10,.05};}                              // marker lamp, a real body of 3 m on a mast
@@ -710,7 +711,20 @@ static int wallUse(double lux){return lux<40?Amber:lux<100?Warm:lux<200?Neutral:
         const double q=std::clamp((.65*grain({b.x/1500,3.5,b.z/1500},341)+.35*grain({b.x/520,5.5,b.z/520},343)-.33)/.34,0.,1.)*4;const int a=std::min(3,int(q));const double s=std::clamp((q-a-.44)/.12,0.,1.),u=s*s*(3-2*s);const double light=.30*c.x+.59*c.y+.11*c.z;double tint[3];for(int k=0;k<3;++k)tint[k]=dye[a][k]*(1-u)+dye[a+1][k]*u;
         P e{c.x*.25+light*tint[0]*.80,c.y*.25+light*tint[1]*.80,c.z*.25+light*tint[2]*.80};const double age=std::clamp((grain({b.x/1100,7.5,b.z/1100},342)-.42)*4,0.,1.);double worn=.38*age;if(w<10&&age>0){const double near_=std::clamp(1.4-w/7,0.,1.);worn*=1+near_*1.5*(.6*grain(r*(1/9.),344)+.4*grain(r*(1/2.7),345)-.5);}return e*(1-worn)+P{.135,.122,.112}*worn;}
     bool one(P o,P d,double from,double far,double pixel,FormHit& out)const{
-        Hit h;h.t=far;int floor=-1;civ::farmean::Layers layers;const bool soft_=civ::farmean::softly()&&pixel>0&&from>=.015&&!means.node.empty();if(soft_)h.soft=&layers;bool hit=look(o,d,from,pixel,h,floor);h.soft=nullptr;
+        Hit h;h.t=far;int floor=-1;civ::farmean::Layers layers;const bool soft_=civ::farmean::softly()&&pixel>0&&from>=.015&&!means.node.empty();if(soft_)h.soft=&layers;bool hit;
+        if(out.onlyForm){
+            // A direct-source query with no other potential emitter.
+            // Land and cables can only block the first solid. Resolve
+            // them only for a luminous hit or a transparent aperture.
+            hit=walk(root,o,d,from,pixel,h,false,1,1);
+            if(!hit||!h.what)return false;
+            // A marker can expose a body behind it in the fine solver.
+            // Retain every possible opening and its complete depth test.
+            if(h.mat!=Vault&&h.mat!=Glim&&!lightBody(*h.what))return false;
+            double far_=h.t;
+            if(moonfield::on()&&land_(o,d,from,far_,floor))return false;
+        }else hit=look(o,d,from,pixel,h,floor);
+        h.soft=nullptr;
         const auto past=[&](Hit& q,bool glass_){bool there=true;for(int i=0;i<4&&there&&marks>=0&&from>=.015&&!q.far&&q.what&&q.mat==Glim;++i){const double r=slim(*q.what);if(!(r>0)||2*r>q.t*pixel)break;Hit n;n.t=far;there=look(o,d,q.t+.01,pixel,n,floor,glass_);q=n;}return there;};if(hit)hit=past(h,true);      // lamps that veils() draws as a line
         cables(o,d,from,h.t,pixel,[&](const Solid& s){double r;P m;if(civ::meet(s,o,d,from,h.t,r,m)&&s.h.x>=Thick*r*pixel){h.t=r;h.n=h.ln=m;h.at=o+d*r;h.what=&s;h.mat=Cable;h.key=7;h.far=false;h.path.n=0;hit=true;floor=-1;}});
         civ::farmean::Layers::Sum group;if(soft_&&layers.n){group=layers.over(hit?h.t:far);if(!hit&&group.W>.02){hit=true;h.t=group.t;h.n=h.ln=group.n.size()>1e-6?group.n.unit():d*-1;h.at=o+d*h.t;h.what=nullptr;h.mat=int(Rib);h.key=11;h.part=-1;h.far=false;h.path.n=0;floor=-1;group.T=0;}}      // nothing behind: the black sky keeps its share

@@ -883,12 +883,12 @@ struct City {
                     const double hy=std::sqrt(inner(dv,dv)*inv+dy*dy);
                     if(hx>0.&&hy>0.){
                         const double rho=(inner(du,dv)*inv+dx*dy)/(hx*hy);
-                        support.add(w*.5+scale*(u+dx),h*.5-scale*(v+dy),hx*scale,hy*scale,rho,0,rate);
+                        support.add(w*.5+scale*(u+dx),h*.5-scale*(v+dy),hx*scale,hy*scale,rho,0,rate,float(b[14]));
                     }
                 }else if(b[12]==0.){
-                    support.box(w*.5+scale*u,h*.5-scale*v,scale,d,du,dv,dd,reach,rate);
+                    support.box(w*.5+scale*u,h*.5-scale*v,scale,d,du,dv,dd,reach,rate,float(b[14]));
                 }else support.tube(w*.5+scale*u,h*.5-scale*v,extent(du)*scale/(d-reach),
-                    extent(dv)*scale/(d-reach),scale,d,du,dv,dd,rate);
+                    extent(dv)*scale/(d-reach),scale,d,du,dv,dd,rate,float(b[14]));
             };
             const int covered=civcity::emitterBounds(v,(void*)&add,[](void* context,const double* b){
                 (*static_cast<decltype(add)*>(context))(b);

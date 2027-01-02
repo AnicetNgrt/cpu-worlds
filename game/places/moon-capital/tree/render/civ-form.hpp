@@ -13,7 +13,7 @@ using civ::P;
 struct FormHit {
     // True only for a private direct-source query. A shared full
     // intersection is always constructed without this hint.
-    bool sourceOnly=false;
+    bool sourceOnly=false,onlyForm=false;
     bool lightBody=false; // the physical support enumerated by emitterBounds()
     const P* suns=nullptr;double groupLit[2]={1,1},groupShare=0,groupReach=0;                         // civ/far: asked with the suns in the form's own axes; how much of the group of bodies a pixel covers lies in the sun, and how far from the hit the ray to the sun starts so that it meets only what stands outside the group
     double t=1e30;                                             // distance along the unit direction
@@ -42,10 +42,10 @@ struct Emission {
     Emission child(P p,P a,P b,P c)const{
         return {context,visit,at+turn(p),turn(a),turn(b),turn(c)};
     }
-    void body(P p,P a,P b,P c,int kind=0)const{
+    void body(P p,P a,P b,P c,int kind,double light)const{
         const Emission q=child(p,a,b,c);
-        const double box[14]={q.at.x,q.at.y,q.at.z,q.u.x,q.u.y,q.u.z,
-                              q.v.x,q.v.y,q.v.z,q.w.x,q.w.y,q.w.z,double(kind),0.};
+        const double box[15]={q.at.x,q.at.y,q.at.z,q.u.x,q.u.y,q.u.z,
+                              q.v.x,q.v.y,q.v.z,q.w.x,q.w.y,q.w.z,double(kind),0.,light};
         visit(context,box);
     }
 };

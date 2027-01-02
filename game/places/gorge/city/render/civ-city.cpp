@@ -4220,8 +4220,8 @@ int emitterBounds(const View& v,void* context,void(*const& visit)(void*,const do
         while(i<fixed.size()&&(fixed[i].at[0]!=l.at[0]||fixed[i].at[1]!=l.at[1]||fixed[i].at[2]!=l.at[2]))++i;
         if(i==fixed.size())return int(j);
         const auto& h=hulls[i++];
-        const double a[14]={double(l.at[0])+h.dx[0],double(l.at[1])+h.dx[1],double(l.at[2])+h.dx[2],
-                            h.u[0],h.u[1],h.u[2],h.v[0],h.v[1],h.v[2],h.w[0],h.w[1],h.w[2],double(h.kind),Place::tintPitch()};
+        const double a[15]={double(l.at[0])+h.dx[0],double(l.at[1])+h.dx[1],double(l.at[2])+h.dx[2],
+                            h.u[0],h.u[1],h.u[2],h.v[0],h.v[1],h.v[2],h.w[0],h.w[1],h.w[2],double(h.kind),Place::tintPitch(),0.};
         visit(context,a);
     }
     return int(crowd.bulbs);

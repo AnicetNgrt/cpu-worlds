@@ -118,6 +118,8 @@ struct Ellipse {
     const Outline* hull=nullptr;
     const footprint::CylinderProjection* tube=nullptr;
     unsigned rate=1;
+    float light=0;
+    unsigned order=0;
     struct Part {double x=0,y=0,area=0;};
     bool round()const{return std::abs(rho)<1.;}
     bool inside(double u,double v)const{
@@ -188,7 +190,7 @@ struct Ellipse {
 
 class Apertures {
     struct Cell : Aperture { unsigned first=0; };
-    struct Fragment { float x,y,w,h,rho; unsigned previous,shape,rate; bool left,above; };
+    struct Fragment { float x,y,w,h,rho; unsigned previous,shape,rate; float light; bool left,above; };
     struct Tile { Cell cell[256]; };
     std::vector<Fragment> parts;
     std::vector<Outline> outlines;
@@ -272,7 +274,7 @@ public:
         grid(subdivisions),cols(w*grid),rows(h*grid),across((cols+15)/16){}
     bool empty()const{return tiles.empty();}
     void box(double u,double v,double scale,double distance,
-             const double* du,const double* dv,const double* dd,double depth,unsigned rate=1){
+             const double* du,const double* dv,const double* dd,double depth,unsigned rate=1,float light=0){
         double hx=0.,hy=0.;
         for(int j=0;j<3;++j){hx+=std::abs(du[j]);hy+=std::abs(dv[j]);}
         hx*=scale/(distance-depth);hy*=scale/(distance-depth);
@@ -293,12 +295,12 @@ public:
         Outline poly;poly.project(corners,du,dv,dd);
         if(!poly.count)return;
         outlines.push_back(poly);
-        add(u+x,v-y,hx,hy,2.,unsigned(outlines.size()),rate);
+        add(u+x,v-y,hx,hy,2.,unsigned(outlines.size()),rate,light);
     }
 
 
     void tube(double u,double v,double hx,double hy,double scale,double distance,
-              const double* du,const double* dv,const double* dd,unsigned rate=1){
+              const double* du,const double* dv,const double* dd,unsigned rate=1,float light=0){
         if(!(hx>0.&&hy>0.))return;
         if(u+hx<=0||v+hy<=0||grid*(u-hx)>=cols||grid*(v-hy)>=rows)return;
         using Cylinder=footprint::CylinderProjection;
@@ -309,7 +311,7 @@ public:
             shape=Tube|unsigned(cylinders.size());
             cylinders.push_back(body);
         }
-        add(u,v,hx,hy,2.,shape,rate);
+        add(u,v,hx,hy,2.,shape,rate,light);
     }
     Strip measure(double hx,double hy,double rho,unsigned shape)const{
         Strip strip;
@@ -323,7 +325,7 @@ public:
         }
         return strip;
     }
-    void add(double u,double v,double hx,double hy,double rho=2.,unsigned shape=0,unsigned rate=1){
+    void add(double u,double v,double hx,double hy,double rho=2.,unsigned shape=0,unsigned rate=1,float light=0){
         // A source already narrower than a single index cell will be
         // sampled fully by every larger detector. Finer queries measure
         // its true transverse span on demand in at().
@@ -343,7 +345,7 @@ public:
             const float a=float(x-i-.5),b=float(j+.5-y),w=float(dx),h=float(dy);
             auto& cell=m->cell[within(i,j)];
             cell.include(a-w,b-h,a+w,b+h,float(grid*half));
-            parts.push_back({a,b,w,h,float(rho),cell.first,shape,rate,x-dx<i,y-dy<j});
+            parts.push_back({a,b,w,h,float(rho),cell.first,shape,rate,light,x-dx<i,y-dy<j});
             cell.first=unsigned(parts.size());
         };
         if(!thin){visit(x,y,dx,dy,append);return;}
@@ -400,7 +402,7 @@ public:
                         if(r>l&&t>b)
                             read(l,b,r,t,Ellipse{h,ky,w,height,p.rho,
                                  p.shape&&!(p.shape&Tube)?&outlines[p.shape-1]:nullptr,
-                                 p.shape&Tube?&cylinders[p.shape^Tube]:nullptr,q.rate});
+                                 p.shape&Tube?&cylinders[p.shape^Tube]:nullptr,q.rate,q.light,k});
                         continue;
                     }
                     // The grid accelerates the search. If the detector
@@ -415,7 +417,7 @@ public:
                         read(l,b,r,t,Ellipse{double(a+q.x)*inv,double(c+q.y)*inv,
                                             double(q.w)*inv,double(q.h)*inv,q.rho,
                                             q.shape&&!(q.shape&Tube)?&outlines[q.shape-1]:nullptr,
-                                            q.shape&Tube?&cylinders[q.shape^Tube]:nullptr,q.rate});
+                                            q.shape&Tube?&cylinders[q.shape^Tube]:nullptr,q.rate,q.light,k});
                 }else{
                     const float l=std::max(-.5f,(a+std::max(-.5f,q.x-q.w))*inv);
                     const float r=std::min(.5f,(a+std::min(+.5f,q.x+q.w))*inv);
@@ -428,11 +430,11 @@ public:
     }
     template<class Sample> float sparse(double u,double v,double span,const Aperture& outer,const Sample& emit)const{
         if(tiles.empty()||!outer.valid()||!(span>0.))return 0.f;
-        struct Point { double x,y,pitch,area;unsigned density=0; };
+        struct Point { double x,y,pitch,area;unsigned density=0;float light=0;unsigned order=0;int group=-1;double share=0.; };
         Point local[12];int n=0;std::vector<Point> spill;
-        const auto add=[&](Ellipse::Part p,double weight){
+        const auto add=[&](Ellipse::Part p,double weight,float light=0,unsigned order=0){
             if(!(p.area>0.&&weight>0.))return;
-            const Point ray{p.x,p.y,p.area,p.area*weight};
+            const Point ray{p.x,p.y,p.area,p.area*weight,0,light,order};
             if(n<12)local[n]=ray;
             else{
                 if(n==12)spill.insert(spill.end(),local,local+12);
@@ -449,7 +451,7 @@ public:
             // projected faces of a convex solid do not overlap. Sum
             // their moments before asking for visibility at the centroid.
             if(!shape.rate){
-                if(!shape.hull)add(shape.piece(l,b,r,t),1.);
+                if(!shape.hull)add(shape.piece(l,b,r,t),1.,shape.light,shape.order);
                 else{
                     Ellipse::Part sum;
                     for(int i=0;i<shape.hull->count;++i){
@@ -461,7 +463,7 @@ public:
                     if(sum.area>0.){
                         sum.x/=sum.area;
                         sum.y/=sum.area;
-                        add(sum,1.);
+                        add(sum,1.,shape.light,shape.order);
                     }
                 }
                 return;
@@ -509,9 +511,110 @@ public:
                 }else for(int i=0;i<n;++i)if(l<=rays[i].x&&rays[i].x<=r)mark(rays[i]);
             });
         }
+        // Integrate an angular measure for each emitted radiance.
+        // Every clipped source contributes its actual energy even when it
+        // subtends a minute fraction of a detector.
+        constexpr int subdivisions=16,degree=2,sectors=degree*degree;
+        constexpr int perSector=subdivisions/sectors;
+        struct Sector {double area=0.,seen=0.,integral=0.;};
+        struct Group {
+            float light;
+            double area=0.,roots=0.,pool=0.,spread=0.;
+            Sector lobe[sectors];
+        };
+        Group groups[8]{};
+        int groupCount=0;
+        const auto smooth=[](double t){t=std::clamp(t,0.,1.);return t*t*(3.-2.*t);};
+        const auto measure=[](const Point& q){return q.area/std::max(q.density,1u);};
+        // A smooth partition of unity localizes the visibility integral.
+        // Spatial separation prevents a blind on one side of the detector
+        // from turning off an unobstructed lamp at the other side.
+        const auto partsOf=[&](const Point& q,double area,const auto& read){
+            const auto part=[](double x){
+                return std::clamp(degree*(x+.5)-.5,0.,double(degree-1));
+            };
+            const double x=part(q.x),y=part(q.y);
+            const int i=std::min(int(x),degree-2),j=std::min(int(y),degree-2);
+            const double dx=smooth(x-i),dy=smooth(y-j);
+            const int k=i+j*degree;
+            if(dy<1.){
+                if(dx<1.)read(k,area*(1.-dx)*(1.-dy));
+                if(dx>0.)read(k+1,area*dx*(1.-dy));
+            }
+            if(dy>0.){
+                if(dx<1.)read(k+degree,area*(1.-dx)*dy);
+                if(dx>0.)read(k+degree+1,area*dx*dy);
+            }
+        };
+        // A patch whose own unoccluded response reaches a code value
+        // gets a separate visibility test. A smooth shoulder protects the
+        // transition and a zero or unknown profile remains fully traced.
+        if(n>subdivisions)for(int i=0;i<n;++i){
+            auto& q=rays[i];
+            if(!(q.light>0.f))continue;
+            const double area=measure(q),power=area*q.light;
+            const double join=1.-smooth(512.*power-1.);
+            if(!(join>0.))continue;
+            int k=0;
+            while(k<groupCount&&groups[k].light!=q.light)++k;
+            if(k==groupCount){
+                if(k==8)continue;
+                groups[groupCount++].light=q.light;
+            }
+            q.group=k;q.share=join;
+            auto& g=groups[k];
+            g.area+=area*join;
+            g.roots+=std::sqrt(area*join);
+            partsOf(q,area*join,[&](int h,double w){g.lobe[h].area+=w;});
+        }
+        // The inverse concentration of the square roots of the clipped
+        // areas counts equally sized sources exactly. The number varies
+        // continuously as a light crosses the edge of a pixel.
+        bool combined=false;
+        for(int k=0;k<groupCount;++k){
+            auto& g=groups[k];
+            const double effective=g.roots*g.roots/g.area;
+            g.pool=smooth((effective-subdivisions)/subdivisions);
+            g.spread=1.0*std::sqrt(effective);
+            combined|=g.pool>0.;
+        }
+        // Restore source order after the x sort for the overlap search.
+        // All fragments of a single source are appended together, so even
+        // the owner changing cells cannot reorder two lights as they move.
+        if(combined)std::sort(rays,rays+n,[](const Point& a,const Point& b){
+            return a.order<b.order;
+        });
         for(int i=0;i<n;++i){
             const auto& q=rays[i];
-            emit(float(q.x),float(q.y),float(q.pitch),float(q.area/std::max(q.density,1u)));
+            const double area=measure(q);
+            double weight=area;
+            if(q.group>=0){
+                auto& g=groups[q.group];
+                if(g.pool>0.){
+                    double assigned=0.;
+                    partsOf(q,q.share*area,[&](int k,double w){
+                        if(!(w>0.))return;
+                        auto& l=g.lobe[k];
+                        // Integrate a smooth kernel over the clipped
+                        // interval of a real light. These differences
+                        // telescope to the true area of the sector.
+                        l.seen+=w;
+                        const double at=l.seen*perSector/l.area;
+                        const double bin=std::floor(at);
+                        const auto phase=[](int index){
+                            int bits=0;
+                            for(int m=1;m<subdivisions;m*=2,index/=2)bits=2*bits+(index&1);
+                            return (bits+.5)/subdivisions;
+                        }(k*perSector+int(bin));
+                        const double centre=.5+(phase-.5)*(1.-1./g.spread);
+                        const double acc=(bin+smooth(.5+(at-bin-centre)*g.spread))*l.area/perSector;
+                        assigned+=acc-l.integral;
+                        l.integral=acc;
+                    });
+                    weight+=g.pool*(assigned-q.share*weight);
+                }
+            }
+            if(weight>0.)emit(float(q.x),float(q.y),float(q.pitch),float(weight));
         }
         return sources?1.f:0.f;
     }

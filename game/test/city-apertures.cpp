@@ -251,4 +251,98 @@ int main(){
         assert(accepted==1.f&&std::abs(energy-pi*.015*.02)<1e-7);
         assert(std::abs(all-300*pi*.0002*.0002*std::sqrt(.99))<1e-7);
     }
+    // The true scene contains 32 x 32 independent unoccluded disks, with
+    // one socket empty. A new light of either kind in that socket must come
+    // through every detector, also when the number of visibility queries is
+    // much smaller than the number of contributing surfaces.
+    for(const int grid:{1,2,4,8})for(const int n:{1,2,4,8}){
+        const auto solve=[&](float edited,double reach,double shift){
+            struct Disk {double x,y,r;float light;};
+            std::vector<Disk> scene;
+            Apertures index(32,32,grid);
+            double exact=0.,area=0.;
+            for(int j=0;j<32;++j)for(int i=0;i<32;++i){
+                const bool changed=i==11&&j==19;
+                const float light=changed?edited:31.25f;
+                if(light==0.f)continue;
+                const double r=changed?reach:.00013;
+                const double u=16.+(i+.5)/32+(changed?shift:0.);
+                const double v=16.+(j+.5)/32;
+                scene.push_back({u,v,r,light});
+                area+=pi*r*r;
+                exact+=pi*r*r*light;
+                index.add(u,v,r,r,0.,0,0,light);
+            }
+            double measured=0.,angular=0.,left=0.;
+            int rays=0;
+            for(int j=0;j<n;++j)for(int i=0;i<n;++i){
+                const double u=16.+(i+.5)/n,v=16.+(j+.5)/n;
+                const auto overlap=index.at(u,v,1./n);
+                index.sparse(u,v,1./n,overlap,[&](float x,float y,float,float w){
+                    assert(w>0.f);
+                    const double px=u+x/n,py=v-y/n;
+                    int hits=0;
+                    for(const auto& disk:scene){
+                        const double dx=px-disk.x,dy=py-disk.y;
+                        if(dx*dx+dy*dy>=disk.r*disk.r)continue;
+                        const double a=double(w)/(n*n);
+                        angular+=a;
+                        measured+=a*disk.light;
+                        if(u<16.5)left+=a*disk.light;
+                        ++hits;
+                    }
+                    assert(hits==1);
+                    ++rays;
+                });
+            }
+            assert(std::abs(measured-exact)<exact*2.e-6);
+            assert(std::abs(angular-area)<area*2.e-6);
+            if(n==1)assert(rays>0&&rays<128);
+            return std::pair<double,double>(measured,left);
+        };
+        const auto vacant=solve(0.f,0.,0.);
+        const auto added=solve(31.25f,.00013,0.);
+        const auto bright=solve(750.f,.00013,0.);
+        const auto wider=solve(750.f,.00023,0.);
+        const auto moved=solve(750.f,.00023,.507);
+        assert(vacant.first<added.first&&added.first<bright.first&&bright.first<wider.first);
+        assert(std::abs(wider.first-moved.first)<wider.first*2.e-6);
+        if(n>1)assert(wider.second>moved.second&&std::abs(vacant.second-moved.second)<vacant.first*2.e-6);
+        assert(solve(0.f,0.,0.)==vacant);
+    }
+    // A row of partially screened lamps crosses the detector boundary.
+    // The full reference traces every visible interval. A small motion
+    // must not flip one stratum wholesale from shadow into light.
+    for(const int grid:{1,4})for(const int count:{128,257,512,1024})
+    for(const double separation:{.01,.25})for(int period:{2,13,137}){
+        const double r=.2/count;
+        double previous=0.;
+        for(int k=0;k<=256;++k){
+            const auto render=[&](float light){
+                Apertures index(32,32,grid);
+                const double pan=r*(2.*k/256.-1);
+                for(int i=0;i<count;++i){
+                    const bool upper=period==2?(i%2!=0):period==13?i%13<3:(i*73+9)%137<50;
+                    const double x=16.+double(i)/count+pan;
+                    index.add(x,16.5+(upper?-separation:separation),r,r,0.,0,0,light);
+                }
+                const auto aperture=index.at(16.5,16.5,1.);
+                double total=0.,visible=0.;
+                index.sparse(16.5,16.5,1.,aperture,[&](float,float y,float,float w){
+                    assert(w>0.f);
+                    if(y>0.f)visible+=w;
+                    total+=w;
+                });
+                return std::pair<double,double>(total,visible);
+            };
+            const auto full=render(0.f),reduced=render(31.25f);
+            assert(std::abs(full.first-reduced.first)<full.first*2.e-6);
+            const double error=(reduced.second-full.second)/full.first;
+            // Each of the two well-separated rows lies entirely in
+            // its own sectors. Interlaced rows share visibility samples.
+            if(separation>.2)assert(std::abs(error)<2.e-6);
+            if(k)assert(std::abs(error-previous)<.002);
+            previous=error;
+        }
+    }
 }
