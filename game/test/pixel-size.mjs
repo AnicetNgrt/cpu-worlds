@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {requestPixels, raster, edgeSamples} from '../server/pixel-size.mjs'
+import {Dealer} from '../server/deal.mjs'
 import {watch,mapped} from '../server/loadmap.mjs'
 
 const cfg={w:1920,h:1080}, pilot={}, other={}
@@ -66,4 +67,28 @@ for(const invalid of [[3840],[960,2],[3840,4],[3840,'16'],[3840,16,101],[960,4,0
   const c={}
   requestPixels(c,...invalid)
   assert.equal(raster(c,cfg,0),cfg)
+}
+
+// Check the actual message delivered to the dealer. The header visible in
+// the browser alone cannot tell us what the workers were asked to draw.
+{
+  const dealer=new Dealer(process.execPath,['-e','process.stdin.resume()'],{})
+  try{
+    let packet
+    dealer.child.stdin.write=bytes=>{packet=bytes;return true}
+    for(const n of [1,4,8,16])for(const percent of [1,10,100])for(const still of [false,true]){
+      const side=Math.ceil(Math.sqrt(n)),c={}
+      requestPixels(c,480*side,n,percent)
+      const view={...raster(c,cfg,0),still,quality:99,most:7}
+      assert(dealer.see(2,35,view,Buffer.of(3),Buffer.of(4)))
+      assert.equal(packet.readUInt32LE(12),35)
+      assert.equal(packet.readUInt16LE(16),480*side)
+      assert.equal(packet.readUInt16LE(18),270*side)
+      const flags=packet.readUInt16LE(24)
+      assert.equal(flags&1,Number(still))
+      assert.equal(flags>>1&7,n===1?0:side)
+      assert.equal(flags>>4,n===1?0:percent)
+      assert.deepEqual(packet.subarray(28),Buffer.of(3,4))
+    }
+  }finally{dealer.close()}
 }

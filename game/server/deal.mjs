@@ -67,7 +67,7 @@ export class Dealer {
   // What this player should see now. The next picture that starts shows the newest view; those in between are never drawn.
   // most: never more VMs than so many draw for this player. quality: tenths of an x264 CRF step, or with still that of a JPEG that stands alone.
   // elsewhere: he has not come there by flying. Few VMs get such a place ready at a time while others fly, and older pictures are given up.
-  see(player, frame, {w, h, quality, still, most, elsewhere, pixelSamples, edgePercent}, world, camera) { return this.#tell(SEE, player, {frame, w, h, quality, still, most, elsewhere}, world, camera); }
+  see(player, frame, view, world, camera) { return this.#tell(SEE, player, {...view, frame}, world, camera); }
   leave(player) { this.#tell(LEAVE, player); }
   key(player) { this.#tell(KEY, player); }
   resume(player) { this.#tell(RESUME, player); }
