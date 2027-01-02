@@ -5429,7 +5429,7 @@ struct Garden {
                         if(body==0&&ephemeris::enabled()){
                             size_t before=list.size();
                             addBlade(view,center,ground,r*2.5f,r*2.5f,fade,float(horizons.size()),-8);
-                            if(list.size()>before){horizons.emplace_back(tilt,ground,r,h,tone);if(site.known)horizons.back().brightest=1.10f;}
+                            if(list.size()>before)horizons.emplace_back(tilt,ground,r,h,tone);
                         }else addBlade(view,root,up,r*1.49f,r*1.49f,fade,tone,-1);
                         if(body==0){
                             if(direct>-.11f)castStone(center,tilt,r,h,tone,fade,direct,sun,false);
@@ -6705,7 +6705,8 @@ struct Garden {
         V center(b.center),axis(b.axis);
         if(b.kind==-8){
             beam=horizons[int(b.seed)].projected(receiver-center)*b.fade;
-            if(body==0)horizons[int(b.seed)].seat(receiver-center,V(radialUp),key(),pixelSize,b.fade,color);
+            // Shade only the solid angle blocked by the hull. The substrate
+            // already carries its own relief and direct illumination.
             return true;
         }
         if(b.kind==-6)return movingShade(b,receiver,color);

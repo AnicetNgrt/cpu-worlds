@@ -8,7 +8,7 @@ struct StoneView {
     // Euler's bound on the edges of a 14-face convex polyhedron.
     Edge edges[36];
     Vec ground;
-    float inverse,brightest=1.35f;      // most that the heaped soil is lit more than the ground round it
+    float inverse;
     int count=0;
     StoneView(Vec axis,Vec normal,float r,float h,float seed):ground(normal),inverse(1.f/r){
         // Clip each pairwise line once in the canonical stone chart.
@@ -49,17 +49,6 @@ struct StoneView {
                 edges[count++]={world(step(p,d,low)),world(step(p,d,high)),i,j};
         }
         for(auto& face:faces)face.normal=world(face.normal);
-    }
-    // The soil round the foot: heaped against the upslope side, washed out below, a damp seam where stone and soil meet. The sun is the light it leans to.
-    inline void seat(V delta,V up,V sun,F pixelSize,float fade,V& color)const{
-        const V p=delta*inverse;F gap(-9.f);for(const auto& face:faces)gap=hi(gap,dot(p,V(face.normal))-face.extent);
-        gap=gap+.10f*noise(p*2.9f+V(ground)*7.f)+.05f*noise(p*8.3f);
-        const F first_=smooth(.75f,.06f,gap)*smooth(.55f,.16f,pixelSize*inverse)*fade,step_=smooth(.004f,.012f,first_),near=smooth(.75f,.06f,gap)*smooth(.55f,.16f,pixelSize*inverse)*fade*step_;if(!any(near>0.f))return;
-        const V n(ground),fall=n-up*dot(n,up);const F S=sqrtF(dot(fall,fall)+1.e-8f),grade=smooth(.05f,.34f,S);
-        V out=p-n*dot(p,n);out=out*(1.f/sqrtF(dot(out,out)+1.e-6f));const F down=dot(out,fall)*(1.f/S);
-        const F lean=near*(.13f+grade*(.36f*hi(0.f,-down)-.44f*hi(0.f,down))),flat=hi(.16f,dot(n,sun));
-        const F turned=hi(0.f,(flat+lean*dot(out,sun))*(1.f/(flat*sqrtF(1.f+lean*lean))));
-        color=color*(lo(F(brightest),hi(F(.62f),1.f+.60f*(turned-1.f)))*(1.f-.16f*smooth(.16f,.0f,gap)*near));
     }
     inline F projected(V delta)const{
         V p=delta*inverse;
