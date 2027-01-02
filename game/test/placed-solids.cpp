@@ -154,6 +154,45 @@ static void rounded(){
         assert(!f.blocks(id,o,d,.001,a.t));
     }
 }
+// Shearing changes the directions of the edges as well as their length.
+// Exercise both handednesses and the local tree's original clipping
+// against nearby rigid solids, including finite shadow segments.
+static void skewed(){
+    Forest f;
+    Part room;
+    Solid tile{{0,0,0},{.86,.11,0},{0,.93,.12},{0,.03,1.05},{3,.16,2}};
+    tile.kind=Box;tile.mat=Brick;
+    room.solid.push_back(tile);
+    tile.c={0,3,0};tile.u=tile.u*(-1.);
+    room.solid.push_back(tile);
+    tile.u={1,0,0};tile.v={0,1,0};tile.w={0,0,1};tile.h={.1,2,.1};tile.mat=Sheet;
+    for(int i=-5;i<=5;++i){
+        tile.c={i*.75,1.5,2.4};
+        room.solid.push_back(tile);
+    }
+    const int leaf=f.add(std::move(room));
+    Part top;
+    for(int i=-1;i<=1;++i)top.copy.push_back(place(leaf,{10.*i,0,0},.47*i,unsigned(i+2)));
+    const int root=f.add(std::move(top));
+    f.compile(root);
+    assert(f.indexBytes());
+    std::mt19937 rng(3097);
+    auto pick=[&](){return double(rng())/rng.max()-.5;};
+    int hits=0;
+    for(int i=0;i<50000;++i){
+        const P o{31.*pick(),6.+pick(),7.*pick()};
+        const P d=i%3?P{pick(),-1,pick()}.unit():P{0,-1,0};
+        Found a,b;
+        const double far=i%5?20.:3.;
+        a.t=b.t=far;
+        const bool got=f.traceBase(root,o,d,.001,a);
+        assert(got==f.trace(root,o,d,.001,b)&&(!got||same(a,b)));
+        Found c;c.t=i%2?a.t:far;
+        assert(f.traceBase(root,o,d,.001,c,true)==f.blocks(root,o,d,.001,i%2?a.t:far));
+        hits+=got;
+    }
+    assert(hits>1000);
+}
 // Crossing a construction limit must abandon the whole index. Otherwise a
 // ray might miss a body visited after the builder stopped.
 static void fallback(){
@@ -195,6 +234,7 @@ int main(){
         compare(1,{0,0,0});
         compare(2,{0,0,0});
         rounded();
+        skewed();
         broad();
         return 0;
     }

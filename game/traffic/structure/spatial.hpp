@@ -31,7 +31,7 @@ struct Spatial {
         }
     };
     struct Path {int parent,which,index;};
-    struct Object {int path,solid;}; // -1 traces the whole part at this path
+    struct Object {int path,solid;}; // -1 visits this part, -2 retries from the root
     template<class T,class=void> struct Crew:std::false_type {};
     template<class T> struct Crew<T,std::void_t<decltype(T::crew)>>:std::true_type {};
     // A named part keeps its drawing key through reordering. Older models
@@ -97,9 +97,15 @@ struct Spatial {
         return std::abs(u.dot(u)-1)<e&&std::abs(v.dot(v)-1)<e&&std::abs(w.dot(w)-1)<e&&
                std::abs(u.dot(v))<e&&std::abs(v.dot(w))<e&&std::abs(w.dot(u))<e;
     }
-    static bool canOpen(const Part& q){
-        for(const auto& s:q.solid)if(!rigid(s.u,s.v,s.w))return false;
+    // A placed box can refer back to its original part. Limit the
+    // inverse to well-conditioned frames. Leave everything else intact.
+    static bool canOpen(const Part& q,int level){
         for(const auto& c:q.copy)if(!rigid(c.u,c.v,c.w))return false;
+        for(const auto& s:q.solid)if(!rigid(s.u,s.v,s.w)){
+            if(!level||s.kind!=Box)return false;
+            if(s.u.dot(s.u)>2||s.v.dot(s.v)>2||s.w.dot(s.w)>2)return false;
+            if(!(std::abs(s.u.dot(s.v.cross(s.w)))>.5))return false;
+        }
         return true;
     }
     void list(const Forest& f,int parent,int id,int child,int level,const Transform& m){
@@ -111,7 +117,7 @@ struct Spatial {
         const Part& part=f.part[id];
         // Open the top two levels to find nearby objects across copy
         // boundaries. Below that, stop at a reusable local tree.
-        if((level>1&&count(f,id,level)<=moduleLimit)||!canOpen(part)){
+        if((level>1&&count(f,id,level)<=moduleLimit)||!canOpen(part,level)){
             // At the root there is no enclosing copy. Keep the whole tree
             // rather than indexing a reference back to the compiled root.
             if(!level){valid=false;return;}
@@ -123,6 +129,15 @@ struct Spatial {
         for(size_t i=0;valid&&i<part.solid.size();++i){
             const auto& s=part.solid[i];
             const P t=m.t+m.line(s.c),u=m.line(s.u)*s.h.x,v=m.line(s.v)*s.h.y,w=m.line(s.w)*s.h.z;
+            if(!rigid(s.u,s.v,s.w)){
+                // meet() projects onto the axes. Invert that projection
+                // to bound the actual box. Only a ray near this box
+                // needs the original part's grouping and clipping tests.
+                const P x=s.v.cross(s.w),y=s.w.cross(s.u),z=s.u.cross(s.v);
+                const double det=s.u.dot(x);
+                insert(path,-2,t,m.line(x)*(s.h.x/det),m.line(y)*(s.h.y/det),m.line(z)*(s.h.z/det));
+                continue;
+            }
             // Partition a full elliptical band along quadrant arcs.
             if(s.kind==Arch&&std::max(s.h.x,s.h.y)>16&&s.s[2]>0&&s.s[3]>0&&s.s[2]<=s.s[6]&&s.s[3]<=s.s[7]&&s.s[0]==s.s[4]&&s.s[1]==s.s[5]){
                 // Inner and outer arcs share a centre. In one quadrant
@@ -366,6 +381,8 @@ struct Spatial {
                 std::memcpy(&far,&bits,sizeof(far));
             }
             if(idx.solid<0){
+                // Even an enclosing copy can clip a skewed box.
+                if(idx.solid==-2)return recover();
                 if constexpr(Any){
                     if(f.blocks(paths[cached].which,s,v,r.from,far))return true;
                     continue;
