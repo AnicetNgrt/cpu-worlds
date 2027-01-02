@@ -29,9 +29,16 @@ WRAP = f"""
 
 
 def calls(text):
-    """places.cpp calls the towns through pointers that it casts. See erase.hpp."""
-    text = re.sub(r'typedef ([\w:]+(?:<[^<>]*>)?)\(\*(\w+)\)(\((?:[^()]|\([^()]*\))*\));', r'typedef ftl_erase::Call<\1(*)\3> \2;', text)
-    text, n = re.subn(r'\((\w+\(\*\)\((?:[^()]|\([^()]*\))*\))\)', r'(ftl_erase::Call<\1>)', text)
+    """places.cpp calls the towns through pointers that it casts. See erase.hpp. A cast that stays as it is would call nothing, and say nothing."""
+    kind, args = r'([\w:]+(?:<[^<>]*>)?)', r'(\((?:[^()]|\([^()]*\))*\))'
+    text = re.sub(rf'typedef {kind}\(\*(\w+)\){args};', r'typedef ftl_erase::Call<\1(*)\3> \2;', text)
+    text, names = re.sub(rf'using (\w+)={kind}\(\*\){args};', r'using \1=ftl_erase::Call<\2(*)\3>;', text), re.findall(rf'using (\w+)={kind}\(\*\){args};', text)
+    for name, *_ in names:
+        text = text.replace(f'reinterpret_cast<{name}>(', f'static_cast<{name}>(')
+    text = re.sub(rf'\({kind}\(\*\){args}\)', r'(ftl_erase::Call<\1(*)\2>)', text)
+    left = re.search(r'.{0,60}(?:\(\*+\)\(|reinterpret_cast<\w+>).*', re.sub(rf'Call<{kind}\(\*\){args}>', '', text))
+    if left:
+        raise SystemExit(f'places.cpp casts a function in a way that calls() does not know: {left[0][:200]}')
     return f'#include "{HERE}/erase.hpp"\n' + text
 
 
