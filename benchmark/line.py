@@ -835,6 +835,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
     beside = None  # the process of the next line.py while a few VMs try it
     packing = set()  # what packed() makes just now
     words = {}  # when each VM said something last
+    took = 0, {}  # when it was asked, and the seconds that a run of each flight takes
     last = since = 0  # when a VM was last heard, and since when there was no pause of all of them: that is a fault of the queue or its link, and no VM is lost by it
 
     def log_message(self, *a):
@@ -1349,19 +1350,22 @@ class Queue(http.server.BaseHTTPRequestHandler):
                     return [run]
         if checker:
             return []
-        speaks = dict(db.execute('select program, language from run where language != \'check\' group by program').fetchall())
         waiting = [dict(r) for r in db.execute("select flight, language, program, towns, n < 0 as film, min(n) as level, count(*) as c from run where state='waiting' and language != 'check' group by 1, 2, 3, 4, 5")]
-        tried = {tuple(r) for r in db.execute("select flight, language from run where n=0 and state='done'")}  # the first run shows whether a language draws the flight right, the others wait for it
-        waiting = [r for r in waiting if r['language'] == 'cpp' or (r['flight'], r['language']) in tried or not r['film'] and db.execute("select 1 from run where flight=? and language=? and n=0 and state='waiting'", (r['flight'], r['language'])).fetchone()]
+        begun, towns, speaks = {}, {}, {}  # of each flight and language the state of its first run; the towns of each flight; the language of each program
+        for f, l, p, t, state_ in db.execute("select flight, language, program, towns, state from run where n=0 and language != 'check'"):
+            begun[f, l], towns[f], speaks[p] = state_, t, l
+        # The first run shows whether a language draws the flight right, the others wait for it
+        waiting = [r for r in waiting if r['language'] == 'cpp' or begun.get((r['flight'], r['language'])) == 'done' or not r['film'] and begun.get((r['flight'], r['language'])) == 'waiting']
         right = {f for f, in db.execute("select flight from run where language='cpp' and n=0 and exists (select 1 from result where flight=run.flight and language in ('cpp', 'check') and n >= 0 and key=run.key)")}
         for r in waiting:
             r['first'] = r['language'] == 'cpp' and not r['film'] and not r['level'] and r['flight'] not in right
+            r['now'] = r['film'] or r['first'] or r['flight'] in right
         all_ = waiting
-        waiting = [r for r in waiting if r['film'] or r['first'] or r['flight'] in right]
-        towns = dict(db.execute('select flight, towns from run where language != \'check\' group by flight').fetchall())
+        waiting = [r for r in waiting if r['now']]
         mine = next((','.join(t) for p, t in players.items() if p in speaks), None)
-        took = dict(db.execute('select flight, avg(took) from result where n >= 0 group by flight').fetchall())
-        there = {}
+        if Queue.took[0] < time.time() - 60:  # over all results ever, and hardly another one a minute later
+            Queue.took = time.time(), dict(db.execute('select flight, avg(took) from result where n >= 0 group by flight').fetchall())
+        took, there = Queue.took[1], {}
         for f, in db.execute('select (select flight from handed where vm=name order by at desc limit 1) from vm where left is null and heard > ? and name != ?', (time.time() - SILENT, vm)):
             there[towns.get(f)] = there.get(towns.get(f), 0) + 1
         early = sum(not r['film'] and not r['level'] and r['language'] != 'cpp' for r in all_) > FIRST
@@ -1370,7 +1374,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
             for r in all_:  # also runs that wait for the first one of their flight: they come soon
                 if r['film'] == film and not (first and r['level']):
                     work[r['towns']] = work.get(r['towns'], 0) + (1 if first else r['c']) * (PIECE if film else took.get(r['flight'], 60))
-                    if r in waiting and (film or r['level'] <= least + (AHEAD if r['towns'] == mine else 0)):
+                    if r['now'] and (film or r['level'] <= least + (AHEAD if r['towns'] == mine else 0)):
                         now.add(r['towns'])  # the runs that are next are here
             work = {t: w / (there.get(t, 0) + 1) for t, w in work.items() if t == mine or t not in there or w / (there[t] + 1) > start(t)}
             work = {t: w for t, w in work.items() if t in now}
