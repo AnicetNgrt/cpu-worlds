@@ -7,7 +7,7 @@ import {position,directions} from './ephemeris.mjs'
 import {skyClock} from './daylight.mjs'
 import {trunksNear} from './trees.mjs'
 import {civGap,civWay} from './civ-course.mjs'
-import {surfaceHeight} from './surface.mjs'
+import {surfaceHeight,terrainDatum} from './surface.mjs'
 import {islandAt} from './landforms.mjs'
 const sunsAt=t=>directions(position(0,t))
 const releasePlaces=(()=>{
@@ -36,17 +36,37 @@ function destinations(r){
   const days=[...r.more,...extra].map(([eye,aim])=>({eye,aim}))
   return {...r,days,text:r.say,many:true}
 }
-// "needs" of a line, asked from the game's own ground at the start: sand under the spot, trees within 30 m of it. A spot in "more" that has lost
-// them is left out, with its numbers in the lists beside it, so a new map of sand or plants sends nobody to the wrong land.
+// Test the approach against this release's terrain. A view can start
+// on dry ground and look out over water, so also sample the sightline.
 function fitting(r){
-  if(!r.needs)return r
-  const good=r.more.map(([eye])=>{
-    const l=Math.hypot(...eye),up=eye.map(v=>v/l),known={},ground=1e7+surfaceHeight(r.body,...up,known)*1e6
-    return (r.needs.sand===undefined||r.needs.sand===known.sand>.3)&&(r.needs.trees===undefined||r.needs.trees===trunksNear(up.map(v=>v*ground),30).length>0)
-  }),keep=list=>list.filter((_,i)=>good[i]),lost=good.flatMap((g,i)=>g?[]:[i])
-  if(lost.length===good.length)throw Error(r.id+': no spot has what it needs')
-  if(lost.length)console.error(r.id+': spots that no longer fit, left out:',lost.join(' '))
-  return {...r,more:keep(r.more),...(r.facets?{facets:keep(r.facets),sand:keep(r.sand)}:null)}
+  const needs=r.needs
+  if(!needs)return r
+  const {radius,sea}=terrainDatum(r.body)
+  const samples=another&&r.more?r.more:r.days.map(o=>[o.eye,o.aim])
+  const good=samples.map(([eye,aim])=>{
+    const ground=p=>{
+      const size=len(p),up=p.map(v=>v/size),info={}
+      const height=surfaceHeight(r.body,...up,info)*1e6
+      return {up,height,info}
+    }
+    const {up,height,info}=ground(eye)
+    if(needs.sand!==undefined&&needs.sand!==(info.sand>.3))return false
+    if(needs.trees!==undefined&&needs.trees!==(trunksNear(up.map(v=>v*(radius+height)),30).length>0))return false
+    if(!(needs.coast||needs.lake||needs.river||needs.drop))return true
+    const direction=add(aim,eye,-1)
+    const points=[0,.25,.5,.75,1,1.25,1.5].map(t=>ground(add(eye,direction,t)))
+    if(needs.coast&&(sea<0||height>sea+10||!points.some(p=>p.height<=sea+.05)||!points.some(p=>p.height>sea+.1)))return false
+    if(needs.lake&&!points.some(p=>p.info.lakeDepth>.1))return false
+    if(needs.river&&!points.some(p=>p.info.riverDepth>0))return false
+    const heights=points.map(p=>p.height)
+    return !needs.drop||Math.max(...heights)-Math.min(...heights)>=needs.drop
+  })
+  const keep=list=>list.filter((_,i)=>good[i])
+  const valid=keep(samples)
+  if(!valid.length)throw Error(r.id+': no spot has what it needs')
+  const [eye,aim]=valid[0]
+  return {...r,eye,aim,...(another&&r.more?{more:valid}:{days:keep(r.days)}),
+    ...(r.facets?{facets:keep(r.facets),sand:keep(r.sand)}:null)}
 }
 const another=process.env.PERI_MENU_ANOTHER==='1'
 const more=(process.env.PERI_MENU_MORE||'').split(',').map(s=>s.trim()).filter(s=>s&&!want.includes(s)),moreRows=!more.length?[]:
@@ -61,6 +81,7 @@ if(want.length)try{
 }catch(e){rows=[];console.error('New places stay off:',e.message)}
 if((releasePlaces||more.length)&&rows.length!==want.length)throw Error('Missing installed destination')
 export const enabled=rows.length>0
+export const shortcut=key=>rows.find(s=>s.shortcut===key)
 const byId=new Map(rows.map(s=>[s.id,s]))
 export const find=id=>typeof id==='string'?byId.get(id)??null:null
 /** The place of the list that is nearest to this position on that world, and how far it is. */
@@ -321,7 +342,11 @@ export function sunny(site,t,pilot){
 }
 // PERI_SITES_SOLID="gorge": places whose floors and walls the flight code knows. All others say that they are a view from the ship.
 const solid=new Set((process.env.PERI_SITES_SOLID||'').split(',').map(s=>s.trim()).filter(Boolean))
-const page=JSON.stringify(rows.map(({id,name,note,text,body})=>({id,name,note,text,body,ship:!solid.has(id)})))
+const page=JSON.stringify(rows.map(({id,name,note,text,body,shortcut,needs})=>{
+  const category=/^Nature\b/.test(note)?'Nature':/^(Sky|On board|Orbit|Planet rings)\b/.test(note)?'Space':'Places'
+  const tags=[shortcut,needs?.trees&&'trees',needs?.coast&&'beach coast',needs?.river&&'river',needs?.sand&&'sand'].filter(Boolean)
+  return {id,name,note,text,body,shortcut,category,tags,ship:!solid.has(id)}
+}))
 export function serve(path,res){
   if(grouped&&path==='/kinds.json'){
     let body='[]';try{body=kindList(rows,solid)}catch(e){console.error('Grouped menu off:',e.message)}
