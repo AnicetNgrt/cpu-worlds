@@ -57,4 +57,4 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 - Menu trips without the old stop-and-go route: branch `t3/controls-and-travel-in-the-live-game`. Missing: one trip flew through the moon Cinder, a dead stop in open space when a plan comes late twice, removal of the old route.
 - On `main`: at Bell city a player flying by hand goes from 242 to 45 m/s in one step. Dropping onto a deck at Rim city is not tested.
 - The dashboard's line about the renderer must be pointed to the new version when players move to it, see [metrics](../contracts/metrics.md).
-- The builder VM and the gateways end on 3 January at 11:27 UTC unless they are extended, the VM of the hourly flights on 29 January.
+- Time limits: drawing VMs and gateways 5 January 02:07 UTC, the benchmark's queue and build VMs 5 January 02:10, the builder VM 13 January, the VM of the hourly flights 29 January.
