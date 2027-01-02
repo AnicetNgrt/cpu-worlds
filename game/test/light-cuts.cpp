@@ -34,6 +34,51 @@ void check(const Solid& s,const O& a,const Rays8& d,const V8& far,unsigned activ
         assert(expected==y);
     }
 }
+template<class Doors,class F>
+void areaTests(const F& f,int root,P shift){
+    Body note,found[MOST];
+    std::mt19937 gen(791);
+    auto pick=[&](){return double(gen())/gen.max()*2.-1.;};
+    int partial=0,edges=0;
+    for(int i=0;i<2400;++i){
+        const P o=shift+P{4.*pick(),1.1*pick(),i%2?3.:-3.};
+        const P d=P{i%4?.2*pick():0.,.15*pick(),i%2?-1.:1.}.unit();
+        const P a=P{0,1,0}.cross(d).unit(),b=d.cross(a);
+        const double distance=3.5+2.*pick(),radius=.25+.2*pick();
+        Rays8 rays{};
+        V8 far{};
+        const auto group=[&](bool first){
+            unsigned blocked=0;
+            for(int j=0;j<8;++j){
+                const double r=first?(j?.95:0.):std::abs(pick());
+                const double t=first?j*1.047197551196598:pick()*3.141592653589793;
+                const P to=d*distance+a*(radius*r*std::cos(t))+b*(radius*r*std::sin(t));
+                far[j]=to.size();
+                const P v=to*(1./far[j]);
+                rays.x[j]=v.x;rays.y[j]=v.y;rays.z[j]=v.z;
+                civ::Found h;h.t=far[j];
+                if(f.traceBase(root,o,v,FROM,h))blocked|=1u<<j;
+            }
+            return blocked;
+        };
+        bool known=false,over=false,deeper=false;
+        int count=0;unsigned shut=0;
+        const unsigned expected=group(true)&127;
+        Doors::disc(f,root,o,rays,far,radius*1.001+1e-6,note,found,count,shut,known,over,deeper);
+        assert(!deeper&&shut==expected);
+        if(known||over||shut==127)continue;
+        partial+=shut!=0;
+        // A separate moving object can turn even a fully open sample
+        // into a partial shadow. Its edge needs the same candidate list.
+        for(int k=0;k<4;++k){
+            const unsigned edge=group(false);
+            assert(Doors::edge(found,count,o,rays,far)==edge);
+            ++edges;
+        }
+    }
+    assert(partial>40&&edges>400);
+}
+
 // Compare the packet and the index against the original hierarchy.
 // Reuse the same note across masks, directions and shortened intervals.
 template<class F> void packets(){
@@ -85,8 +130,19 @@ template<class F> void packets(){
                 assert(five::Doors::many(f,root,a,d,far,want,note5,deeper)==expected&&!deeper);
         }
         assert(stops>5000&&passes>5000);
+        const auto areas=[&](int which,P shift){
+            f.compile(which);
+            areaTests<two::Doors>(f,which,shift);
+            if(f.compiled==which)areaTests<five::Doors>(f,which,shift);
+        };
+        areas(root,{0,0,0});
+        const P origin{235000.,-480000.,220000.};
+        Part outer;
+        outer.copy.push_back(Copy{root,origin,{1,0,0},{0,1,0},{0,0,1}});
+        areas(f.add(std::move(outer)),origin);
     }
 }
+
 }
 int main(){
     packets<Forest>();

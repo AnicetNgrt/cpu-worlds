@@ -128,8 +128,8 @@ struct Doors {
     static unsigned some(const Solid* const* q,int n,const P& o,const Rays8& d,const V8& far,unsigned want){unsigned s=0;for(int k=0;k<n&&(want&~s);++k)s|=hits8(*q[k],o,d,far,want&~s);return s;}
     static unsigned tree(const civ::Tree& t,const Rays8& o,const Rays8& d,const V8& far,unsigned want){return tree8(t,o,d,far,want);}
     static void disc(const Forest& f,int root,const P& o,const Rays8& d,const V8& far,double r,Body& note,Body* found,int& count,unsigned& shut,bool& known,bool& over,bool& deeper){
-        shut=note.what?hits8(note,o,d,far,127):0;known=shut==127;count=0;over=deeper=false;if(known)return;
-        Disc c{f,far[0],far,127,shut};c.found=found;c.walk(root,o,d,r,0);if(c.last.what)note=c.last;shut=c.shut;count=c.count;over=c.over;deeper=c.deeper;}
+        disc8<Disc>(f,root,o,d,far,r,note,found,count,shut,known,over,deeper);
+    }
     static unsigned edge(const Body* found,int count,const P& o,const Rays8& d,const V8& far){unsigned s=0;for(int k=0;k<count&&s!=255;++k)s|=hits8(found[k],o,d,far,255&~s);return s;}
     static unsigned many(const Forest& f,int root,const Rays8& o,const Rays8& d,const V8& far,unsigned want,Body& note,bool& deeper){
         return shadows8<Many>(f,root,o,d,far,want,note,deeper);

@@ -233,3 +233,93 @@ inline unsigned shadows8(const F& f,int root,const Rays8& o,const Rays8& d,const
     deeper=m.deeper;
     return m.shut;
 }
+
+// Use the central ray to collect candidates for all seven lamp samples
+// and the extra rays at shadow edges. Keep each original copy chain so
+// the edge tests and the last-blocker hint use the exact local frame.
+#ifdef CIV_WIDE_512
+template<class F,class Search>
+inline bool area8(const F& f,Search& c,int root,P start,const Rays8& dir,double radius){
+    if(root<0||root!=f.compiled)return false;
+    const auto& tree=*f.spatial;
+    P o=start;Rays8 packet=dir;
+    double width=radius;
+    const auto enter=[&](const Copy& e,P& a,Rays8& b,double& r){
+        step8(e,a,b,b);
+        r/=std::min({e.sx,e.sy,e.sz});
+    };
+    if(tree.relative){
+        c.by[0]=&f.part[root].copy[0];
+        enter(*c.by[0],o,packet,width);
+    }
+    const auto d=lane(packet,0);
+    using Tree=std::remove_reference_t<decltype(tree)>;
+    typename Tree::Sweep scan(tree,o,d,width,c.far0);
+    typename Tree::Object id;
+    int cached=-1,deep=-1,solid=-3;
+    P a;Rays8 b;double scale=0;
+    while(scan.next(id)){
+        // An enclosing copy can clip this solid. Restart in the exact
+        // hierarchy instead of leaving a partial list for edge tests.
+        if(id.solid==-2)return false;
+        if(cached!=id.path){
+            cached=id.path;solid=-3;
+            int route[DEEP];deep=0;
+            for(int i=id.path;tree.paths[i].parent!=-1;i=tree.paths[i].parent){
+                if(deep==DEEP)return false;
+                route[deep++]=i;
+            }
+            a=o;b=packet;scale=width;
+            for(int i=int(tree.relative);i<deep;++i){
+                const auto x=tree.paths[route[deep-i-1]];
+                const auto& e=f.part[tree.paths[x.parent].which].copy[x.index];
+                c.by[i]=&e;
+                enter(e,a,b,scale);
+            }
+        }
+        if(id.solid==solid)continue;
+        solid=id.solid;
+        const int part=tree.paths[id.path].which;
+        if(solid<0){
+            if(c.walk(part,a,b,scale,deep))return !c.deeper;
+            if(c.deeper)return false;
+        }else{
+            const Solid& s=f.part[part].solid[solid];
+            const unsigned hit=hits8(s,a,b,c.far,c.want&~c.shut);
+            c.shut|=hit;
+            if(hit||!c.over){
+                Body body;body.what=&s;body.deep=deep;
+                for(int i=0;i<deep;++i)body.by[i]=c.by[i];
+                if(hit)c.last=body;
+                if(c.count<MOST)c.found[c.count++]=body;
+                else c.over=true;
+            }
+            if(c.shut==c.want)return true;
+        }
+    }
+    return !c.over;
+}
+#endif
+
+template<class Search,class F>
+inline void disc8(const F& f,int root,const P& o,const Rays8& d,const V8& far,double r,
+                  Body& note,Body* found,int& count,unsigned& shut,bool& known,bool& over,bool& deeper){
+    shut=note.what?hits8(note,o,d,far,127):0;
+    known=shut==127;
+    count=0;over=deeper=false;
+    if(known)return;
+    Search c{f,far[0],far,127,shut};
+    c.found=found;
+    bool complete=false;
+#ifdef CIV_WIDE_512
+    if constexpr(Indexed<F>::value){
+        complete=area8(f,c,root,o,d,r);
+        if(!complete){
+            c.count=0;c.shut=shut;c.deeper=c.over=false;c.last.what=nullptr;
+        }
+    }
+#endif
+    if(!complete)c.walk(root,o,d,r,0);
+    if(c.last.what)note=c.last;
+    shut=c.shut;count=c.count;over=c.over;deeper=c.deeper;
+}

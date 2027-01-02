@@ -125,8 +125,8 @@ inline unsigned tree8(const civ::Tree& t,const Rays8& o,const Rays8& d,const V8&
 struct Doors {
     static unsigned tree(const civ::Tree& t,const Rays8& o,const Rays8& d,const V8& far,unsigned want){return tree8(t,o,d,far,want);}
     static void disc(const Forest& f,int root,const P& o,const Rays8& d,const V8& far,double r,Body& note,Body* found,int& count,unsigned& shut,bool& known,bool& over,bool& deeper){
-        shut=note.what?hits8(note,o,d,far,127):0;known=shut==127;count=0;over=deeper=false;if(known)return;
-        Disc c{f,far[0],far,127,shut};c.found=found;c.walk(root,o,d,r,0);if(c.last.what)note=c.last;shut=c.shut;count=c.count;over=c.over;deeper=c.deeper;}
+        disc8<Disc>(f,root,o,d,far,r,note,found,count,shut,known,over,deeper);
+    }
     // A lamp of any shape: ray 0 is the middle of the cone and need not be asked itself (want); far0: the longest way of all, also of rays asked afterwards; r: the cone's radius at the lamp
     static void soft(const Forest& f,int root,const P& o,const Rays8& d,const V8& far,double far0,double r,unsigned want,Body& note,Body* found,int& count,unsigned& shut,bool& over,bool& deeper){
         count=0;over=deeper=false;shut=note.what?hits8(note,o,d,far,want):0;if(shut==want)return;      // every ray blocked by what blocked it last: nothing more is asked of this lamp

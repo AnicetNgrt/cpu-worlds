@@ -282,6 +282,65 @@ struct Spatial {
         return upper.capacity()*sizeof(Upper)+nodes.capacity()*sizeof(Wide16)+refs.capacity()*sizeof(Object)+paths.capacity()*sizeof(Path);
     }
 
+    // The eye, hard shadows and the centre of an area light all use the
+    // same conservative slab test. Inflate the slabs for a finite source.
+    struct Range {
+        __m512 on[3],of[3],in[3],least;
+        int near_[3];
+        Range(P o,P d,double from,double extra=1e-30){
+            least=_mm512_set1_ps(float(from)*.999999f);
+            const double od[3]={o.x,o.y,o.z},dd[3]={d.x,d.y,d.z};
+            for(int k=0;k<3;++k){
+                const double e=std::abs(dd[k])<1e-14?1e-14:dd[k],room=std::abs(od[k])*3e-7+extra;
+                const bool neg=e<0;near_[k]=neg?k+3:k;
+                in[k]=_mm512_set1_ps(float(1/e));
+                on[k]=_mm512_set1_ps(float(neg?od[k]-room:od[k]+room));
+                of[k]=_mm512_set1_ps(float(neg?od[k]+room:od[k]-room));
+            }
+        }
+        template<class N> unsigned select(const N& w,float far,__m512& a)const{
+            const auto read=[&](int k,int at){
+                if constexpr(std::is_same_v<N,Upper>)return _mm512_load_ps(w.side[at]);
+                else{
+                    __m512 values=_mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)w.side[at])));
+                    return _mm512_add_ps(_mm512_set1_ps(w.origin[k]),_mm512_mul_ps(_mm512_set1_ps(w.step[k]),values));
+                }
+            };
+            const auto lo=[&](int k){return _mm512_mul_ps(_mm512_sub_ps(read(k,near_[k]),on[k]),in[k]);};
+            const auto hi=[&](int k){return _mm512_mul_ps(_mm512_sub_ps(read(k,2*k+3-near_[k]),of[k]),in[k]);};
+            const __m512 less=_mm512_set1_ps(.9999994f),more=_mm512_set1_ps(1.0000006f);
+            a=_mm512_max_ps(_mm512_mul_ps(_mm512_max_ps(_mm512_max_ps(lo(0),lo(1)),lo(2)),less),least);
+            const __m512 b=_mm512_min_ps(_mm512_mul_ps(_mm512_min_ps(_mm512_min_ps(hi(0),hi(1)),hi(2)),more),_mm512_set1_ps(far));
+            return unsigned(_mm512_cmp_ps_mask(a,b,_CMP_LE_OQ))&((1u<<w.count)-1u);
+        }
+        template<class N> void append(const N& w,float far,int* stack,int& n)const{
+            __m512 a;
+            const unsigned mask=select(w,far,a);
+            if(!mask)return;
+            _mm512_mask_compressstoreu_epi32(stack+n,__mmask16(mask),_mm512_loadu_si512(w.child));
+            n+=__builtin_popcount(mask);
+        }
+    };
+    // Visit every placement in the swept radius. The lighting code needs
+    // the whole list again if only part of the light is in shadow.
+    struct Sweep {
+        const Spatial& tree;
+        Range range;
+        float far;
+        int stack[512],n=1;
+        Sweep(const Spatial& t,P o,P d,double radius,double distance):
+            tree(t),range(o,d,0,radius*1.00001+1e-5),far(float(distance)*1.000001f){stack[0]=t.entry;}
+        bool next(Object& id){
+            while(n){
+                const int i=stack[--n];
+                if(i<0){id=tree.refs[~i];return true;}
+                if(i>=upperTag)range.append(tree.upper[i-upperTag],far,stack,n);
+                else range.append(tree.nodes[i],far,stack,n);
+            }
+            return false;
+        }
+    };
+
     template<bool Any,class Contact> bool shoot(const Forest& f,const Ray& r,Contact& h)const{
         // Equal depths can belong to distinct copies. Only the original order of
         // the part hierarchy decides those ties, so go back to it in that case.
@@ -292,16 +351,7 @@ struct Spatial {
             const auto proj=[&](P x){return P{x.dot(loc.u)/loc.sx,x.dot(loc.v)/loc.sy,x.dot(loc.w)/loc.sz};};
             o=proj(o-loc.at);d=proj(d);
         }
-        const double od[3]={o.x,o.y,o.z},dd[3]={d.x,d.y,d.z};
-        __m512 on[3],of[3],in[3];int near_[3];
-        for(int k=0;k<3;++k){
-            const double e=std::abs(dd[k])<1e-14?1e-14:dd[k],room=std::abs(od[k])*3e-7+1e-30;
-            const bool neg=e<0;near_[k]=neg?k+3:k;
-            in[k]=_mm512_set1_ps(float(1/e));
-            on[k]=_mm512_set1_ps(float(neg?od[k]-room:od[k]+room));
-            of[k]=_mm512_set1_ps(float(neg?od[k]+room:od[k]-room));
-        }
-        const __m512 least=_mm512_set1_ps(float(r.from)*.999999f),less=_mm512_set1_ps(.9999994f),more=_mm512_set1_ps(1.0000006f);
+        const Range range(o,d,r.from);
         struct Pending{int i;float t;};
         // At each level at most 15 siblings wait. The builder checks this bound.
         std::conditional_t<Any,int,Pending> st[512];int n=0;bool found=false;
@@ -316,18 +366,12 @@ struct Spatial {
                 index=next.i;
             }
             if(index>=0){
-                const auto visit=[&](const auto& w,const auto& read){
-                    const auto lo=[&](int k){return _mm512_mul_ps(_mm512_sub_ps(read(k,near_[k]),on[k]),in[k]);};
-                    const auto hi=[&](int k){return _mm512_mul_ps(_mm512_sub_ps(read(k,near_[k]>2?near_[k]-3:near_[k]+3),of[k]),in[k]);};
-                    const __m512 a=_mm512_max_ps(_mm512_mul_ps(_mm512_max_ps(_mm512_max_ps(lo(0),lo(1)),lo(2)),less),least);
-                    const __m512 b=_mm512_min_ps(_mm512_mul_ps(_mm512_min_ps(_mm512_min_ps(hi(0),hi(1)),hi(2)),more),_mm512_set1_ps(far_));
-                    unsigned mask=unsigned(_mm512_cmp_ps_mask(a,b,_CMP_LE_OQ))&((1u<<w.count)-1u);
-                    if(!mask)return;
-                    if constexpr(Any){
-                        const auto choices=_mm512_loadu_si512(w.child);
-                        _mm512_mask_compressstoreu_epi32(st+n,__mmask16(mask),choices);
-                        n+=__builtin_popcount(mask);
-                    }else{
+                const auto visit=[&](const auto& w){
+                    if constexpr(Any)range.append(w,far_,st,n);
+                    else{
+                        __m512 a;
+                        unsigned mask=range.select(w,far_,a);
+                        if(!mask)return;
                         const int start=n;
                         alignas(64) float at[16];_mm512_store_ps(at,a);
                         while(mask){
@@ -338,17 +382,8 @@ struct Spatial {
                         }
                     }
                 };
-                if(index>=upperTag){
-                    const auto& w=upper[size_t(index-upperTag)];
-                    visit(w,[&](int,int at){return _mm512_load_ps(w.side[at]);});
-                }else{
-                    const auto& w=nodes[size_t(index)];
-                    const auto read=[&](int k,int at){
-                        __m512 values=_mm512_cvtepi32_ps(_mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)w.side[at])));
-                        return _mm512_add_ps(_mm512_set1_ps(w.origin[k]),_mm512_mul_ps(_mm512_set1_ps(w.step[k]),values));
-                    };
-                    visit(w,read);
-                }
+                if(index>=upperTag)visit(upper[size_t(index-upperTag)]);
+                else visit(nodes[size_t(index)]);
                 continue;
             }
             const auto idx=refs[size_t(~index)];
