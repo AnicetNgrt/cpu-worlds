@@ -413,7 +413,7 @@ inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,
                 }
             }
         }
-        apertureSum.cover(c,mask(alpha,hit));
+        apertureSum.cover(c,mask(alpha,hit),-sel(wide,q,contact.up),plateX,plateY);
         trans=apertureSum.clear();
         depth=sel(alpha>.5f,surface,depth);
     }

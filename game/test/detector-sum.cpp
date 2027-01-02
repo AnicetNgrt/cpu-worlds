@@ -28,7 +28,7 @@ int main(){
             }
             if(layer==12)aperture.background(c);
             else if(layer%3==2)aperture.emit(c);
-            else aperture.cover(c,opacity);
+            else aperture.attenuate(c,opacity);
         }
         V response=aperture.read();
         for(int i=0;i<16;i++){
@@ -36,6 +36,27 @@ int main(){
             assert(std::abs(response.x.v[i]-std::sqrt(power[i]))<2.e-6*std::sqrt(power[i]));
             assert(response.y.v[i]==.5f*response.x.v[i]);
             assert(response.z.v[i]==.125f*response.x.v[i]);
+            ++samples;
+        }
+    }
+    // A second silhouette behind an opaque coincident one contributes
+    // nothing. Reversing it fills the hole. Orthogonal cuts share a quarter.
+    for(int k=1;k<16;k++)for(int j=1;j<16;j++)for(int m=0;m<3;m++){
+        const float a=k/16.f,b=j/16.f;
+        Detector aperture;
+        aperture.project({V(.25f),F(.5f)},a,F(1.f),F(0.f));
+        aperture.project({V(1.f),F(0.f)},b,F(m==0?1.f:m==1?-1.f:0.f),F(m==2?1.f:0.f));
+        const double joint=m==0?std::min(a,b):m==1?std::max(0.f,a+b-1.f):a*b;
+        const double open=1.-.5*a-b+.5*joint;
+        assert(std::abs(aperture.clear().v[0]-open)<1e-6);
+        aperture.emit(V(.5f));
+        aperture.attenuate(V(2.f),.25f);
+        aperture.project({V(.5f),F(0.f)},a,F(1.f),F(0.f));
+        aperture.background(V(1.f));
+        const double power=.25*a+b-.5*joint+(1.25+.75)*open-.5*.75*.5*(a-joint);
+        const auto result=aperture.read();
+        for(int i=0;i<16;i++){
+            assert(std::abs(result.z.v[i]-std::sqrt(power))<1e-6);
             ++samples;
         }
     }
