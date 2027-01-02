@@ -17,6 +17,7 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/SourceMgr.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
 #include <zstd.h>
 #include <fstream>
@@ -181,6 +182,7 @@ struct Program {
     MapVector<Constant*, unsigned> globals;
     std::unordered_map<Constant*, Door> constants;
     std::vector<std::pair<S, GlobalVariable*>> threads;
+    Function* barrier = nullptr;
 
     Program(Module& m, S dir, S base) : m(m), c(m.getContext()), dl(m.getDataLayout()), dir(dir + "/"), base(base) {}
     S number(const char* kind, U n) { S s = str(n); return kind + base + S(s.size() < 5 ? 5 - s.size() : 0, '0') + s; }
@@ -359,6 +361,7 @@ struct Program {
         Door d = door(n.door, shape(f->getReturnType()), args);
         active = f;
         auto* nf = declare(d);
+        if (barrier) f->setPersonalityFn(barrier);
         IRBuilder<> b(BasicBlock::Create(c, "", f));
         std::vector<Value*> pieces, in;
         Value* room = nullptr;
@@ -379,6 +382,15 @@ struct Program {
     }
     void run();
 };
+
+// Ends the program as an exception does that nobody catches.
+static void ending(IRBuilder<>& b, Value* exception) {
+    auto& m = *b.GetInsertBlock()->getModule();
+    auto* p = b.getPtrTy();
+    b.CreateCall(m.getOrInsertFunction("__cxa_begin_catch", FunctionType::get(p, {p}, false)), {exception});
+    b.CreateCall(m.getOrInsertFunction("_ZSt9terminatev", FunctionType::get(b.getVoidTy(), false)));
+    b.CreateUnreachable();
+}
 
 // Calls that the languages make among themselves, without the C calling convention.
 static bool direct(const CallBase* call, const Function* f) {
@@ -1060,14 +1072,14 @@ void Program::run() {
         m.setModuleInlineAsm("");
     }
     std::vector<Function*> own;
-    for (auto& f : m) if (!f.isDeclaration()) own.push_back(&f);
+    for (auto& f : m) if (!f.isDeclaration() && !f.hasFnAttribute("tries")) own.push_back(&f);
     for (auto& f : own) f = formatter(f);
     U number_ = 0;
     for (auto* f : own) {
         active = f;
         std::vector<InvokeInst*> inv;
         for (auto& bb : *f) if (auto* i = dyn_cast<InvokeInst>(bb.getTerminator())) inv.push_back(i);
-        for (auto* i : inv) changeToCall(i); // no C++ exceptions: they end the program
+        for (auto* i : inv) changeToCall(i); // see Catches: all other exceptions end the program
         removeUnreachableBlocks(*f);
         lanewise(*f);
         Native n;
@@ -1121,6 +1133,17 @@ void Program::run() {
         }
     }
     for (auto& [f, n] : native) { auto link = f->getLinkage(); auto vis = f->getVisibility(); auto* comdat = f->getComdat(); f->deleteBody(); f->setLinkage(link), f->setVisibility(vis), f->setComdat(comdat); }
+    // No other language runs the destructors on the way of an exception, so none may come past a function of the stream: whoever looks
+    // for its catch and arrives at a way into the stream ends the program, with the stack of the throw still there.
+    if (m.getFunction("__gxx_personality_v0")) {
+        Type *i32 = Type::getInt32Ty(c), *p = PointerType::getUnqual(c);
+        barrier = Function::Create(FunctionType::get(i32, {i32, i32, Type::getInt64Ty(c), p, p}, false), GlobalValue::InternalLinkage, number("pxq", 99999), m);
+        IRBuilder<> b(BasicBlock::Create(c, "", barrier));
+        auto *on = BasicBlock::Create(c, "", barrier), *end = BasicBlock::Create(c, "", barrier);
+        b.CreateCondBr(b.CreateIsNotNull(b.CreateAnd(barrier->getArg(1), 8)), on, end); // a thread that is asked to end is no exception
+        b.SetInsertPoint(on), b.CreateRet(b.getInt32(8));
+        b.SetInsertPoint(end), ending(b, barrier->getArg(3));
+    }
     for (auto& [f, n] : native) { f->setPersonalityFn(nullptr); if (n.outside) wrapper(f, n); else if (f->use_empty()) f->eraseFromParent(); else fatal("still used: " + f->getName()); }
     {
         // Where the data lies: one table, and for what belongs to this unit alone also its own name.
@@ -1158,6 +1181,140 @@ void Program::run() {
     raw_fd_ostream os(dir + "bridge.bc", ec, sys::fs::OF_None);
     WriteBitcodeToFile(m, os);
 }
+
+// Exceptions. A function that names what it catches (`catch (const std::bad_alloc&)`) expects it, as a store that finds its page full
+// by the throw. In such a function small functions that could throw are put where they are called, and each call out to C++ goes
+// through a function of the bridge that says what was thrown, by way of one place on the stack. What follows is plain code: the
+// destructors, the choice of the catch and the catch itself. All other exceptions end the program, and so does one from a function
+// that was too long for this.
+struct Catches {
+    Module& m; LLVMContext& c; S base;
+    unsigned next = 0;
+    std::map<const Function*, U> sizes;
+    std::map<const Value*, int> kinds;
+    std::set<Function*> copied;
+    static constexpr U much = 1000, endless = 1 << 30;
+
+    static bool throws(const CallBase& call) { auto* g = call.getCalledFunction(); return !call.doesNotThrow() && !(g && g->doesNotThrow()); }
+    static bool names(const LandingPadInst& l) { for (unsigned k = 0; k < l.getNumClauses(); ++k) if (l.isCatch(k) && !isa<ConstantPointerNull>(l.getClause(k))) return true; return false; }
+    static bool catches(const InvokeInst& i) { // and not only to end the program, as `noexcept` does
+        auto& l = *i.getLandingPadInst();
+        for (auto& o : *l.getParent()) if (auto* call = dyn_cast<CallInst>(&o)) if (auto* g = call->getCalledFunction(); g && g->getName() == "__clang_call_terminate") return false;
+        for (unsigned k = 0; k < l.getNumClauses(); ++k) if (l.isCatch(k)) return true;
+        return false;
+    }
+    int kind(const Value* type) { return kinds.try_emplace(type, int(kinds.size()) + 1).first->second; }
+    // How much it is with all that it calls and that could throw.
+    U size(const Function* f) {
+        if (auto it = sizes.find(f); it != sizes.end()) return it->second;
+        sizes[f] = endless; // it calls itself
+        U n = 0;
+        for (auto& i : instructions(*f)) {
+            ++n;
+            if (auto* call = dyn_cast<CallBase>(&i)) if (auto* g = call->getCalledFunction(); g && !g->isDeclaration() && throws(*call)) n += size(g);
+        }
+        return sizes[f] = std::min(n, endless);
+    }
+    static std::vector<InvokeInst*> calls(Function& f) {
+        std::vector<InvokeInst*> v;
+        for (auto& b : f) if (auto* i = dyn_cast<InvokeInst>(b.getTerminator())) if (throws(*i) && catches(*i)) v.push_back(i);
+        return v;
+    }
+    void shorten(Function& f) {
+        for (bool more = true; more;) {
+            more = false;
+            for (auto* i : calls(f)) {
+                auto* g = i->getCalledFunction();
+                if (!g || g->isDeclaration() || size(g) > much || g->getFnAttribute("target-features") != f.getFnAttribute("target-features")) continue;
+                InlineFunctionInfo how;
+                if (InlineFunction(*i, how).isSuccess()) { copied.insert(g), more = true; break; }
+            }
+        }
+    }
+    void outside(InvokeInst* i, Value* slot, StructType* thrown) {
+        auto& f = *i->getFunction();
+        std::vector<Value*> args(i->arg_begin(), i->arg_end());
+        const bool pointer = !i->getCalledFunction();
+        if (pointer) args.push_back(i->getCalledOperand());
+        args.push_back(slot);
+        std::vector<Type*> types;
+        for (auto* a : args) types.push_back(a->getType());
+        auto* w = Function::Create(FunctionType::get(i->getType(), types, false), GlobalValue::InternalLinkage, "pxq" + base + "_" + str(next++), m);
+        w->setPersonalityFn(f.getPersonalityFn()), w->addFnAttr("tries");
+        for (auto* a : {"target-features", "target-cpu", "tune-cpu", "min-legal-vector-width"}) if (f.hasFnAttribute(a)) w->addFnAttr(f.getFnAttribute(a));
+        auto *start = BasicBlock::Create(c, "", w), *good = BasicBlock::Create(c, "", w), *bad = BasicBlock::Create(c, "", w);
+        IRBuilder<> b(start);
+        auto* to = w->getArg(w->arg_size() - 1);
+        auto* call = cast<InvokeInst>(i->clone());
+        call->dropUnknownNonDebugMetadata(), call->setDebugLoc(DebugLoc());
+        for (unsigned k = 0; k < i->arg_size(); ++k) call->setArgOperand(k, w->getArg(k));
+        if (pointer) call->setCalledOperand(w->getArg(i->arg_size()));
+        call->setNormalDest(good), call->setUnwindDest(bad);
+        b.Insert(call);
+        b.SetInsertPoint(good);
+        b.CreateStore(ConstantPointerNull::get(b.getPtrTy()), to);
+        if (i->getType()->isVoidTy()) b.CreateRetVoid(); else b.CreateRet(call);
+        b.SetInsertPoint(bad);
+        auto* l = cast<LandingPadInst>(i->getLandingPadInst()->clone());
+        l->setDebugLoc(DebugLoc());
+        b.Insert(l);
+        // The number of a type is another one in every function of C++. Here it is the same in the whole file.
+        Value *own = b.CreateExtractValue(l, 1), *number = b.getInt32(0);
+        for (unsigned k = 0; k < l->getNumClauses(); ++k) if (auto* type = l->getClause(k); l->isCatch(k) && !isa<ConstantPointerNull>(type))
+            number = b.CreateSelect(b.CreateICmpEQ(own, b.CreateIntrinsic(Intrinsic::eh_typeid_for, {}, {type})), b.getInt32(kind(type)), number);
+        b.CreateStore(b.CreateExtractValue(l, 0), to);
+        b.CreateStore(number, b.CreateStructGEP(thrown, to, 1));
+        if (i->getType()->isVoidTy()) b.CreateRetVoid(); else b.CreateRet(Constant::getNullValue(i->getType()));
+
+        b.SetInsertPoint(i);
+        auto* now = b.CreateCall(w, args);
+        b.CreateCondBr(b.CreateIsNull(b.CreateLoad(b.getPtrTy(), slot)), i->getNormalDest(), i->getUnwindDest());
+        i->replaceAllUsesWith(now);
+        i->eraseFromParent();
+    }
+    void plain(Function& f) {
+        shorten(f);
+        IRBuilder<> b(&*f.getEntryBlock().getFirstInsertionPt());
+        auto* thrown = StructType::get(b.getPtrTy(), b.getInt32Ty());
+        auto* slot = b.CreateAlloca(thrown);
+        std::set<BasicBlock*> arrivals;
+        for (auto* i : calls(f)) {
+            auto* g = i->getCalledFunction();
+            if (i->isInlineAsm() || i->hasOperandBundles() || i->getFunctionType()->isVarArg() || (g && !g->isDeclaration())) continue;
+            arrivals.insert(i->getUnwindDest());
+            outside(i, slot, thrown);
+        }
+        std::vector<InvokeInst*> others;
+        for (auto& o : f) if (auto* i = dyn_cast<InvokeInst>(o.getTerminator())) others.push_back(i);
+        for (auto* i : others) changeToCall(i);
+        for (auto* o : arrivals) {
+            auto* l = o->getLandingPadInst();
+            b.SetInsertPoint(l);
+            Value* v = b.CreateInsertValue(PoisonValue::get(thrown), b.CreateLoad(b.getPtrTy(), slot), 0);
+            l->replaceAllUsesWith(b.CreateInsertValue(v, b.CreateLoad(b.getInt32Ty(), b.CreateStructGEP(thrown, slot, 1)), 1));
+            l->eraseFromParent();
+        }
+        removeUnreachableBlocks(f);
+        std::vector<Instruction*> ends;
+        for (auto& i : instructions(f)) if (isa<ResumeInst>(i) || (isa<IntrinsicInst>(i) && cast<IntrinsicInst>(i).getIntrinsicID() == Intrinsic::eh_typeid_for)) ends.push_back(&i);
+        for (auto* i : ends) {
+            b.SetInsertPoint(i);
+            if (isa<ResumeInst>(i)) ending(b, b.CreateExtractValue(i->getOperand(0), 0));
+            else i->replaceAllUsesWith(b.getInt32(kind(i->getOperand(0))));
+            i->eraseFromParent();
+        }
+    }
+    void run() {
+        std::vector<Function*> all;
+        for (auto& f : m) for (auto& b : f) if (auto* l = b.getLandingPadInst(); l && names(*l)) { all.push_back(&f); break; }
+        for (auto* f : all) plain(*f);
+        for (bool more = true; more;) {
+            more = false;
+            for (auto it = copied.begin(); it != copied.end();) if ((*it)->isDefTriviallyDead()) (*it)->eraseFromParent(), it = copied.erase(it), more = true; else ++it;
+        }
+        if (verifyModule(m, &errs())) fatal("the catches are not valid");
+    }
+};
 
 // What was found true by way of a loop that turns out false counts no more.
 static void unsure(std::map<Value*, bool>& sure) { for (auto it = sure.begin(); it != sure.end();) it = it->second ? sure.erase(it) : std::next(it); }
@@ -1319,6 +1476,7 @@ int main(int argc, char** argv) {
     if (m->getDataLayout().isBigEndian() || m->getDataLayout().getPointerSize() != 8) fatal("not a 64-bit machine");
     std::ifstream elsewhere(argv[4]);
     for (S name; std::getline(elsewhere, name);) if (auto* f = m->getFunction(name)) f->deleteBody(), f->setComdat(nullptr); // another file of the unit has the one that counts
+    Catches{*m, ctx, argv[3]}.run();
     for (auto& F : *m) Wide().run(F), Narrow().run(F);
     Program(*m, argv[2], argv[3]).run();
 }

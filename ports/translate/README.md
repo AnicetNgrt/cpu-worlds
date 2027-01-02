@@ -83,7 +83,9 @@ Lane by lane if the types have lanes. No contraction, no fast math, denormals st
 
 The scene has the stars and part of the sky twice, as assembly and as C++. The stream has the C++, so that no language gets this work for nothing.
 
-C++ exceptions end the program. Vectors are the source's own: clang's vectorizer and unroller are off, that is the language's work.
+A function that names what it catches, as `catch (const std::bad_alloc&)`, does so here too: a store finds out by a throw that its page is full. Each call from it to C++ then goes through a bridge function that says what was thrown, and the destructors and the catch are plain code of the stream. Small functions that it calls are put into it for this, see `Catches` in [`stream.cpp`](stream.cpp). All other C++ exceptions end the program where they are thrown, also those that only a `catch (...)` would hold, because no language runs the destructors on their way.
+
+Vectors are the source's own: clang's vectorizer and unroller are off, that is the language's work.
 
 g++ builds the scene of the C++ player, and clang makes the stream. Where C++ leaves the result open, the two differ. `translate.py` prints a `WARNING` with file and line where two arguments of one call throw the same dice, see [`dice.py`](dice.py). The repair belongs in the game: give each throw a name before the call, the rightmost first, as g++ does it.
 
