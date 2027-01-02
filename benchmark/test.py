@@ -530,4 +530,10 @@ line.tools(whole=[])
 line.tidy(base, [], set())
 assert os.listdir(f'{HOME}/right') == []
 
+# Every command whose answer the keeper reads as JSON has to print one: on 2 January one that printed nothing held up all checks
+with open(f'{HERE}/run') as f, open(f'{HERE}/line.py') as g:
+    parts = dict(re.findall(r"if do == '(\w+)':\n(.*?)(?=\n    (?:el|else))", g.read(), re.S))
+    for name in {*re.findall(r"\bline\((?:self\.)?private, '(\w+)'", f.read())}:
+        assert 'print(' in parts[name], f'line.py {name} says nothing'
+
 print('all rules hold')

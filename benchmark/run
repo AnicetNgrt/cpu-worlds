@@ -363,7 +363,7 @@ class Releases:
                     stop(private['BENCH_CHECK_VM'], 'cpp')
                 break
         if (whole := private.get('BENCH_WHOLE', '').split()) != self.whole:
-            line(private, 'whole', *whole)
+            boat('ssh', private['BENCH_VM'], 'python3 bench/source/benchmark/line.py ' + shlex.join(['whole', *whole]))  # it answers nothing
             self.whole = whole
         languages = languages_of(private)
         for c in checks:
