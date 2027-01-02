@@ -65,6 +65,7 @@ constexpr int count=sizeof kinds/sizeof*kinds,Glass=23,Lamp=24,Screen=25,Fabric=
 // The same numbers as hash() in stuff.mjs.
 template<class... A> double hash(A... a){unsigned h=2166136261u;((h^=unsigned(int(std::int64_t(std::floor(double(a))))),h*=16777619u,h^=h>>13),...);h=(h^h>>15)*2246822507u;return (h^h>>13)/4294967296.;}
 inline double frac(double x){return x-std::floor(x);}
+#include "civ-craft-emission.hpp"
 inline bool contactOn(){static const bool on=[]{const char* s=std::getenv("PERI_CIV_CONTACT");return s&&std::atoi(s)>0;}();return on;}
 inline thread_local bool shadowRay=false;
 inline bool fieldOn(){static const bool on=[]{const char* s=std::getenv("PERI_CIV_FIELD");return s&&std::atoi(s)>0;}();return on;}
@@ -301,8 +302,9 @@ public:
     // What the surface is made of at a point. px: width of a pixel there in metres (distance x angle), so detail goes by angle.
     Look look(const Seen& s,P world,double px,P ray=P{0,0,0})const{
         const Piece& q=piece[s.piece];const int laid=q.field<0&&q.shape==RoundBox&&s.ln.y>.9?q.along:0;const Kind& K=laid>0?paves[laid-1]:kinds[q.kind];Look o;o.normal=s.n;P c=q.tint;if(districtOn()&&(q.kind==1||q.kind==3||q.kind==4)&&q.shape==RoundBox&&std::abs(s.n.y)<.5&&q.h.y>.4&&q.h.y*std::max(q.h.x,q.h.z)>1.2){const P m=quarterAt(world).mean;const double old=.2126*c.x+.7152*c.y+.0722*c.z,k=std::clamp(.55+1.1*old,.7,1.25);c=mix(c,m*k,lit_opening::houseFront(2*std::max(q.h.x,q.h.z))?.22:.72);}double rough=K.rough,metal=K.metal;
-        if(q.kind==Lamp||q.kind==Screen){o.colour=q.kind==Lamp?P{.75,.72,.66}:P{.02,.025,.03};o.tint=q.tint;o.glow=q.glow;o.rough=K.rough;
-            if(q.kind==Screen){const double f=1-step(.3,1,px/.006),row=frac(s.local.y/.012)<.5&&hash(std::floor(s.local.x/.009),std::floor(s.local.y/.012),q.id&4095)>.45?1:0;o.glow*=mix(.3,row,f)*.4;}return o;}
+        if(emits(q)){o.colour=diffuser(q);o.tint=q.tint;o.glow=q.glow;o.rough=K.rough;
+            if(q.kind==Screen)o.glow*=display(q,s.local,px)*.4;
+            return o;}
         if(q.kind==20&&q.shape==RoundBox&&q.garden<0&&s.ln.y>.95&&(std::min(q.h.x,q.h.z)>4||q.field>=0)&&furrow()){const int use=q.field;      // furrow-patch.py
             const double g=double(q.id&4095),x=s.local.x+q.h.x,z=s.local.z+q.h.z,W=2*q.h.x,L=2*q.h.z;const auto F=[&](double w){return px<w*.3?1.:1-step(.3,1,px/w);};const auto wave=[&](double w,double k){const double v=F(w);return v>0?.5+v*(noise(x/w,z/w,g+k)-.5):.5;};
             // Plots: strips across the field, each cut into pieces of its own length.

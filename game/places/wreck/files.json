@@ -16,6 +16,7 @@
 "kit/civ/fleet/engine/circuit.hpp": "places/ships/kit/civ/fleet/engine/circuit.hpp",
 "kit/civ/fleet/engine/sheets.hpp": "places/ships/kit/civ/fleet/engine/sheets.hpp",
 "kit/civ/fleet/engine/craft-form.hpp": "places/wreck/kit/civ/fleet/engine/craft-form.hpp",
+"kit/civ/fleet/engine/civ-craft-emission.hpp": "scene/render/civ-craft-emission.hpp",
 "kit/civ/fleet/engine/craft.hpp": "places/wreck/kit/civ/fleet/engine/craft.hpp",
 "kit/civ/fleet/engine/crowd.hpp": "places/ships/kit/civ/fleet/engine/crowd.hpp",
 "kit/civ/fleet/engine/far-light.hpp": "cable/kit/civ/fleet/engine/far-light.hpp",

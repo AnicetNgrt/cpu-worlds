@@ -5,6 +5,7 @@
 // You give surface properties, never light. Light, both suns, sky, haze, film and shadows in both directions come from outside.
 // All functions are const and are called from several threads at once: no statics that change, no caches without a lock.
 #include "solid.hpp"
+#include "civ-fixture.hpp"
 #include <algorithm>
 #include <memory>
 #include <vector>
@@ -33,6 +34,9 @@ struct FormBulb {P at,glow,axis;double r=0,wide=0,area=0;int id=0;bool tube=fals
 struct FormWall {P at,out,across;double half[2]{0,0};int id=0;};
 struct FormLight {P at,light,across;double tall;};              // a lit opening: its middle; brightness times area, square to it; half its width as a vector, half its height
 struct Form {
+    // The local frame and the day state are the ones used by trace().
+    using Placement=::peri::civ::fixture::Placement<P>;
+    virtual void emitters(const Placement&,bool)const{}
     virtual void walls(std::vector<FormWall>& to)const{(void)to;}   // walls whose lit openings may be drawn as points when smaller than a pixel. Only for forms that never move
     virtual void lights(int id,P d,double hour,bool dark,std::vector<FormLight>& to)const{(void)id;(void)d;(void)hour;(void)dark;(void)to;}      // the lit openings of wall cell `id` as seen along d; to is added to
     virtual bool burns(int id,bool dark)const{(void)id;(void)dark;return true;}      // is lamp `id` on? dark: both suns are low
@@ -47,6 +51,16 @@ struct Form {
     // Nearest surface with from < t < far. pixel: width of one pixel per metre, so t*pixel is what a pixel covers there:
     // leave out, or better average, whatever is finer. o may lie inside the box or behind it. False: nothing hit, out untouched.
     virtual bool trace(P o,P d,double from,double far,double pixel,FormHit& out)const=0;
+    // Foreground ownership must also be retained on a dark contact. A
+    // form with no separate received-light channel can use its whole trace.
+    // A material probe consumes only t, flat, normal, spread and colour.
+    // Forms that also compute outgoing light can avoid that independent work.
+    virtual bool reflectance(P o,P d,double from,double far,double pixel,FormHit& out)const{
+        return trace(o,d,from,far,pixel,out);
+    }
+    virtual bool direct(P o,P d,double from,double far,double pixel,FormHit& out)const{
+        return trace(o,d,from,far,pixel,out);
+    }
     // Anything at all between from and far? Shadow rays; may be simpler than trace, but never larger or smaller to the eye.
     virtual bool blocks(P o,P d,double from,double far,double pixel)const{FormHit h;return trace(o,d,from,far,pixel,h);}
     // Thin layers along the ray, nearest first, at most `most`; returns how many. And the share of light let through between from and far, exactly 1 when free.

@@ -78,25 +78,14 @@ struct Standing final:civcity::Form {
         else{double asked=0,seen=0;P left=inRoom;for(int k=0;k<4;++k){const Best& t=room[k];if(t.i<0||!(t.w>2e-4))continue;const double own=t.w-room[4].w,part=std::max(0.,own/t.w);const bool sees=open(t);asked+=t.w;if(sees)seen+=t.w,sum=sum+t.l*part;left=left-t.l*part;}      // lamprest-patch.py
             if(asked>0)sum=sum+left*(seen/asked);}
         return sum+rest*(all>0?free/all:0);}
-    // Lamps of a giant from far away, see far-patch.py. Bunches keep the search short.
-    struct Bunch {P c;double r;std::vector<int> i;};std::vector<Bunch> bunches;
-    static bool farOn(){static const bool on=[]{const char* q=std::getenv("PERI_CIV_FARLOOK");return q&&std::atoi(q)>0;}();return on;}
-    static double farShare(double foot){const double q=std::clamp((foot-60)/80,0.,1.);return q*q*(3-2*q);}
-    void bunch(){static const bool points=[]{const char* q=std::getenv("PERI_CIV_POINTS");const char* e=std::getenv("PERI_CIV_POINTVIEW");return q&&std::atoi(q)>0&&!(e&&*e&&std::atoi(e)<=0);}();if(!farOn()||points)return;std::map<long long,std::vector<int>> by;for(size_t i=0;i<c.floods.size();++i){const P a=c.floods[i].at*(1/4000.);by[key(std::floor(a.x),std::floor(a.y),std::floor(a.z))].push_back(int(i));}
-        for(auto& q:by){P m{0,0,0};for(int i:q.second)m=m+c.floods[size_t(i)].at;m=m*(1./double(q.second.size()));double r=0;for(int i:q.second)r=std::max(r,(c.floods[size_t(i)].at-m).size());bunches.push_back({m,r,std::move(q.second)});}}
-    P beacons(P o,P d,double far,double pixel,double& where)const{
-        P sum{0,0,0};static const double gain=[]{const char* q=std::getenv("PERI_CIV_LAMPFAR");return q?std::atof(q):1.;}();
-        struct Known {const void* who=nullptr;P o{0,0,0};std::vector<signed char> free;};static thread_local Known known;      // whether the hull stands before a lamp: the same for every pixel of a picture
-        for(const Bunch& g:bunches){
-            const P m=g.c-o;const double a=m.dot(d),wide=g.r+2.5*pixel*std::max(0.,a+g.r);if(a+g.r<=0||m.dot(m)-a*a>wide*wide||pixel*(a+g.r)<=60)continue;
-            for(const int i:g.i){
-                const Flood& f=c.floods[size_t(i)];const P to=f.at-o;const double t=to.dot(d),w=pixel*t;if(t<=0||w<=60||far<t-1000-2*w)continue;const double r2=std::max(0.,to.dot(to)-t*t)/(w*w);if(r2>6.25)continue;
-                const P back=to*(-1/to.size());const double turned=f.flat?f.aim.dot(back):1;if(turned<=0)continue;
-                if(known.who!=this||known.o.x!=o.x||known.o.y!=o.y||known.o.z!=o.z){known.who=this;known.o=o;known.free.assign(c.floods.size(),-1);}
-                signed char& free=known.free[size_t(i)];if(free<0)free=!c.blocked(f.at+(f.flat?f.aim*(std::abs(f.h.dot(f.aim))+.05):back*(f.size*1.01)),back,1e-3,std::min(to.size(),2*(hi-lo).size()),-1);if(!free)continue;
-                sum=sum+f.power*(turned*farShare(w)*gain*M_PI/(w*w)*std::exp(-r2/.72)/2.262);where=std::min(where,t);}      // candela over the pixel's area; a spot .6 pixels wide, so it glides from pixel to pixel
+    // Keep indices, never directions or visibility from a previous eye.
+    std::vector<int> sources;
+    void emitters(const Placement& to,bool dark)const override{
+        for(int i:sources)if(burns(i,dark)){
+            const Piece& p=c.piece[size_t(i)];
+            publish(p,to,p.rows>=0?Wall::Most:0.);
         }
-        return sum;}
+    }
     // Far windows (civ-points): wall cells of the house fronts, and their lit openings by the same rule as in look().
     struct Cell_ {int piece;signed char axis,sign;float x,y,w,h;};std::vector<Cell_> cells_;
     static lit_opening::Front frontOf(const Piece& q,int axis,int sign,double hour,bool dark,bool all=false){const double h[3]={q.h.x,q.h.y,q.h.z};return {2*h[2-axis],2*h[1],lit_opening::mixed(std::uint64_t(q.front)*64+axis*2+(sign>0)),hour,dark,all};}
@@ -124,9 +113,11 @@ struct Standing final:civcity::Form {
             for(double k=0;k<nb;++k){const double x=x0+gap+(k+.5)*pw;if(x<w.x||x>=w.x+w.w)continue;
                 for(double j=std::max(0.,std::ceil(w.y/sh-.5));j<ns&&(j+.5)*sh<w.y+w.h;++j){const auto p=lit_opening::place(f,x,(j+.5)*sh);if(p.kind!=lit_opening::Window&&p.kind!=lit_opening::Loggia&&p.kind!=lit_opening::Stairs)continue;const auto r=lit_opening::behind(f,p);if(!r.on)continue;
                     const P t=lit_opening::tint<P>(r.tone),b=by[sortOf(p,r)]*nominal(r);const double left=x-p.x+(p.kind==lit_opening::Loggia?.16:0);to.push_back({atOf(q,w.axis,w.sign,left+(r.u0+r.u1)/2,j*sh+(r.v0+r.v1)/2),{b.x*t.x,b.y*t.y,b.z*t.z},q.f.out(w.axis==0?P{0,0,(r.u1-r.u0)/2}:P{(r.u1-r.u0)/2,0,0}),(r.v1-r.v0)/2});}}}}
-    explicit Standing(const std::string& file):c(Craft::load(file)){findCells();sortFloods();bunch();daylight();lo=c.low();hi=c.high();
-        for(size_t i=0;i<c.piece.size();++i){const Piece& p=c.piece[i];if(p.kind!=Lamp||p.shape!=Exact||p.s.kind!=civ::Cylinder||p.s.h.y<.12||p.s.h.x>.02)continue;
-            const double bright=.2126*p.tint.x+.7152*p.tint.y+.0722*p.tint.z;tubes.push_back({p.s.c-p.s.v*p.s.h.y,p.s.c+p.s.v*p.s.h.y,p.tint*(1/bright),p.s.h.x,int(i)});}
+    explicit Standing(const std::string& file):c(Craft::load(file)){findCells();sortFloods();daylight();lo=c.low();hi=c.high();
+        for(size_t i=0;i<c.piece.size();++i){const Piece& p=c.piece[i];
+            if(emits(p))sources.push_back(int(i));
+            if(!strip(p))continue;
+            const double bright=.2126*p.tint.x+.7152*p.tint.y+.0722*p.tint.z;if(bright>0)tubes.push_back({p.s.c-p.s.v*p.s.h.y,p.s.c+p.s.v*p.s.h.y,p.tint*(1/bright),p.s.h.x,int(i)});}
         // Which way the channel is open: the free directions round the middle of the tube.
         for(Tube& q:tubes){const P axis=(q.b-q.a).unit(),u=(std::abs(axis.y)<.9?P{0,1,0}:P{1,0,0}).cross(axis).unit(),v=axis.cross(u),m=(q.a+q.b)*.5;P sum{0,0,0};int free=0;
             for(int i=0;i<32;++i){const double w=(i+.5)*M_PI/16;const P d=u*std::cos(w)+v*std::sin(w);if(!c.blocked(m,d,q.r+.001,.05))sum=sum+d,++free;}
@@ -136,7 +127,6 @@ struct Standing final:civcity::Form {
         true;
     int veils(P o,P d,double from,double far,double pixel,civcity::FormVeil* out,int most)const override{
         Layer l[8];const int n=c.layers(o,d,from,far,pixel,l,std::min(most,8));for(int i=0;i<n;++i)out[i]={l[i].t,l[i].share,l[i].flat,l[i].colour,{0,0,0},l[i].rough,l[i].metal};
-        if(!bunches.empty()&&n<most&&civcity::lens.dark){double t=1e30;const P s=beacons(o,d,far,pixel,t);if(s.x+s.y+s.z>1e-7){constexpr double share=.004;out[n]={std::min(t,far*.99999),share,d*-1.,{0,0,0},s*(1/share),1,0};return n+1;}}
         return n;}
     double open(P o,P d,double from,double far)const override{return c.open(o,d,from,far);}
 #else
@@ -155,27 +145,55 @@ struct Standing final:civcity::Form {
         std::fprintf(stderr,"PERI_CIV lamps by day: %zu places looked at, %zu bodies and %zu of %zu lamps go out in daylight\n",known.size(),n,m,c.floods.size());}
     bool out(int i)const{return !dayPiece.empty()&&!civcity::lens.dark&&dayPiece[size_t(i)];}
     bool trace(P o,P d,double from,double far,double pixel,civcity::FormHit& out)const override{
+        return first<false>(o,d,from,far,pixel,out);
+    }
+    bool direct(P o,P d,double from,double far,double pixel,civcity::FormHit& out)const override{
+        return first<true>(o,d,from,far,pixel,out);
+    }
+    bool reflectance(P o,P d,double from,double far,double pixel,civcity::FormHit& out)const override{
+        return first<false,true>(o,d,from,far,pixel,out);
+    }
+    template<bool onlyEmitter,bool surface=false>
+    bool first(P o,P d,double from,double far,double pixel,civcity::FormHit& out)const{
         Seen s;s.t=far;if(!c.trace(o,d,from,s,false,Layered?pixel:-1))return false;
+        if constexpr(onlyEmitter){
+            const auto& p=c.piece[size_t(s.piece)];
+            if(!emits(p)||this->out(s.piece)){
+                out.t=s.t;
+                out.flat=out.normal=s.n;
+                out.glow={};
+                return true;
+            }
+        }
         const Look k=c.look(s,o+d*s.t,s.t*pixel/std::max(.15,std::abs(s.n.dot(d))),d);
-        out.t=s.t;out.flat=s.n;out.normal=k.normal;out.colour=k.colour*s.through;out.glow=mul(k.tint,k.colour)*((this->out(s.piece)?0:k.glow)*4*s.through)+k.light*s.through;out.opening=k.opening*s.through;out.room=k.room;out.rough=k.rough;out.metal=k.metal;out.spread=k.spread;out.out[0]=k.out[0];out.out[1]=k.out[1];out.wide=k.wide;glass(out,s,0);
+        out.t=s.t;out.flat=s.n;out.normal=k.normal;out.colour=k.colour*s.through;
+        out.spread=k.spread;
+        if constexpr(surface)return true;
+        out.glow=mul(k.tint,k.colour)*((this->out(s.piece)?0:k.glow)*4*s.through)+k.light*s.through;out.opening=k.opening*s.through;out.room=k.room;out.rough=k.rough;out.metal=k.metal;out.out[0]=k.out[0];out.out[1]=k.out[1];out.wide=k.wide;glass(out,s,0);
         out.bulb=0;if(const Piece& p=c.piece[size_t(s.piece)];bodyOf(p)){const P h=halfOf(p);out.bulb=std::max({h.x,h.y,h.z});}
-        if(!bunches.empty()&&civcity::lens.dark&&c.piece[s.piece].kind==Lamp)out.glow=out.glow*(1-farShare(s.t*pixel));      // counted as a point
         for(const Tube& q:tubes)if(q.piece==s.piece&&!this->out(s.piece))out.glow=q.tint*(candela(q)/(2*q.r*(q.b-q.a).size())/Unit*s.through);      // the tube looks as bright as it shines
-        if(pixel<.015&&c.piece[s.piece].kind!=Lamp)out.glow=out.glow+mul(k.colour,lit(o+d*s.t,s.n))*((1-.7*k.metal)*s.through);   // coarser rays only ask for bounced light
-        if(!c.floods.empty()&&pixel<.1&&c.piece[s.piece].kind!=Lamp)out.glow=out.glow+mul(k.colour,flood(o+d*s.t,k.normal.dot(s.n)>.2?k.normal:s.n,s.t*pixel))*((1-.7*k.metal)*s.through);
+        // A selected emitter contributes only its own outgoing light.
+        // Leave flood and bounce irradiance with the primary ray.
+        if constexpr(onlyEmitter)return true;
+        if(!tubes.empty()&&c.piece[s.piece].kind!=Lamp)out.glow=out.glow+mul(k.colour,lit(o+d*s.t,s.n))*((1-.7*k.metal)*s.through);
+        if(!c.floods.empty()&&c.piece[s.piece].kind!=Lamp)out.glow=out.glow+mul(k.colour,flood(o+d*s.t,k.normal.dot(s.n)>.2?k.normal:s.n,s.t*pixel))*((1-.7*k.metal)*s.through);
         return true;   // 4: a guess until the light agent sets it
     }
     bool litBox(P& a,P& b)const override{
         a={1e30,1e30,1e30};b=a*-1.;const auto add=[&](P p,double r){a={std::min(a.x,p.x-r),std::min(a.y,p.y-r),std::min(a.z,p.z-r)};b={std::max(b.x,p.x+r),std::max(b.y,p.y+r),std::max(b.z,p.z+r)};};
         for(const Flood& f:c.floods)add(f.at,f.reach);for(const Tube& q:tubes)add((q.a+q.b)*.5,4);return a.x<=b.x;}
-    P lamplight(P x,P n,double px,double angle)const override{                 // as in trace()
-        P sum{0,0,0};if(angle<.015)sum=sum+lit(x,n);if(!c.floods.empty()&&angle<.1)sum=sum+flood(x,n,px);return sum;}
+    P lamplight(P x,P n,double px,double)const override{
+        P sum{};
+        if(!tubes.empty())sum=sum+lit(x,n);
+        if(!c.floods.empty())sum=sum+flood(x,n,px);
+        return sum;
+    }
     static constexpr bool bodyOf(const Piece& p){return p.kind==Lamp&&(p.shape==RoundBox||p.shape==Exact);}
     static P halfOf(const Piece& p){return p.shape==RoundBox?p.h:p.s.h;}
     bool burns(int i,bool dark)const override{return dark||dayPiece.empty()||!dayPiece[size_t(i)];}
     void bulbs(std::vector<civcity::FormBulb>& to)const override{          // the same brightness as in trace()
         for(size_t i=0;i<c.piece.size();++i){const Piece& p=c.piece[i];if(!bodyOf(p))continue;const P h=halfOf(p);civcity::FormBulb b;b.at=p.mid;b.id=int(i);b.wide=std::max({h.x,h.y,h.z});
-            b.glow=mul(p.tint,P{.75,.72,.66})*(p.glow*4);for(const Tube& q:tubes)if(q.piece==int(i))b.glow=q.tint*(candela(q)/(2*q.r*(q.b-q.a).size())/Unit);
+            b.glow=mul(p.tint,diffuser(p))*(p.glow*4);for(const Tube& q:tubes)if(q.piece==int(i))b.glow=q.tint*(candela(q)/(2*q.r*(q.b-q.a).size())/Unit);
             b.tube=p.shape==Exact&&p.s.kind==civ::Cylinder&&h.y>4*h.x;b.r=p.shape==Exact&&p.s.kind==civ::Oval?b.wide:h.size();if(b.tube)b.axis=p.s.v*h.y;b.area=b.tube?M_PI*h.x*h.y:M_PI*b.r*b.r*1.0201;to.push_back(b);}}
     double shows(P o,P d,double from,double far,int id)const override{Seen s;s.t=far;return c.trace(o,d,from,s,false,Layered?0:-1)&&s.piece==id?s.t:1e30;}
     bool blocks(P o,P d,double from,double far,double)const override{return c.blocked(o,d,from,far,Layered?0:-1);}       // clear glass lets light pass

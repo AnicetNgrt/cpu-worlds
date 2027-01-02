@@ -437,12 +437,16 @@ static P lampsOnGuest(const View& v,P p,P m,double px,double angle){
     for(const auto& s:v.forms->shining){const Posed& q=v.forms->all[size_t(s.form)];const P a=q.into(p-q.at);if(!(a.x>=s.lo.x&&a.x<=s.hi.x&&a.y>=s.lo.y&&a.y<=s.hi.y&&a.z>=s.lo.z&&a.z<=s.hi.z))continue;
         civcity::lens={q.into(v.eye-q.at),1/v.scale,{q.into(v.sun[0]),q.into(v.sun[1])},v.hour,civcity::evening(v.sun[0].y,v.sun[1].y,v.hour),v.now};const GuestsOf hold(*v.forms,q);sum=sum+q.form->lamplight(a,q.into(m),px,angle);}
     return sum;}
-static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best){
+template<bool onlyEmitter=false>
+static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best,bool surface=false){
     bool any=false;const bool guests=guestLight()&&!v.forms->shining.empty();
     v.forms->walk(o,d,from,far,[&](const Posed& q){
         const P a=q.into(o-q.at),b=q.into(d);civcity::lens={q.into(v.eye-q.at),1/v.scale,{q.into(v.sun[0]),q.into(v.sun[1])},v.hour,civcity::evening(v.sun[0].y,v.sun[1].y,v.hour),v.now};FormHit h;
         const bool ship=guests&&shines(*v.forms,q);std::optional<GuestsOf> hold;if(ship)hold.emplace(*v.forms,q);
-        if(q.near(a,b,from,far)&&q.form->trace(a,b,from,far,pixel,h)&&h.t<far){far=h.t;best=h;best.guest=guests&&!ship;best.flat=q.back(h.flat);best.normal=q.back(h.normal);best.paneN=q.back(h.paneN);any=true;}
+        if(!q.near(a,b,from,far))return false;
+        const bool got=onlyEmitter?q.form->direct(a,b,from,far,pixel,h):
+            surface?q.form->reflectance(a,b,from,far,pixel,h):q.form->trace(a,b,from,far,pixel,h);
+        if(got&&h.t<far){far=h.t;best=h;best.guest=guests&&!ship;best.flat=q.back(h.flat);best.normal=q.back(h.normal);best.paneN=q.back(h.paneN);any=true;}
         return false;
     });
     return any;
@@ -632,7 +636,7 @@ static bool look(const View& v,double j1,double j2,P o_,P way,double far,double 
     struct Mark{bool was=civcity::waterRay;~Mark(){civcity::waterRay=was;}} mark;civcity::waterRay=shine!=nullptr;
     P on=o_,to=way,left{1,1,1};
     for(int turn=0;turn<3;++turn){
-        Found w;w.t=turn?40:far;FormHit g;const bool wall=v.hits(on,to,1e-3,w),body=!v.forms->empty()&&meet(v,on,to,1e-3,wall?w.t:turn?40:far,px_,g);
+        Found w;w.t=turn?40:far;FormHit g;const bool wall=v.hits(on,to,1e-3,w),body=!v.forms->empty()&&meet(v,on,to,1e-3,wall?w.t:turn?40:far,px_,g,shine==nullptr);
         if(!wall&&!body){if(!turn)return true;if(blocked(v,on+to*40,to,SkyRay-40))return false;P& to_=land&&to.y<0?*land:sky;to_=to_+left;return false;}
         if(!turn&&first)*first=body?g.t:w.t;
         P m=body?g.flat:w.n;if(m.dot(to)>0)m=m*-1.;Surface o;Drape veil_;bool thin_=false;const double run=body?g.t:w.t,wide=std::max(px_,.002)*(px_>.1||turn?1:run);
@@ -692,7 +696,7 @@ static const Wide::Small& smallAt(const View& v,Wide& k,int i,int j){
     return civ::radiance::sample(k,i,j,[&](Wide::Small& entry){
         static const bool lake=number("PERI_CIV_LAKEFIT",0)>0;
         const P way=(v.ahead+v.right*((i+.5-v.w*.5)/v.scale)+v.over*((j+.5-v.h*.5)/v.scale)).unit();Found h;h.t=longest();FormHit form;bool found=v.at.kit.lib.f.trace(v.at.root,v.eye,way,.02,h);P n=h.n;double t=h.t;
-        if(!v.forms->empty()&&meet(v,v.eye,way,.02,found?h.t:longest(),1/v.scale,form)){found=true;n=form.flat;t=form.t;if(lake&&v.what.town&&form.spread>=0)fitHead(v,i,j,form);}
+        if(!v.forms->empty()&&meet(v,v.eye,way,.02,found?h.t:longest(),1/v.scale,form,true)){found=true;n=form.flat;t=form.t;if(lake&&v.what.town&&form.spread>=0)fitHead(v,i,j,form);}
         if(!found)return;
         if(n.dot(way)>0)n=n*-1.;
         entry.hit(v.eye,v.eye+way*t,n);
@@ -714,7 +718,7 @@ static const GatheredSmall& gatheredAt(const View& v,int i,int j){
         Kept& k=*v.kept;const size_t at=size_t(j)*k.w+i;unsigned char none=0;
         if(k.state[at].compare_exchange_strong(none,1)){
             const P way=(v.ahead+v.right*((i+.5-v.w*.5)/v.scale)+v.over*((j+.5-v.h*.5)/v.scale)).unit();Found h;h.t=longest();FormHit form;bool found=v.at.kit.lib.f.trace(v.at.root,v.eye,way,.02,h);P n=h.n;double t=h.t;
-            if(!v.forms->empty()&&meet(v,v.eye,way,.02,found?h.t:longest(),1/v.scale,form)){found=true;n=form.flat;t=form.t;if(lake&&v.what.town&&form.spread>=0)fitHead(v,i,j,form);}
+            if(!v.forms->empty()&&meet(v,v.eye,way,.02,found?h.t:longest(),1/v.scale,form,true)){found=true;n=form.flat;t=form.t;if(lake&&v.what.town&&form.spread>=0)fitHead(v,i,j,form);}
             if(found){if(n.dot(way)>0)n=n*-1.;k.at[at].keep(gather(v,v.eye+way*t,n,(i&3)|(j&3)<<2));}
             k.state[at].store(2,std::memory_order_release);
         }else while(k.state[at].load(std::memory_order_acquire)!=2)std::this_thread::yield();      // the maker never waits for anybody
@@ -752,7 +756,7 @@ static Glint glints(const View& v,P d,P flat,P n,double t,double spread){
         const size_t at=size_t(j)*k.w+i;unsigned char none=0;
         if(k.drawn[at].compare_exchange_strong(none,1)){
             const P way=(v.ahead+v.right*((i+.5-v.w*.5)/v.scale)+v.over*((j+.5-v.h*.5)/v.scale)).unit();Found h;h.t=longest();FormHit form;const bool found=v.what.town&&v.at.kit.lib.f.trace(v.at.root,v.eye,way,.02,h);
-            if(!v.forms->empty()&&meet(v,v.eye,way,.02,found?h.t:longest(),1/v.scale,form)&&form.spread>=0)k.glint[at]=glint(v,way,form.flat.dot(way)>0?form.flat*-1.:form.flat,form.normal,form.t,form.spread,pix,(i&3)|(j&3)<<2);
+            if(!v.forms->empty()&&meet(v,v.eye,way,.02,found?h.t:longest(),1/v.scale,form,true)&&form.spread>=0)k.glint[at]=glint(v,way,form.flat.dot(way)>0?form.flat*-1.:form.flat,form.normal,form.t,form.spread,pix,(i&3)|(j&3)<<2);
             k.drawn[at].store(2,std::memory_order_release);
         }else while(k.drawn[at].load(std::memory_order_acquire)!=2)std::this_thread::yield();
         return k.glint[at];
@@ -943,7 +947,7 @@ static const Fit& fitAt(const View& v,int i,int j){                    // the ra
     if(f.made[in].compare_exchange_strong(none,1)){
         const P way=(v.ahead+v.right*((i+.5-v.w*.5)/v.scale)+v.over*((j+.5-v.h*.5)/v.scale)).unit();FormHit form;double end=longest();bool any=true;
         if(v.what.town&&v.open&&!v.kept->store){const bool wide64=skySets()==64;const Wide::Small* s_=wide64?&smallAt(v,v.kept->wide(),i,j):nullptr;const GatheredSmall* g_=wide64?nullptr:&gatheredAt(v,i,j);any=wide64?s_->any:g_->any;if(any)end=(wide64?P{s_->p[0],s_->p[1],s_->p[2]}:g_->p-v.eye).size()*(wide64?1+2e-7:1.)*(1+1e-9)+1e-6;}else{Found h;h.t=longest();if(v.what.town&&v.at.kit.lib.f.trace(v.at.root,v.eye,way,.02,h))end=h.t;}
-        bool wet=false;if(any&&f.known[in].load(std::memory_order_acquire)==2){const FitBlock::Head& w=f.head[in];form.normal=w.n;form.flat=w.flat;form.t=w.t;form.spread=w.spread;wet=true;}else wet=any&&!v.forms->empty()&&meet(v,v.eye,way,.02,end,1/v.scale,form)&&form.spread>=0;
+        bool wet=false;if(any&&f.known[in].load(std::memory_order_acquire)==2){const FitBlock::Head& w=f.head[in];form.normal=w.n;form.flat=w.flat;form.t=w.t;form.spread=w.spread;wet=true;}else wet=any&&!v.forms->empty()&&meet(v,v.eye,way,.02,end,1/v.scale,form,true)&&form.spread>=0;
         if(wet)send(v,way,form.flat.dot(way)>0?form.flat*-1.:form.flat,form.normal,form.t,form.spread,1/v.scale,(i&3)|(j&3)<<2,f.fit[in]);
         f.made[in].store(2,std::memory_order_release);
     }else while(f.made[in].load(std::memory_order_acquire)!=2)std::this_thread::yield();
@@ -1000,7 +1004,7 @@ static const peri::civ::AirTable* glowTable(const View& v){
             const double step=number("PERI_ROCK_GLOWSTEP",4),half=number("PERI_ROCK_GLOWHALF",number("PERI_PLACE_HALF",270));      // GLOWHALF: a place reaches further than its middle; the bow city was seen from 310 m and the first table ended at 270
             const double low=number("PERI_ROCK_GLOWLOW",-120),high=number("PERI_ROCK_GLOWHIGH",300),sky=high+600;      // metres under and over the origin in which surfaces are searched
             t=peri::civ::AirTable(13,8,step,step/2);
-            const auto first=[&](P o,P d,double far,P& n){Found f;f.t=far;const bool a=v.at.trace(o,d,1e-3,f);FormHit g;const bool b=!v.forms->empty()&&meet(v,o,d,1e-3,a?f.t:far,.2,g);if(b){n=g.flat;return g.t;}if(a){n=f.n;return f.t;}return 2*far+1;};
+            const auto first=[&](P o,P d,double far,P& n){Found f;f.t=far;const bool a=v.at.trace(o,d,1e-3,f);FormHit g;const bool b=!v.forms->empty()&&meet(v,o,d,1e-3,a?f.t:far,.2,g,true);if(b){n=g.flat;return g.t;}if(a){n=f.n;return f.t;}return 2*far+1;};
             std::vector<std::vector<P>> found(8);std::vector<std::thread> pool;const double every=2;const int m=int(half/every);
             for(int w=0;w<8;++w)pool.emplace_back([&,w]{const auto along=[&](P o,P d,double far){for(int q=0;q<24&&far>.5;++q){P n;const double at=first(o,d,far,n);if(at>far)return;found[size_t(w)].push_back(o+d*at);o=o+d*(at+.3);far-=at+.3;}};
                 for(int i=-m+w;i<=m;i+=8){for(int j=-m;j<=m;++j)along({i*every,high+120,j*every},{0,-1,0},high-low+280);
@@ -1010,7 +1014,7 @@ static const peri::civ::AirTable* glowTable(const View& v){
             // Neither the soil nor the inside of a rock is air: a height field is only met from outside, so from a point within, every way looked free and the lava shone out at the foot of the walls.
             // Within: a form lies above the point as seen from the sky, yet looking up from the point none is met. Under an overhang or a ship one is.
             const auto land=civ::rock::Record::open();const auto within=[&](P o){if(o.y<=lake.level(o.x,o.z)+.05||o.y<land.at(o.x,o.z)-.3)return true;if(v.forms->empty())return false;FormHit g;
-                return meet(v,{o.x,sky,o.z},{0,-1,0},1e-3,sky-o.y,.2,g)&&!meet(v,o,{0,1,0},1e-3,sky,.2,g);};
+                return meet(v,{o.x,sky,o.z},{0,-1,0},1e-3,sky-o.y,.2,g,true)&&!meet(v,o,{0,1,0},1e-3,sky,.2,g,true);};
             t.fill(8,[&](const double o[3],const double d[3],double far){if(within({o[0],o[1],o[2]}))return peri::civ::AirTable::Reach{.01,true};P n;const P to{d[0],d[1],d[2]};const double at=first({o[0],o[1],o[2]},to,far,n);return peri::civ::AirTable::Reach{at,at<=far&&n.dot(to)>0};},
                 [&](const double o[3],float* out){for(int k=0;k<13;++k){double a,part;const P d=bundle(k,a,part);const double e[3]={d.x,d.y,d.z};float w[3];double far;lake.below(o,e,w,far);out[k]=float(freeShare(v,{o[0],o[1],o[2]},d,a,w[0]+w[1]+w[2]>0?far:150,16,k));}});
             const bool kept=t.save(to,townMark(v));std::fprintf(stderr,"PERI_ROCK lava light: %zu surface points, %zu blocks, %.1f MB, searched %.1f s, made %.1f s in all, %s\n",many,t.blocks(),t.bytes()/1e6,searched,since(),kept?"saved":"NOT SAVED");return true;}
@@ -1112,7 +1116,7 @@ static unsigned traceFixture(const View& v,const Rays& r_,int lanes,Hits& out){
                 Found g;g.t=longest();const bool rock=v.at.hollows.rock(v.eye,d,double(r.far[i]),g,true);Found b;b.t=rock?g.t:double(r.far[i])+hall->front+hall->deep;
                 if(f.trace(v.at.root,v.eye,d,std::max(.02,r.far[i]-.05),b)){h=b;found=true;}else if(rock){h=g;found=true;}else hall=nullptr;
             }
-            if(!v.forms->empty()&&meet(v,v.eye,d,.02,found?h.t:under?0.:double(r.far[i]),r.pixel[i],form)){own=found=true;lift=0;if(form.t<r.far[i])hall=nullptr;h.t=form.t;h.n=form.flat;}}
+            if(!v.forms->empty()&&meet<emissionOnly>(v,v.eye,d,.02,found?h.t:under?0.:double(r.far[i]),r.pixel[i],form)){own=found=true;lift=0;if(form.t<r.far[i])hall=nullptr;h.t=form.t;h.n=form.flat;}}
         if constexpr(emissionOnly)
             if(!found||(own?!peri::civ::fixture::radiant(form):h.mat!=Lamp))continue;
         if(!found)continue;
@@ -1375,6 +1379,12 @@ unsigned traceEmission(const View& v,const Rays& r,int lanes,Hits& out){
     return traceFixture<true>(v,r,lanes,out);
 }
 int emitterBounds(const View& v,void* context,void(*const& visit)(void*,const double*)){
+    if(v.forms){
+        const bool night=civcity::evening(v.sun[0].y,v.sun[1].y,v.hour);
+        for(const auto& q:v.forms->all){
+            q.form->emitters({context,visit,q.at,q.back({1,0,0}),q.back({0,1,0}),q.back({0,0,1})},night);
+        }
+    }
     if(!v.what.town)return 0;
     const auto& crowd=*v.forms;
     const bool possible=dark(v);
