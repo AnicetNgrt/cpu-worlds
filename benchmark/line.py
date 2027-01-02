@@ -329,7 +329,9 @@ def check(job):
     for name in sorted(os.listdir(f'{HOME}/views')) if os.path.isdir(f'{HOME}/views') else ():
         with open(f'{HOME}/views/{name}', 'rb') as f:
             track = put_data(f.read(), 'tracks')
-        db.execute('insert into run(flight, language, n, key, program, track, towns) values(?,?,?,?,?,?,?)', (name, 'check', id, key_of(job['program'], job['program'], track), job['program'], track, ''))
+        key = key_of(job['program'], job['program'], track)
+        before = db.execute("select 1 from result where flight=? and language='check' and key=? limit 1", (name, key)).fetchone()  # as above, but of these no pictures are kept
+        db.execute('insert into run(flight, language, n, key, program, track, towns, state) values(?,?,?,?,?,?,?,?)', (name, 'check', id, key, job['program'], track, '', 'done' if before else 'waiting'))
     for flight, times in job.get('more', {}).items():
         track, towns = flights[flight]
         for k in range(1, times + 1):

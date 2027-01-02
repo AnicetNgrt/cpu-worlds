@@ -221,6 +221,9 @@ db.execute("update run set state='done', towns='' where language='check'")
 open(f'{HOME}/towns', 'w').close()
 check('c')
 assert len([fly(f'c{i}') for i in range(6)]) == 6 and (found('c')['flown'], found('c')['of'], found('c')['passed']) == (6, 6, True), 'the views count in a check'
+line.check({'commit': 'same', 'committed': 1, 'code': 'same', 'program': sha('c'), 'asked': time.time(), 'maps': [], 'against': 'none', 'trial': False})
+assert {r[0] for r in db.execute("select state from run where language='check' and n=(select id from version where name='same') and flight like 'views%'")} == {'done'}, 'the very same program does not draw them again'
+db.execute("update run set state='done' where language='check'")
 check('d')
 while found('d')['passed'] is None:
     assert fly(f'd{time.time()}', lambda flight: {'error': 'a view without numbers was drawn'} if flight == 'views-3' else {'marks': ['1'], 'pictures': 30}), 'somebody flies what is left'
