@@ -34,6 +34,10 @@ struct Spatial {
     struct Object {int path,solid;}; // -1 traces the whole part at this path
     template<class T,class=void> struct Crew:std::false_type {};
     template<class T> struct Crew<T,std::void_t<decltype(T::crew)>>:std::true_type {};
+    // A named part keeps its drawing key through reordering. Older models
+    // use zero-based solid indices and one-based copy indices.
+    template<class Item> static auto label(const Item& item,unsigned,int)->decltype(item.name){return item.name;}
+    template<class Item> static unsigned label(const Item&,unsigned id,long){return id;}
     struct Bounds {
         float a[3]{1e30f,1e30f,1e30f},b[3]{-1e30f,-1e30f,-1e30f};
         void take(const Bounds& q){
@@ -327,14 +331,14 @@ struct Spatial {
                     --begin;
                     if constexpr(!Any){
                         const auto& e=f.part[base].copy.front();
-                        k=(k^e.seed)*2654435761u+e.name;
+                        k=(k^e.seed)*2654435761u+label(e,1,0);
                         keys[begin]=k;
                     }
                 }
                 for(int i=begin;i-->0;){
                     const auto x=paths[route[i]];const Copy& e=f.part[paths[x.parent].which].copy[x.index];const P r0=s-e.at;
                     s={r0.dot(e.u)/e.sx,r0.dot(e.v)/e.sy,r0.dot(e.w)/e.sz};v={v.dot(e.u)/e.sx,v.dot(e.v)/e.sy,v.dot(e.w)/e.sz};
-                    if constexpr(!Any){k=(k^e.seed)*2654435761u+e.name;keys[i]=k;}
+                    if constexpr(!Any){k=(k^e.seed)*2654435761u+label(e,unsigned(x.index+1),0);keys[i]=k;}
                 }
             }
             // Admit an equal distance to detect ties across paths and
@@ -370,7 +374,7 @@ struct Spatial {
                 winning=cached;
                 unsigned key=keys[0];
                 h.t=t;h.n=m;h.mat=obj.mat;h.house=0;h.size=std::max({obj.h.x,obj.h.y,obj.h.z});
-                h.key=obj.mat==Sheet||obj.mat==Ashlar||obj.mat==Lime?key:key*31u+obj.name;
+                h.key=obj.mat==Sheet||obj.mat==Ashlar||obj.mat==Lime?key:key*31u+label(obj,unsigned(idx.solid),0);
                 h.local=s+v*t;h.what=&obj;h.ld=v;h.owner=key;h.ln=m;
                 if constexpr(Crew<Contact>::value)h.crew=0;
                 h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};

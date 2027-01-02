@@ -1,4 +1,6 @@
 #pragma once
+#include <memory>
+#include <type_traits>
 #include <algorithm>
 #include <atomic>
 #include <thread>
@@ -89,7 +91,14 @@ template<class E=Eight> struct Down {
         while(n){const int i=st[--n];if(i<0){node=&q.wide[size_t((~i)>>3)];slot=(~i)&7;const int is=~node->child[slot];a=is>>2;end=a+(is&3)+1;return true;}open(i,255);}return false;}
 };
 #endif
+struct Spatial;
 struct Forest {
+    std::shared_ptr<const Spatial> spatial;
+    int compiled=-1;
+    void compile(int which);
+    size_t indexBytes()const;
+    bool accelerate(int which,P o,P d,double from,Found& h,bool any,unsigned key)const;
+
     std::vector<Part> part;static inline bool bare=false;               // bare: leave out the stand-in leaves; the beds stay for real plants
     int add(Part p){if(bare)p.solid.erase(std::remove_if(p.solid.begin(),p.solid.end(),[](const Solid& s){return s.mat==Leaf;}),p.solid.end());finish(p);part.push_back(std::move(p));return int(part.size())-1;}
     Box3 bounds(const Copy& c)const{
@@ -245,6 +254,19 @@ struct Forest {
     }
     bool trace(int which,P o,P d,double from,Found& h,bool any=false,unsigned key=1,const Way* up=nullptr)const{
 #ifdef __AVX2__
+        if(which==compiled&&!any&&!up&&!h.hit&&!h.what&&from>=0&&h.t>from)return accelerate(which,o,d,from,h,false,key);
+#endif
+        return traceBase(which,o,d,from,h,any,key,up);
+    }
+    bool blocks(int which,P o,P d,double from,double far)const{
+        Found h;h.t=far;
+#ifdef __AVX2__
+        if(which==compiled&&from>=0&&far>from)return accelerate(which,o,d,from,h,true,1);
+#endif
+        return traceBase(which,o,d,from,h,true);
+    }
+    bool traceBase(int which,P o,P d,double from,Found& h,bool any=false,unsigned key=1,const Way* up=nullptr)const{
+#ifdef __AVX2__
         if(const Part& w=part[size_t(which)];!w.wide.empty())return !beside(w.box,o,d,from,h.t)&&trace8(w,which,o,d,from,h,any,key,up);
 #endif
         (void)up;
@@ -276,6 +298,8 @@ struct Forest {
     double stored(int which)const{return double(part[which].solid.size()+part[which].copy.size());}
     double shown(int which)const{double n=double(part[which].solid.size());for(const auto& c:part[which].copy)n+=shown(c.part);return n;}
 };
+#include "spatial.hpp"
+
 struct Build:Kit {                                             // a kit that also places copies
     std::vector<Copy> copies;std::vector<Bed> beds;
     static inline int grove=-1,shrubs=-1;                         // previews only: a sketch of plants on the beds, never stored or counted

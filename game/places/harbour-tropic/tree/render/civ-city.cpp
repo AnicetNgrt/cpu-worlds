@@ -129,6 +129,12 @@ struct Place {
         const bool hit=kit.lib.f.trace(root,o,d,from,h,any);if(hollows.empty()||(hit&&any))return hit;
         Found g;g.t=h.t;if(!hollows.rock(o,d,from,g))return hit;h=g;return true;
     }
+    bool occludes(P o,P d,double from,double far)const{
+        if(kit.lib.f.blocks(root,o,d,from,far))return true;
+        if(hollows.empty())return false;
+        Found h;h.t=far;
+        return hollows.rock(o,d,from,h);
+    }
     std::unordered_map<int,char> beneath;                               // of these: the longer ones 3 cm lower, seen only in the wedge at a bend
     struct Paved {way::Ground g;double phase=0;int as=-1;};              // phase: makes `along` count from the start of the way, whatever the picture's middle; as: a wedge between two pieces wears the pattern of this one
     std::unordered_map<int,Paved> grounds;                        // paving: solid of the town's own part -> its way
@@ -382,10 +388,12 @@ struct Place {
         for(const Post& q:posts)streetLamp(all,q.at,q.to,q.high,q.post);
         if(const char* q=std::getenv("PERI_SEA_EYE"))std::sscanf(q,"%lf:%lf:%lf",&seaEye.x,&seaEye.y,&seaEye.z);else if(seaCity)seaEye={5593755.578137,6092246.799845,-5634747.040724};      // the square of the arrival island (record.txt, seed 1): the same for every player and every machine, not where the first camera stood
         seaEye=inside(seaEye-origin);const auto since=[&]{return std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();};
-        const double t0=since();root=kit.lib.f.add(all.take());const double t1=since();shut.make(kit,root);const double t2=since();markLamps();const double t3=since();lampsOf(root,{0,0,0},{1,0,0},{0,1,0},{0,0,1});if(!bulbs.empty()&&!seaCity)twig(0,int(bulbs.size()));const double t4=since();if(seaPart>=0&&number("PERI_CIV_THIN",0)){auto bars=std::make_shared<ThinBars>(kit.lib.f.part[size_t(seaPart)].solid);std::fprintf(stderr,"PERI_CIV: %zu pieces of round bar that keep their line from afar\n",bars->bar.size());thin=std::move(bars);}box=kit.lib.f.part[root].box;
+        const double t0=since();root=kit.lib.f.add(all.take());
+        kit.lib.f.compile(root);
+        const double t1=since();shut.make(kit,root);const double t2=since();markLamps();const double t3=since();lampsOf(root,{0,0,0},{1,0,0},{0,1,0},{0,0,1});if(!bulbs.empty()&&!seaCity)twig(0,int(bulbs.size()));const double t4=since();if(seaPart>=0&&number("PERI_CIV_THIN",0)){auto bars=std::make_shared<ThinBars>(kit.lib.f.part[size_t(seaPart)].solid);std::fprintf(stderr,"PERI_CIV: %zu pieces of round bar that keep their line from afar\n",bars->bar.size());thin=std::move(bars);}box=kit.lib.f.part[root].box;
         std::fprintf(stderr,"PERI_CIV made in steps: before the root %.2f s, root added %.2f, closed houses %.2f, lamp marks %.2f, lamps %.2f\n",t0,t1-t0,t2-t1,t3-t2,t4-t3);
         std::fprintf(stderr,"PERI_CIV: %d houses, %.0f bodies shown, %zu lamps, %zu of them street lamps, box %.1f %.1f %.1f to %.1f %.1f %.1f\n",houses,kit.lib.f.shown(root),lamps.size(),posts.size(),box.lo.x,box.lo.y,box.lo.z,box.hi.x,box.hi.y,box.hi.z);
-        double bytes=0;for(const Part& q:kit.lib.f.part)bytes+=double(q.solid.size()*sizeof(Solid)+q.copy.size()*sizeof(Copy)+q.two.size()*sizeof(Part::Node)+q.wide.size()*sizeof(Part::Wide)+q.order.size()*4);
+        double bytes=double(kit.lib.f.indexBytes());for(const Part& q:kit.lib.f.part)bytes+=double(q.solid.size()*sizeof(Solid)+q.copy.size()*sizeof(Copy)+q.two.size()*sizeof(Part::Node)+q.wide.size()*sizeof(Part::Wide)+q.order.size()*4);
         std::fprintf(stderr,"PERI_CIV: %zu stored parts, %.1f MB, of these %.1f MB for the town's %zu copies; made in %.2f s\n",kit.lib.f.part.size(),bytes/1e6,kit.lib.f.part[root].copy.size()*sizeof(Copy)/1e6,kit.lib.f.part[root].copy.size(),std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count());
         const auto held=[]{long a=0,b=0;if(std::FILE* q=std::fopen("/proc/self/statm","r")){if(std::fscanf(q,"%ld %ld",&a,&b)!=2)b=0;std::fclose(q);}return b*4096/1048576.;};const double had=held();
         if(number("PERI_CIV_FARGLOW",0)){glowing_(*this);const size_t old_=Forest::dropTwo(kit.lib.f);if(old_)std::fprintf(stderr,"PERI_CIV_TREE8: the old search tree is freed after the light groups, %.1f MB\n",old_/1e6);malloc_trim(0);}      // what the measuring needed goes back
@@ -635,7 +643,7 @@ static double bodyShare(double wide,double far,double pixel){if(pointing()==3)re
 static bool sunk(const View& v,int k,P p){static const bool on=number("PERI_CIV_SUNK",1)!=0;if(!on||v.sun[k].y>.05)return false;
     const P c=v.at.inside(v.at.origin)+p;const double far=c.size(),R=v.at.origin.size()-v.at.zero,q=std::min(1.,R/far);return c.dot(v.sun[k])/far<-(std::sqrt(1-q*q)+v.radius[k]+.021);}
 static bool blocked(const View& v,P o,P d,double far){
-    Found h;h.t=far;if(v.at.trace(o,d,1e-3,h,true))return true;
+    if(v.at.occludes(o,d,1e-3,far))return true;
     return v.forms->walk(o,d,1e-3,far,[&](const Posed& q){const P a=q.into(o-q.at),b=q.into(d);return q.near(a,b,1e-3,far)&&q.form->blocks(a,b,1e-3,far,0);});
 }
 // Free share of a sun's disc. Fixed points on the disc: nothing flickers, the half shadow has as many steps as rays.
@@ -1154,7 +1162,7 @@ bool touch(const double a[3],const double b[3],double far,double& t,double norma
 }
 unsigned blocked(const Probe& q,int count){
     const Place& p=place();unsigned bits=0;
-    for(int i=0;i<count;++i){Found h;h.t=q.far[i];if(p.trace({q.o[0][i],q.o[1][i],q.o[2][i]},{q.d[0][i],q.d[1][i],q.d[2][i]},1e-3,h,true))bits|=1u<<i;}
+    for(int i=0;i<count;++i){if(p.occludes({q.o[0][i],q.o[1][i],q.o[2][i]},{q.d[0][i],q.d[1][i],q.d[2][i]},1e-3,q.far[i]))bits|=1u<<i;}
     return bits;
 }
 unsigned nearest(const Probe& q,int count,float t[],float normal[3][most],int material[]){
