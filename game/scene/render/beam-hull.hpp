@@ -76,7 +76,11 @@ template<unsigned Capacity> struct BeamHull {
             for(unsigned i=0;i<m;i++)ring[i]=next[i];
             return true;
         }
-        Portion sample(const Aperture& beam)const{
+        bool whole()const{
+            return n==4&&ring[0].u==-.5&&ring[0].v==-.5&&ring[1].u==.5&&ring[1].v==-.5&&
+                   ring[2].u==.5&&ring[2].v==.5&&ring[3].u==-.5&&ring[3].v==.5;
+        }
+        template<class Lens> Portion sample(const Lens& beam)const{
             Portion q{};
             for(unsigned i=2;i<n;i++){
                 const auto a=ring[0],b=ring[i-1],c=ring[i];
@@ -95,13 +99,14 @@ template<unsigned Capacity> struct BeamHull {
     // rear is a lower bound on 1/t from a nearer receiver. It can be
     // slanted across the aperture. Integrate every exposed face before
     // mixing the response, so opposite normals keep their own lighting.
-    template<class Receive> void visit(const Aperture& beam,Plane rear,Receive receive)const{
+    template<class Receive> void faces(Plane rear,Receive receive,double from=0.)const{
         for(unsigned i=0;i<count;i++){
             const Plane f=plane[i];
             if(!(f.h<0.))continue;
             Polygon polygon;
             polygon.begin();
             if(!polygon.clip({f.a-rear.a*f.h,f.b-rear.b*f.h,f.c-rear.c*f.h,0.}))continue;
+            if(from>0.&&!polygon.clip({f.h-from*f.a,-from*f.b,-from*f.c,0.}))continue;
             bool inside=true;
             for(unsigned k=0;k<count;k++){
                 if(i==k)continue;
@@ -114,11 +119,17 @@ template<unsigned Capacity> struct BeamHull {
                 if(!polygon.clip(side)){inside=false;break;}
             }
             if(!inside)continue;
+            receive(i,polygon,Plane{f.a/f.h,f.b/f.h,f.c/f.h,0.});
+        }
+    }
+    template<class Receive> void visit(const Aperture& beam,Plane rear,Receive receive)const{
+        faces(rear,[&](unsigned i,const Polygon& polygon,Plane){
+            const auto& f=plane[i];
             const Portion s=polygon.sample(beam);
-            if(!(s.area>0.))continue;
+            if(!(s.area>0.))return;
             const double d=f.at({s.u,s.v});
             if(d<0.)receive(i,s,f.h/d);
-        }
+        });
     }
 };
 }
