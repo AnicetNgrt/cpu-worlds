@@ -67,3 +67,31 @@ Press **M** to navigate. Choose a world and a category, or type to search the wh
 The player uses the camera glow and the direction and contrast of highlights to distinguish diffuse light, rough surfaces, reflections, bright spots and fine contours. This estimates the material from its appearance. The stream carries no per-pixel material ID. The brush pattern stays fixed to the pixel grid as frames change.
 
 The 4 × 4 tiles represent all whole-cell proportions. The palette search minimizes squared color distance plus a small contrast cost. The film palettes use OKLab. Imported palettes use a display blend with lightness and two color differences. A lower bound discards combinations that cannot win. For each area split the page has the pattern with the highest texture score in each lighting profile. Run `node game/test/dithers.mjs` to enumerate every arrangement and check those choices. `node game/test/mixtures.mjs` checks the fast search against exhaustive pairs, trios and proportions. `node game/test/pigment.mjs` checks the finished pixels.
+
+## Flight log
+
+Open **Log** or press **Shift + F6**. Each time you play, the gateway saves your game controls, settings, palette colors, position and view on each physics step, the cameras sent to the renderer, frame timings and machine snapshots. **F9** marks a moment. The graph can jump to a little before the longest gap between frames.
+
+**F6** starts and stops extra sampling. It can reduce frame rate. A profile adds browser animation, paint and script timings, gateway V8 stacks, per-tile costs, Linux process and thread counters, and native samples on the gateway, video dealer and rendering VMs. The browser's own JS profiler and hardware counters depend on support. Server samples can cover work for multiple players. Turning profiling off leaves the ordinary recording running.
+
+Select a flight and a time. **Replay from here** submits the saved binary cameras, dimensions, sampling and edge settings to the live cluster and applies the recorded palette and dither width. Press **Esc** or steer to stop. The live world keeps moving. The original physics inputs are preserved for analysis. Replay follows the actual cameras even if the steering code has changed.
+
+**Download trace** saves a gzip file of JSON lines. Join frame records on `frame`. The gateway clock in `ms` starts at connection time. Page samples keep the browser's monotonic clock. The start record and machine samples include clock references. Reconnects split a trip into segments with the same trip identifier. The gateway writes compressed chunks roughly once a second. A sudden disconnect may lose the tail. Runs are scoped to a random key in this browser's storage. Keep downloads private.
+
+**Retry with the original world** exports up to five seconds from the selected point. Unpack the tar in a new directory. Its README identifies the release, flight and commands to run. Use the same release, maps and worker settings on a separate VM. The native reader checks the saved world stamp against the restored input files for each camera. It stops on a mismatch. Use the resulting tile times and repeat renders to investigate a slowdown. The raw images precede video encoding and the browser palette pass. CPU scheduling, other players and network delays can vary.
+
+A maintainer with access to the private gateway archive can also take a longer interval. Set `ROOT` to the flight data directory and `ID` to the recording identifier.
+
+```sh
+node game/draw/retry.mjs list "$ROOT"
+node game/draw/retry.mjs take "$ROOT" "$ID" replay --from 1500 --frames 60
+```
+
+Move the new replay directory to the test VM. Set `CPUW_DATA` to the directory containing the matching maps and run the following there.
+
+```sh
+python3 game/draw/build-retry.py
+node game/draw/retry.mjs draw replay ~/cpuw-build/retry --repeats 2 --ppm
+```
+
+The gateway keeps up to 21 days of traces, with separate storage budgets of 18 GiB for logs and 84 GiB for shared world inputs. It reclaims older data under pressure. Save the original world promptly for an important case. Benchmark robots do not create personal flight logs.

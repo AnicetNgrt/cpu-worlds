@@ -94,7 +94,9 @@ window.periPaint=function(args,request){
       'Updating '+sizeLabel(source)+'…':'The cluster renders '+sizeLabel(source)+'.'
     if(label.textContent!==text)label.textContent=text
   }
+  let changed,live,used
   function persist(){
+    changed?.()
     try{localStorage.setItem(store,JSON.stringify({width,last,ditherWidth:dither,samples,edges,palette:selected.id,saved}))}
     catch{notice.textContent='This palette works for this flight. Browser storage is full or disabled.'}
   }
@@ -239,6 +241,31 @@ window.periPaint=function(args,request){
   box.addEventListener('focus',()=>box.select())
   paletteButtons();format()
   if(width)prime(selected)
+  let profile
+  function replay(value){
+    if(value===used||!value&&!live)return
+    if(value){
+      if((value.width!==0&&!sizes.includes(value.width))||![1,4,8,16].includes(value.samples))return
+      live??={width,selected,samples,edges,dither}
+      const original=find(value.palette)
+      let palette=original
+      if(value.colors?.length&&(!original||original.colors.join()!==value.colors.join())){
+        const archived={name:value.name||'Recorded',id:value.palette,colors:value.colors}
+        if(validate(archived))palette=archived
+      }
+      selected=palette||films[0];width=value.width;samples=value.samples
+      edges=percent(value.edges,1,10);dither=percent(value.ditherWidth,0,24)
+      used=value
+    }else{
+      ;({width,selected,samples,edges,dither}=live)
+      used=live=null
+    }
+    preparing?.abort();preparing=null
+    shader=null
+    if(width)prime(selected)
+    else unpaintAt=0
+    format()
+  }
   function paint(frame,copy,fps){
     shown=[frame,copy,fps]
     if(cameraPending)cameraStatus(frame)
@@ -270,12 +297,24 @@ window.periPaint=function(args,request){
     }
     if(!shader)shader=compile(selected,width,h)
     press.imageSmoothingEnabled=false
+    const start=profile?performance.now():0
     const glow=copy(press,frame.w,frame.h)
     const sample=press.getImageData(0,0,frame.w,frame.h)
-    context.putImageData(shader(average(sample,reduced,samples,frame.edgeSamples),glow,dither,scale),0,0)
+    const read=profile?performance.now():0
+    const grid=average(sample,reduced,samples,frame.edgeSamples)
+    const mean=profile?performance.now():0
+    const painted=shader(grid,glow,dither,scale)
+    const end=profile?performance.now():0
+    context.putImageData(painted,0,0)
+    if(profile)profile({readMs:read-start,averageMs:mean-read,shadeMs:end-mean,putMs:performance.now()-end})
     if(!screen.isConnected)$('status').before(screen)
   }
   return {
+    observe(fn){changed=fn},
+    measure(fn){profile=fn},
+    get settings(){return {width,samples,edges,ditherWidth:dither,palette:selected.id,name:selected.name.slice(0,70),colors:selected.colors}},
+    replay,
+    get replaying(){return !!live},
     get sourceWidth(){return side()*width},
     get request(){return width?settings():{}},
     paint,

@@ -176,9 +176,11 @@ const renewal=(()=>{
     }
   };
 })();
+let runs;
 const send=m=>{
   if(flightChange||!ws||ws.readyState!==1)return;
   if(m.ack!==undefined)collectReceipts?.(m);
+  if(!m.flightLog&&(m.vms!==undefined||m.pixelWidth!==undefined||m.codec!==undefined||m.bands!==undefined))runs?.settings();
   ws.send(JSON.stringify(m));
 };
 /* Same clock for all pilots. Server capability is announced on the main socket. */
@@ -370,6 +372,7 @@ function bindMachines(transmit){
   function tell(){timer=0;transmit(choice??0)}
   function set(next,now=false){
     choice=next;
+    runs?.settings();
     try{if(next)localStorage.setItem(store,JSON.stringify(next));else localStorage.removeItem(store)}catch{}
     show();
     // While a control is dragged, at most one message every 120 ms, and always the last value.
@@ -492,6 +495,13 @@ const stats=()=>{
     allocation:data?.elastic?{...data.elastic}:null,...(aim?{aim:aim.stats()}:{}),...(wantVideo?{video:{...videoStats}}:{})
   };
 };
+runs=window.periRuns({
+  args,send,ink,read:()=>({flags,blit,composition,streamPreference,rawPointer,shortPulse,
+    hw:hw||'default',capabilities,topology:topology(),autoRegions,aimLevel,allowVideo,regionPatience,
+    plane:panel,inspector:inspecting,overlay,keepMeter,vmLimits:machines?.value()}),
+  notify:toast,open:()=>setPanel('runs'),close:()=>setPanel(),
+  allowed:!bench&&(!/^cpuw-/.test(navigator.userAgent)||navigator.userAgent.startsWith('cpuw-flight-qa'))
+});
 const copyAfter=(list,since)=>structuredClone(since?list.filter(x=>x.at>=since):list);
 Object.defineProperty(window,'perihelion',{value:Object.freeze({
   stats, samples:since=>copyAfter(samples,since), current:()=>structuredClone(data),
@@ -683,6 +693,7 @@ function markPresented(now,stamp){
   // containing it. Heartbeat age is a different measurement.
   while(pendingInputs.length&&pendingInputs[0].seq<=s.seq){
     const entry=pendingInputs.shift();
+    runs.queue({type:'input',...entry,at:now,frame:s.frame,latency:now-entry.eventAt,afterSend:now-entry.sentAt});
     remember(inputs,{...entry,at:now,frame:s.frame,latency:now-entry.eventAt,afterSend:now-entry.sentAt,
       ...(s.blit==='video'?{presentedAt:s.presentedAt,compositorLatency:s.presentedAt-entry.eventAt}:{} )},bench?12000:600);
   }
@@ -691,6 +702,7 @@ function markPresented(now,stamp){
   let first=samples.length-1;
   while(first>0 && samples[first].displayInterval>0 && now-samples[first-1].at<1000) first--;
   fps=now>samples[first].at?1000*(samples.length-first-1)/(now-samples[first].at):0;
+  runs.presentFrame(s,fps);
   if(lastDraw){
     lastDraw.fps=fps;
     // Keep a pinned response after the input ring has rolled over. Do not
@@ -751,6 +763,7 @@ function refreshLoop(stamp){
   // The estimator resets after a reconnect, the measured timeline does
   // not. Preserve the actual timestamp delta across those boundaries.
   const measured=ticks.length?stamp-ticks[ticks.length-1].stamp:0;
+  if(runs.deep)runs.queue({type:'raf',at:now,stamp,gap:measured,callbackGap,work:now-start,fresh:before!==displayed,frame:shown});
   remember(ticks,{at:now,stamp,gap:measured,callbackGap,work:now-start,fresh:before!==displayed,
     frame:shown,stateFrame:data?.frame,seq:shotSeq,inputAge:clockAge(shotSeq,now),
     ...(bench&&aim?{aim:aim.stats()}:{}),
@@ -793,6 +806,7 @@ function control(kind='',eventAt=0,action=null){
     Object.assign(m,zoom.message());
   }
   if(kind||look){
+    if(look||kind==='travel'||kind==='press'||kind==='stick')runs?.stop();
     if(kind || now-lastLook>65) lastEventSeq=seq;
     const edge={kind:kind||'look',seq,eventAt:validTime,sentAt:now,epoch:connections};
     remember(pendingInputs,edge,1024);
@@ -1599,6 +1613,7 @@ function connect(){
     megabits=0;if(!recovering)selected=pinned=null;ping=null;
     history.length=0;
     canAVC=false;
+    runs.connect();
     send({...capabilities,elastic:elastic&&!multi,bands:0,codecs:['jpeg'],ping:lastDisplay,
       ...ink.request,
       ...(recovering?{pause:document.hidden,keyframe:true}:{})});
@@ -1668,6 +1683,7 @@ function connect(){
   ws.onclose=e=>{
     clearTimeout(resumeTimeout);
     if(socket!==ws)return;
+    runs.disconnect();
     daylight?.clear();
     if(flightOffer&&e.code===1012)flightChange=flightOffer;
     // 1001 is the other side going away, as in a restart. This page's own leaving sets the flag.
@@ -1713,6 +1729,7 @@ function connect(){
   function receive(e,path,bandIndex=0,staged=null){
     if(socket!==ws)return;
     if(typeof e.data==='string'){
+      if(path===0&&bandIndex===0&&e.data.startsWith('{"flightLog":')){runs.receive(JSON.parse(e.data).flightLog);return}
       if(path===0&&bandIndex===0&&e.data.startsWith('{"loadMap":')){try{window.periLoadMap?.receive(JSON.parse(e.data).loadMap)}catch{}return}
       try{
         const {machines:vms,cityOpening,dayClock,recovery,handoff,checkLane,echo,join,stopped,fanout,spare,retired,regionReady,regionUnavailable,regionReason}=JSON.parse(e.data),now=performance.now();
@@ -1938,6 +1955,7 @@ function connect(){
         Object.defineProperty(frame,'edgeSamples',{value});
         payload=payload.subarray(count*4);
       }
+      packet.packetMs=performance.now()-receivedAt;
       if(codec==='video')return player.push(packet,payload);
       if(frame.shard){
         packet.started=performance.now();
@@ -2205,23 +2223,32 @@ function connect(){
     shownView=frame;
     // A whole-stream frame follows the same decoded packet, including the
     // media track's actual presentation callback. JPEG has no light data.
+    runs.frame(frame);
+    const lampStart=performance.now();
     if(!frame.shard&&!isWhole(frame))tiles?.showLight?.(packet,videoSurface?.el||view);
     copyBands=isWhole(frame)?player.copy:frame.shard?tiles.copyShown:tiles?.copyLight;
+    const inkStart=performance.now();
+    if(runs.deep)ink.measure(t=>runs.queue({type:'paint',at:inkStart,frame:id,...t}));
     ink.paint(frame,copyLitScene,fps);
+    ink.measure(null);
+    const inkEnd=performance.now();
     zoom?.display(frame);
     aim?.display(frame,images?.[0]?.layer,dx,dy);
     {const age=clockAge(frame.seq,now);between?.see(frame,packet.captureMs,age===null?NaN:now-age)}
     decodeTime=time-started;
-    recent={frame:frame.frame,batch:frame.batch,seq:frame.seq,epoch:connections,path:frame.path||0,bytes:packet.bytes,headerBytes:packet.headerBytes,metadata:packet.metadata,codec:codecLabel(frame),
+    recent={frame:frame.frame,retrySettings:frame.retry?.settings,batch:frame.batch,seq:frame.seq,epoch:connections,path:frame.path||0,bytes:packet.bytes,headerBytes:packet.headerBytes,metadata:packet.metadata,codec:codecLabel(frame),
         codecTime:packet.codecMs,composeTime:packet.composeMs??0,sourceMs,
         decodeTime,drawTime:now-drawStart,renderTime:frame.ms,readyAt:time,holdTime:drawStart-time,blit,native:frame.native===true,limit:frame.limit,
       convertTime:packet.videoAt===undefined?0:time-packet.videoAt,
       queueTime:started-receivedAt,receivedAt,drawnAt:now,rxGap:packet.rxGap,captureMs:packet.captureMs,
       rescuedRows:frame.strips.reduce((a,s)=>a+(s.rescuedFrom!=null?equivalentRows(s,frame.w):0),0),...extra};
+    recent.packetMs=packet.packetMs;
+    recent.lightMs=inkStart-lampStart;recent.paintMs=inkEnd-inkStart;
     lastDraw=record(frame,recent);
     retries=lostAt=0;
     status(halted='');
     update(frame,now);
+    recent.uiMs=performance.now()-inkEnd;
     if(firstRoute&&!flightChange){
       const request=firstRoute;
       firstRoute=null;
@@ -2558,6 +2585,8 @@ function setPanel(name=''){
   const back=panel==='armada'&&name==='destinations';
   if(!name&&$('panel').contains(document.activeElement))document.activeElement.blur();
   if(name){releaseAll();if(inspecting)dock(false)}
+  if(name==='runs')runs.panel();
+  if(name==='paint'&&runs.stop())ink.replay(null);
   panel=name;
   $('panel').hidden=!name;
   for(const s of all('#panel section')) s.hidden=s.id!==name;
@@ -2565,7 +2594,7 @@ function setPanel(name=''){
   if(name){
     $('hud').hidden=false;
     $('unhide').hidden=true;
-    text($('title'),{destinations:'Destinations',armada:'Orbital fleet',paint:'Pixel art',help:'Flight controls',crew:'Pilots'}[name]);
+    text($('title'),{destinations:'Destinations',armada:'Orbital fleet',paint:'Pixel art',runs:'Flight log',help:'Flight controls',crew:'Pilots'}[name]);
     $('panel').scrollTop=0;
     $(name).scrollTop=0;
     if(name==='destinations'){if(!back)navigation.open()}
@@ -2948,6 +2977,16 @@ $('hide')?.after(photo);
 photo.onclick=e=>{if(e.isTrusted)saveView()};
 const shortcuts={F7:()=>toggle('paint'),Backquote:()=>window.periLoadMap?.next(),IntlBackslash:()=>window.periLoadMap?.next(),KeyZ:toggleLevel,KeyM:()=>toggle('destinations'),KeyG:()=>toggle('cluster'),KeyP:()=>toggle('crew'),Slash:()=>toggle('help'),KeyL:()=>go(data?.target??data?.near,true,true),KeyX:()=>land(),KeyB:dive,KeyJ:flyRiver,BracketLeft:()=>flyBasin('cave'),BracketRight:()=>flyBasin('lake'),KeyU:flyShore,KeyV:flyForest,KeyT:()=>flyPort(),KeyI:()=>flyHaven(),Backslash:()=>flyOutpost(2),KeyY:flyAurora,KeyK:flyBinary,KeyO:flyNadir,KeyF:fullscreen,KeyH:hud,KeyN:toggleNames,KeyR:reset,Escape:()=>{if($('hud').hidden) hud();else if(panel) setPanel();else dock(false)}};
 window.addEventListener('keydown',e=>{
+  if(e.code==='F6'&&!e.metaKey&&!e.ctrlKey&&!e.altKey){
+    e.preventDefault();if(!e.repeat)e.shiftKey?toggle('runs'):runs.changeDeep();return
+  }
+  if(e.code==='F9'&&!e.metaKey&&!e.ctrlKey&&!e.altKey){
+    e.preventDefault();if(!e.repeat)runs.flag();return
+  }
+},true);
+window.addEventListener('keydown',e=>{
+  if(e.defaultPrevented)return;
+  if(e.code==='Escape'&&!panel&&runs.stop()){e.preventDefault();return}
   if(daylight?.key(e))return;
   if(e.metaKey||e.altKey||e.ctrlKey&&!movement.has(e.code)) return;
   if(e.target===$('history') && ['ArrowLeft','ArrowRight','End'].includes(e.code)){
@@ -2983,6 +3022,7 @@ window.addEventListener('pagehide',e=>{
   if(e.persisted)return;
   leaving=true;
   continuity=null;
+  runs.flush();
   send({depart:true});
 });
 document.addEventListener('visibilitychange',()=>{
