@@ -46,18 +46,6 @@ inline void boreal(crownPopulation::Mixture& m,V n,F h){
     m.cohort[0]=m.cohort[0]+c*m.cohort[2];m.cohort[4]=m.cohort[4]+c*m.cohort[6];
     m.cohort[2]=m.cohort[2]*(1.f-c);m.cohort[6]=m.cohort[6]*(1.f-c);
 }
-// The grove around the eye, for the plants on its floor. It changes over hundreds of metres.
-inline float here(const double* eye){
-    static thread_local double at[3]{1e300,0,0};
-    static thread_local float value=0.f;
-    if(at[0]!=eye[0]||at[1]!=eye[1]||at[2]!=eye[2]){
-        for(int k=0;k<3;k++)at[k]=eye[k];
-        const double R=std::sqrt(eye[0]*eye[0]+eye[1]*eye[1]+eye[2]*eye[2]);
-        const double dir[3]={eye[0]/R,eye[1]/R,eye[2]/R};
-        value=share(dir,planets[0][0]*1.e6,R-planets[0][0]*1.e6);
-    }
-    return value;
-}
 // White skin with black marks: thin dashes across the stem in uneven groups,
 // torn scars and eyes where limbs fell, and a cracked dark foot below one
 // metre. Small places peel. The far stem is the mean of these.

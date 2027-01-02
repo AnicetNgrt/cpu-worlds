@@ -4502,8 +4502,10 @@ struct Garden {
         }
         grove.fern=false;
         if(birch::on()&&body==0&&donorMetres<0.&&site.shore==0.f&&(layer==1||layer==2)){
-            const double eye[3]={c.nearEye[0]*1.e6,c.nearEye[1]*1.e6,c.nearEye[2]*1.e6};
-            grove.fern=float(mixBits(record.seed^0x3ad58c1bu)>>8)*(1.f/16777216.f)<.62f*birch::here(eye);
+            // The sprout and the survey both ask the grove at this root.
+            // Walking through a grove must never replant its understory.
+            grove.fern=float(mixBits(record.seed^0x3ad58c1bu)>>8)*(1.f/16777216.f)<
+                .62f*birch::share(record.dir,planets[body][0]*1.e6,site.height);
             if(grove.fern)inheritance.habit=Colony::absent;
         }
         const size_t firstLeaf=leaves.size();
@@ -4837,10 +4839,8 @@ struct Garden {
                     Germ plant{site,record.dice.h,base,dice,dist,pad,reach,layer,foot,fence};plant.share=share;
                     if(!row.stocks)row.stocks.reset(new Stock[row.plants.size()]);
                     Stock* kept=row.stocks.get()+(&record-row.plants.data());
-                    if(body==0&&layer>=3){
-                        for(int k=0;k<3;++k)plant.dir[k]=dir[k];
-                        plant.radius=R+elevation;
-                    }
+                    for(int k=0;k<3;++k)plant.dir[k]=dir[k];
+                    if(body==0&&layer>=3)plant.radius=R+elevation;
                     shoot(plant,c,{},-1.,kept);
                     if(retain){
                         if(plants.size()<12288){
