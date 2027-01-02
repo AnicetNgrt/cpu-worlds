@@ -114,9 +114,9 @@ C++ drew 7 wrong spots in 92,250 runs until 2 January 2027, each in one picture 
 
 - **Found:** those in the flights over the lava bridge were the faces of people: a stored face did not know everything it was made from, so the first to ask decided. Repaired on 2 January.
 - **Not it, by the queue's records:** one bad host or processor, the flight before, high memory, the resting eye, late records of weather, ice or sea.
-- **Not it, by test, pictures equal:** town memory moved to disk every second (4 flights, 120 pictures), new memory full of junk, helpers handed out at random (7 flights, 91 pictures each), kept shade (240,000) and stone columns (20,000) worked out again.
+- **Not it, by test, pictures equal:** town memory moved to disk every second (4 flights, 120 pictures), new memory filled with 0, 63 or 255 and the stack with 254 (one flight, 3 pictures), the shadow pages full of junk, helpers handed out at random (7 flights, 91 pictures each), kept shade (240,000) and stone columns (20,000) worked out again.
 - **Read and found sound, so less sure:** the stores and keys of plants, grass, trees, ground rows, stones, snow, craters, rivers, lakes, coast, ice, clouds and their shadows, lamps, light of sky and planets.
-- **The one kept whole**, drift-watershed-forest picture 3: 28 pixels on eight tufts of grass, up to 16 of 255. Equal pictures with one town came from tiles in reverse and in three random orders, one thread, pieces of 8 rows, and 1,750 small pictures with 48 threads on 16 cores.
+- **The one kept whole**, drift-watershed-forest picture 3: 28 pixels on eight tufts of grass, up to 16 of 255. Equal pictures with one town came from tiles in reverse and in three random orders, one or two threads, pieces of 8 rows, 1,750 small pictures with 48 threads on 16 cores, and 30 pictures with every row of plants surveyed again. Not tried in these ways: all 22 towns loaded.
 
 ## The page
 
