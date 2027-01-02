@@ -3,7 +3,7 @@
 
 The objects that are missing stand in a list at BENCH_MEET, user@[ADDRESS]:FOLDER on a VM that all build VMs reach. Each VM, the one
 that links included, takes one next, compiles it and puts it there: the fastest VM the longest, slower ones the shortest. Without BENCH_MEET the folder is on this VM."""
-import glob, hashlib, io, json, os, shlex, shutil, signal, socket, subprocess, sys, tarfile, tempfile, threading, time
+import hashlib, io, json, os, re, shutil, signal, socket, subprocess, sys, tarfile, tempfile, threading, time
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, f'{TOP}/game')
@@ -11,6 +11,7 @@ import build as game
 
 HOST, _, FOLDER = (os.environ.get('BENCH_MEET') or f':{game.OUT}/meet').rpartition(':')
 ROOM = 10 * game.JOBS  # what one VM compiles at once. game/build.py has measured the memory: a part of the scene needs 3.2 GB, all others 2
+GROWS = 10e9  # bytes of memory that stay free for a language that is being built on the same VM
 COSTS = {True: 16, False: 10}  # of this, for a part of the scene or not
 TOOK = f'{game.OUT}/took.json'  # how long each object took last time, as a multiple of measure()
 GONE = 9  # what a command in a folder that is no more ends with
@@ -152,17 +153,28 @@ def measure():
     return time.time() - began
 
 
+def room():
+    """All of the VM, or what memory allows beside a language that is being built here. None while a lack of memory already holds its programs up."""
+    if os.environ.get('BENCH_BESIDE') != '1':
+        return ROOM
+    with open('/proc/meminfo') as f:
+        free = 1024 * int(re.search(r'MemAvailable: +(\d+)', f.read())[1])
+    with open('/proc/pressure/memory') as f:
+        held = float(re.search(r'some avg10=([0-9.]+)', f.read())[1])
+    return 0 if held > 5 else max(0, min(ROOM, int(10 * (free - GROWS) / 2e9)))
+
+
 def help(own):
     if os.getpgrp() != os.getpid():
         os.setpgid(0, 0)
     for d in ('work', 'maps'):
         os.makedirs(f'{game.OUT}/{d}', exist_ok=True)
-    at, work, busy, at_work, had, met, pace, began = f'{FOLDER}/{same()}', tempfile.mkdtemp(dir=f'{game.OUT}/work'), time.time(), {}, set(), False, measure(), time.time()
+    at, work, busy, at_work, had, met, pace, most, began = f'{FOLDER}/{same()}', tempfile.mkdtemp(dir=f'{game.OUT}/work'), time.time(), {}, set(), False, measure(), room(), time.time()
     while True:
         at_work = {name: t for name, t in at_work.items() if t.is_alive()}
         # Who helps waits up to 20 seconds for two others, so that the longest goes to the fastest. The VM that links begins at once, with the shortest.
         # With nothing left to take, the fast ones also make what others are at, the longest first. So does the VM that links: one of the others may be gone
-        n, early = ROOM - sum(COSTS[name.startswith('scene-')] for name in at_work), int(time.time() - began < 20)
+        n, early = most - sum(COSTS[name.startswith('scene-')] for name in at_work), int(time.time() - began < 20)
         take = f'touch vms/{pace:.3f}-{socket.gethostname()}; best=$(ls vms | head -1); n={n}; few=$(( {early} && $(ls vms | wc -l) < 3 )); [ $few = 1 -a {own} = 0 ] && exit 0; ' \
             f'slow=$(awk "BEGIN{{print ({pace:.3f} > 1.3 * ${{best%%-*}} || $few)}}"); cost() {{ case $1 in *-scene-*) c={COSTS[True]};; *) c={COSTS[False]};; esac; [ $n -ge $c ]; }}; ' \
             'for f in $(if [ $slow = 1 ]; then ls -r todo; else ls todo; fi); do cost $f && mv todo/$f taken/$f 2>/dev/null && cat taken/$f && n=$((n-c)); done; ' \
