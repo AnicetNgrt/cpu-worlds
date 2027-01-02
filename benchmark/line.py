@@ -827,6 +827,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
     worker = ''  # the sha256 of the worker.py beside this file. VMs with another one get it
     beside = None  # the process of the next line.py while a few VMs try it
     packing = set()  # what packed() makes just now
+    words = {}  # when each VM said something last
     last = since = 0  # when a VM was last heard, and since when there was no pause of all of them: that is a fault of the queue or its link, and no VM is lost by it
 
     def log_message(self, *a):
@@ -907,6 +908,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         # transaction. Start a worker's lease when it is actually handed
         # work. A delayed handler must never move its heartbeat backwards.
         next_, asked = tools().get('next'), time.time()
+        Queue.words[say.get('vm')] = asked
         try:
             if next_ and not NEXT and self.alone_with(lambda db: self.tries(db, next_, say, time.time()), asked):
                 return self.hand_on(body)
@@ -1001,7 +1003,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 return {'wait': 2} if self.packed(say['name']) else {'none': True}
             have = Queue.have.setdefault(say['name'], {Queue.here: {}})
             for taking in have.values():
-                for vm in [vm for vm, since in taking.items() if vm == say['vm'] or since < now - 300]:
+                for vm in [vm for vm, since in taking.items() if vm == say['vm'] or since < now - 300 or Queue.words.get(vm, now) < now - 30]:  # a VM that lives says something every 5 s
                     del taking[vm]
             if say.get('got'):
                 have[say['address']] = {}

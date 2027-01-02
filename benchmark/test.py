@@ -233,6 +233,8 @@ def asks(vm, **more):
 assert [asks(v) for v in 'abc'] == [{'from': 'queue'}] * 2 + [{'wait': 1}] and asks('a', got=True) == {}
 assert [asks(v) for v in 'cdef'] == [{'from': 'a'}] * 2 + [{'from': 'queue'}, {'wait': 1}], 'two take it from a VM at once, then the queue helps'
 assert asks('c', bad='a') == {'wait': 1} and asks('b', got=True) == {} and asks('c') == {'from': 'b'}, 'a VM that is gone is asked no more'
+line.Queue.words['c'] = time.time() - 31
+assert asks('g') == {'from': 'b'} and asks('h') == {'from': 'b'} and asks('i') == {'from': 'queue'}, 'a VM that was deleted while it took a file holds no place'
 
 # What a check says of the cost: which flights got dearer, each from its own two runs
 kept, was = (line.spent, line.tools), line.sqlite3.connect(':memory:')
