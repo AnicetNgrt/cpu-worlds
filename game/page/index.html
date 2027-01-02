@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#080c12">
+  <meta name="theme-color" content="#000">
   <meta name="referrer" content="no-referrer">
-  <title>Perihelion · Flight deck</title>
+  <title>&lt;CPU~WORLD&gt;</title>
   <link rel="icon" href="mark.svg" type="image/svg+xml">
-  <link rel="preload" href="FunnelDisplay-500.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="console.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="zoom.css">
   <script defer src="delta.js"></script>
@@ -17,6 +17,7 @@
   <script defer src="tiles.js"></script>
   <script defer src="aim.js"></script>
   <script defer src="zoom.js"></script>
+  <script defer src="sites.js"></script>
   <script defer src="loadmap.js"></script>
   <script defer src="mixtures.js"></script>
   <script defer src="pigment.js"></script>
@@ -25,31 +26,33 @@
 </head>
 <body>
   <svg aria-hidden="true" class="icons" xmlns="http://www.w3.org/2000/svg">
-    <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
-    <symbol id="planet" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M5 10c-6 5-6 10 5 5S27 4 19 6"/></symbol>
-    <symbol id="pilot" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a7 5 0 0 1 14 0v1M16 5a3.5 3.5 0 0 1 0 7m2 3a5 4 0 0 1 4 4v1"/></symbol>
-    <symbol id="fullscreen" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/></symbol>
-    <symbol id="windowed" viewBox="0 0 24 24"><path d="M3 9h5V4m8 0v5h5M3 15h5v5m8 0v-5h5"/></symbol>
-    <symbol id="key" viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="2"/><path d="M5 9h.2M8.5 9h.2M12 9h.2M15.5 9h.2M19 9h.2M5 12h.2M8.5 12h.2M12 12h.2M15.5 12h.2M19 12h.2M8 15h8"/></symbol>
-    <symbol id="mouse" viewBox="0 0 24 24"><rect x="5" y="1.5" width="14" height="21" rx="7"/><path d="M12 6v3"/></symbol>
-    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
-    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 19 19 4M6 4h13v13"/></symbol>
-    <symbol id="up" viewBox="0 0 24 24"><path d="m5 15 7-7 7 7"/></symbol>
-    <symbol id="boost" viewBox="0 0 24 24"><path d="m5 18 7-7 7 7M5 11l7-7 7 7"/></symbol>
-    <symbol id="down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
-    <symbol id="reset" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2.5 8"/></symbol>
-    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
-    <symbol id="canopy" viewBox="0 0 24 24"><path d="M12 2 6 10h3l-5 7h16l-5-7h3L12 2ZM12 17v5"/></symbol>
-    <symbol id="water" viewBox="0 0 24 24"><path d="M2 7q2 2 5 0t5 0 5 0 5 0M2 12q2 2 5 0t5 0 5 0 5 0M2 17q2 2 5 0t5 0 5 0 5 0"/></symbol>
-    <symbol id="surface" viewBox="0 0 24 24"><path d="M3 20h18M3 16l5-6 3.5 4 4.5-6 5 8M9 5l3 3 3-3M12 8V2"/></symbol>
-    <symbol id="station" viewBox="0 0 32 32"><g transform="rotate(-27 16 16)"><ellipse cx="16" cy="16" rx="14" ry="9"/><ellipse cx="16" cy="16" rx="11" ry="6" stroke-width="1"/><path d="M5 16h22M16 3v26"/><circle cx="16" cy="16" r="2" fill="#ffb571" stroke="#ffb571"/></g></symbol>
-    <symbol id="nav" viewBox="0 0 24 24"><path d="m4 20 8-17 8 17-8-4Z"/></symbol>
-    <symbol id="skyline" viewBox="0 0 24 24"><path d="M2 17h20M4 17v-6h4v6M9 17V6h5v11m2 0V9h4v8M6 20h12M11.5 6V2"/></symbol>
-    <symbol id="derrick" viewBox="0 0 24 24"><path d="M3 19h18M7 19 10 5h4l3 14M10 6l5 6M14 6 9 12M6 5h12M12 5V2M5 19v-5h14v5"/></symbol>
+    <symbol id="planet" viewBox="0 0 12 12"><path d="M4 1h4v1h-4zM3 2h6v1h-6zM2 3h8v1h-8zM2 4h9v1h-9zM2 5h3v1h-3zM9 5h2v1h-2zM1 6h3v1h-3zM7 6h3v1h-3zM0 7h2v1h-2zM5 7h5v1h-5zM0 8h1v1h-1zM3 8h6v1h-6zM1 9h7v1h-7z"/></symbol>
+    <symbol id="grid" viewBox="0 0 12 12"><path d="M1 1h4v1h-4zM7 1h4v1h-4zM1 2h1v1h-1zM4 2h1v1h-1zM7 2h1v1h-1zM10 2h1v1h-1zM1 3h1v1h-1zM4 3h1v1h-1zM7 3h1v1h-1zM10 3h1v1h-1zM1 4h4v1h-4zM7 4h4v1h-4zM1 7h4v1h-4zM7 7h4v1h-4zM1 8h1v1h-1zM4 8h1v1h-1zM7 8h1v1h-1zM10 8h1v1h-1zM1 9h1v1h-1zM4 9h1v1h-1zM7 9h1v1h-1zM10 9h1v1h-1zM1 10h4v1h-4zM7 10h4v1h-4z"/></symbol>
+    <symbol id="pilot" viewBox="0 0 12 12"><path d="M4 1h3v1h-3zM3 2h5v1h-5zM3 3h5v1h-5zM4 4h3v1h-3zM2 6h7v1h-7zM1 7h9v1h-9zM1 8h9v1h-9zM1 9h9v1h-9z"/></symbol>
+    <symbol id="fullscreen" viewBox="0 0 12 12"><path d="M1 1h4v1h-4zM8 1h3v1h-3zM1 2h1v1h-1zM10 2h1v1h-1zM1 3h1v1h-1zM10 3h1v1h-1zM1 8h1v1h-1zM10 8h1v1h-1zM1 9h1v1h-1zM10 9h1v1h-1zM1 10h4v1h-4zM8 10h3v1h-3z"/></symbol>
+    <symbol id="windowed" viewBox="0 0 12 12"><path d="M3 1h1v1h-1zM8 1h1v1h-1zM3 2h1v1h-1zM8 2h1v1h-1zM1 3h3v1h-3zM8 3h3v1h-3zM1 8h3v1h-3zM8 8h3v1h-3zM3 9h1v1h-1zM8 9h1v1h-1zM3 10h1v1h-1zM8 10h1v1h-1z"/></symbol>
+    <symbol id="key" viewBox="0 0 12 12"><path d="M3 1h5v1h-5zM2 2h2v1h-2zM7 2h2v1h-2zM2 3h2v1h-2zM7 3h2v1h-2zM7 4h2v1h-2zM6 5h2v1h-2zM5 6h2v1h-2zM5 7h2v1h-2zM5 9h2v1h-2zM5 10h2v1h-2z"/></symbol>
+    <symbol id="close" viewBox="0 0 12 12"><path d="M2 2h2v1h-2zM8 2h2v1h-2zM3 3h2v1h-2zM7 3h2v1h-2zM4 4h4v1h-4zM5 5h2v1h-2zM5 6h2v1h-2zM4 7h4v1h-4zM3 8h2v1h-2zM7 8h2v1h-2zM2 9h2v1h-2zM8 9h2v1h-2z"/></symbol>
+    <symbol id="arrow" viewBox="0 0 12 12"><path d="M5 2h1v1h-1zM5 3h2v1h-2zM6 4h2v1h-2zM1 5h8v1h-8zM1 6h8v1h-8zM6 7h2v1h-2zM5 8h2v1h-2zM5 9h1v1h-1z"/></symbol>
+    <symbol id="up" viewBox="0 0 12 12"><path d="M5 1h2v1h-2zM4 2h4v1h-4zM3 3h6v1h-6zM2 4h2v1h-2zM5 4h2v1h-2zM8 4h2v1h-2zM1 5h2v1h-2zM5 5h2v1h-2zM9 5h2v1h-2zM5 6h2v1h-2zM5 7h2v1h-2zM5 8h2v1h-2zM5 9h2v1h-2z"/></symbol>
+    <symbol id="down" viewBox="0 0 12 12"><path d="M5 2h2v1h-2zM5 3h2v1h-2zM5 4h2v1h-2zM5 5h2v1h-2zM1 6h2v1h-2zM5 6h2v1h-2zM9 6h2v1h-2zM2 7h2v1h-2zM5 7h2v1h-2zM8 7h2v1h-2zM3 8h6v1h-6zM4 9h4v1h-4zM5 10h2v1h-2z"/></symbol>
+    <symbol id="boost" viewBox="0 0 12 12"><path d="M5 1h2v1h-2zM4 2h4v1h-4zM3 3h2v1h-2zM7 3h2v1h-2zM2 4h2v1h-2zM8 4h2v1h-2zM1 5h2v1h-2zM9 5h2v1h-2zM5 6h2v1h-2zM4 7h4v1h-4zM3 8h2v1h-2zM7 8h2v1h-2zM2 9h2v1h-2zM8 9h2v1h-2zM1 10h2v1h-2zM9 10h2v1h-2z"/></symbol>
+    <symbol id="reset" viewBox="0 0 12 12"><path d="M4 1h4v1h-4zM2 2h2v1h-2zM7 2h2v1h-2zM1 3h2v1h-2zM8 3h1v1h-1zM1 4h1v1h-1zM1 5h1v1h-1zM1 6h2v1h-2zM8 6h1v1h-1zM2 7h2v1h-2zM7 7h2v1h-2zM4 8h5v1h-5zM7 9h2v1h-2zM7 10h1v1h-1z"/></symbol>
+    <symbol id="eye" viewBox="0 0 12 12"><path d="M4 2h4v1h-4zM2 3h2v1h-2zM8 3h2v1h-2zM1 4h1v1h-1zM5 4h2v1h-2zM10 4h1v1h-1zM0 5h1v1h-1zM5 5h2v1h-2zM11 5h1v1h-1zM0 6h1v1h-1zM5 6h2v1h-2zM11 6h1v1h-1zM1 7h1v1h-1zM5 7h2v1h-2zM10 7h1v1h-1zM2 8h2v1h-2zM8 8h2v1h-2zM4 9h4v1h-4z"/></symbol>
+    <symbol id="surface" viewBox="0 0 12 12"><path d="M5 1h2v1h-2zM5 2h2v1h-2zM5 3h2v1h-2zM3 4h6v1h-6zM4 5h4v1h-4zM5 6h2v1h-2zM9 8h2v1h-2zM2 9h2v1h-2zM8 9h2v1h-2zM1 10h8v1h-8z"/></symbol>
+    <symbol id="nav" viewBox="0 0 12 12"><path d="M6 1h2v1h-2zM6 2h2v1h-2zM5 3h4v1h-4zM5 4h4v1h-4zM4 5h6v1h-6zM4 6h6v1h-6zM3 7h8v1h-8zM3 8h3v1h-3zM8 8h3v1h-3zM2 9h2v1h-2zM9 9h2v1h-2z"/></symbol>
+    <symbol id="skyline" viewBox="0 0 12 12"><path d="M6 1h1v1h-1zM5 2h3v1h-3zM5 3h3v1h-3zM2 4h2v1h-2zM5 4h3v1h-3zM2 5h2v1h-2zM5 5h3v1h-3zM10 5h1v1h-1zM1 6h3v1h-3zM5 6h6v1h-6zM1 7h3v1h-3zM5 7h6v1h-6zM1 8h3v1h-3zM5 8h6v1h-6zM1 9h10v1h-10z"/></symbol>
+    <symbol id="sun" viewBox="0 0 12 12"><path d="M5 0h2v1h-2zM5 1h2v1h-2zM2 2h2v1h-2zM9 2h2v1h-2zM4 3h4v1h-4zM3 4h1v1h-1zM8 4h1v1h-1zM0 5h2v1h-2zM3 5h1v1h-1zM8 5h1v1h-1zM10 5h2v1h-2zM0 6h2v1h-2zM3 6h1v1h-1zM8 6h1v1h-1zM10 6h2v1h-2zM3 7h1v1h-1zM8 7h1v1h-1zM4 8h4v1h-4zM2 9h2v1h-2zM9 9h2v1h-2zM5 10h2v1h-2zM5 11h2v1h-2z"/></symbol>
+    <symbol id="pixels" viewBox="0 0 12 12"><path d="M1 1h5v1h-5zM8 1h3v1h-3zM1 2h5v1h-5zM8 2h3v1h-3zM1 3h5v1h-5zM8 3h3v1h-3zM1 4h5v1h-5zM1 5h5v1h-5zM8 5h3v1h-3zM8 6h3v1h-3zM1 7h3v1h-3zM5 7h3v1h-3zM1 8h3v1h-3zM5 8h3v1h-3zM1 9h3v1h-3zM5 9h3v1h-3zM9 9h2v1h-2zM9 10h2v1h-2z"/></symbol>
+    <symbol id="zoom" viewBox="0 0 12 12"><path d="M3 1h2v1h-2zM7 1h2v1h-2zM3 2h2v1h-2zM7 2h2v1h-2zM2 3h3v1h-3zM7 3h3v1h-3zM2 4h3v1h-3zM7 4h3v1h-3zM1 5h10v1h-10zM1 6h10v1h-10zM1 7h1v1h-1zM5 7h2v1h-2zM10 7h1v1h-1zM1 8h1v1h-1zM5 8h2v1h-2zM10 8h1v1h-1zM1 9h10v1h-10z"/></symbol>
+    <symbol id="photo" viewBox="0 0 12 12"><path d="M4 1h4v1h-4zM4 2h4v1h-4zM1 3h10v1h-10zM1 4h4v1h-4zM7 4h4v1h-4zM1 5h3v1h-3zM8 5h3v1h-3zM1 6h3v1h-3zM8 6h3v1h-3zM1 7h4v1h-4zM7 7h4v1h-4zM1 8h10v1h-10zM1 9h10v1h-10z"/></symbol>
+    <symbol id="search" viewBox="0 0 12 12"><path d="M3 1h4v1h-4zM2 2h2v1h-2zM6 2h2v1h-2zM2 3h1v1h-1zM7 3h1v1h-1zM2 4h1v1h-1zM7 4h1v1h-1zM2 5h2v1h-2zM6 5h2v1h-2zM3 6h5v1h-5zM7 7h2v1h-2zM8 8h2v1h-2zM9 9h2v1h-2z"/></symbol>
+    <symbol id="tree" viewBox="0 0 12 12"><path d="M5 1h2v1h-2zM4 2h4v1h-4zM3 3h6v1h-6zM4 4h4v1h-4zM3 5h6v1h-6zM2 6h8v1h-8zM3 7h6v1h-6zM2 8h8v1h-8zM5 9h2v1h-2zM5 10h2v1h-2z"/></symbol>
+    <symbol id="ship" viewBox="0 0 12 12"><path d="M7 2h1v1h-1zM6 3h3v1h-3zM5 4h5v1h-5zM4 5h7v1h-7zM2 6h7v1h-7zM1 7h6v1h-6zM2 8h2v1h-2zM1 9h1v1h-1z"/></symbol>
   </svg>
   <main>
     <canvas id="view" aria-label="Live view from your spacecraft"></canvas>
-    <div id="status" role="status"><img src="mark.svg" width="54" height="54" alt=""><span>Linking to the cluster</span></div>
+    <div id="status" role="status"><svg aria-hidden="true"><use href="#planet"/></svg><b>&lt;CPU~WORLD&gt;</b><span>Connecting...</span></div>
     <div id="hud">
       <div id="markers"></div>
       <div id="flightMeter" hidden role="group" aria-label="Latest complete frame. Delivery is a minimum estimate. All times in milliseconds.">
@@ -65,29 +68,23 @@
       <div class="reticle" aria-hidden="true"><i></i></div>
       <header>
         <div class="flightBrand">
-          <div class="brand"><img src="mark.svg" alt="" width="42" height="42">PERIHELION</div>
+          <div class="brand"><svg aria-hidden="true"><use href="#planet"/></svg><span>&lt;CPU~WORLD&gt;</span></div>
+          <button data-panel="destinations" id="go" title="Destinations (M)" aria-label="Destinations"><svg aria-hidden="true"><use href="#nav"/></svg>Navigate<kbd>M</kbd></button>
+        </div>
+        <nav>
           <div id="daylight" role="group" aria-label="Shared daylight speed" hidden>
             <button type="button" id="dayCycle" aria-keyshortcuts="." aria-label="Cycle shared daylight speed">
-              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.25"/><path d="M12 1.8v2.6m0 15.2v2.6M1.8 12h2.6m15.2 0h2.6M4.8 4.8l1.85 1.85m10.7 10.7 1.85 1.85m0-14.4-1.85 1.85m-10.7 10.7L4.8 19.2"/></svg>
-              <span class="dayName">Daylight<small>Shared</small></span>
+              <svg aria-hidden="true"><use href="#sun"/></svg>
               <span id="dayRate">1×</span>
             </button>
-            <button type="button" data-day-rate="1" aria-keyshortcuts="0" aria-label="Normal daylight speed, 1×" title="Return to normal daylight (0)">1×</button>
-            <button type="button" data-day-rate="2" aria-label="Set shared daylight to 2×">2×</button>
-            <button type="button" data-day-rate="5" aria-label="Set shared daylight to 5×">5×</button>
-            <button type="button" data-day-rate="10" aria-label="Set shared daylight to 10×">10×</button>
-            <button type="button" data-day-rate="30" aria-label="Set shared daylight to 30×">30×</button>
             <span id="dayStatus" role="status" aria-atomic="true"></span>
           </div>
-        </div>
-        <div id="heading" aria-label="Heading"><i></i><div id="ticks"></div><b id="degrees">000°</b></div>
-        <nav>
           <button data-panel="crew" aria-label="Pilots in flight" title="Pilots in flight (P)" class="crew"><svg><use href="#pilot"/></svg><span id="pilots">1</span></button>
           <button data-panel="paint" title="Pixel art (F7)" aria-label="Pixel art" aria-keyshortcuts="F7" aria-expanded="false" aria-controls="panel">
-            <svg viewBox="0 0 20 20" aria-hidden="true" class="pixelIcon"><path fill="currentColor" stroke="none" d="M1 1h5v5H1zm7 0h5v5H8zM1 8h5v5H1zm7 0h5v5H8zm7 2h3v3h-3zM3 15h3v3H3zm6 0h3v3H9zm6 1h2v2h-2z"/><path fill="#ff9062" stroke="none" d="M15 1h4v4h-4z"/></svg>
+            <svg aria-hidden="true"><use href="#pixels"/></svg>
             <span id="paintMode">Pixel art</span>
           </button>
-          <button data-panel="cluster" aria-controls="inspector" aria-expanded="false" title="Cluster view (G)" aria-label="Cluster view"><svg><use href="#grid"/></svg><span class="wide">Cluster</span><i class="link"></i></button>
+          <button data-panel="cluster" aria-controls="inspector" aria-expanded="false" title="Cluster view (G)" aria-label="Cluster view"><svg><use href="#grid"/></svg><span class="wide">CPUs</span></button>
           <button data-panel="help" title="Flight controls (?)" aria-label="Flight controls"><svg><use href="#key"/></svg></button>
           <button id="full" title="Fullscreen (F)" aria-label="Fullscreen"><svg><use href="#fullscreen"/></svg></button>
         </nav>
@@ -96,18 +93,11 @@
         <div id="telemetry">
           <div class="cap" id="mode">Free flight</div>
           <div id="velocity"><span id="speed">0</span> <small id="speedUnit">km/s</small><small id="clearance" hidden></small></div>
-          <div id="throttle" aria-hidden="true"><i></i></div>
+          <span id="degrees" aria-label="Heading">000°</span>
         </div>
-        <button id="hint" data-panel="help" title="See flight controls">
-          <span><svg><use href="#mouse"/></svg>Drag to look</span>
-          <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>Fly</span>
-          <span class="rise"><kbd>Space</kbd><kbd>C</kbd>Up / down</span>
-          <span><kbd>Shift</kbd>Boost</span>
-        </button>
         <div id="routes">
           <button id="dive" title="Dive through Aurelia’s rings (B)" hidden><svg><use href="#planet"/></svg><span>Rings</span></button>
           <button id="descend" title="Fly to the nearest surface (L)" hidden><svg><use href="#surface"/></svg><span>Surface</span></button>
-          <button data-panel="destinations" id="go" title="Destinations (M)" aria-label="Destinations"><svg><use href="#planet"/></svg><span>Destinations</span><kbd>M</kbd></button>
         </div>
       </div>
       <div id="touch">
@@ -150,31 +140,14 @@
           </form>
         </section>
         <section id="destinations" hidden>
-          <div class="cap">Fly to orbit or make a low pass</div>
-          <button id="tetherMenu" aria-controls="terminals" hidden>
-            <svg viewBox="0 0 64 42" aria-hidden="true"><path d="M1 42a23 23 0 0 1 36 0M18 29 49 12M21 32 51 15M28 22l6 10m-3-12 6 10"/><circle cx="55" cy="9" r="8"/><path d="m33 23 5-3 3 6-5 3"/></svg>
-            <span>Space elevator<small>Aster to Caldera</small></span><svg><use href="#arrow"/></svg>
-          </button>
-          <div id="targets"></div>
-          <div class="passage" id="beyond" hidden>
-            <button type="button" class="jump" id="flyNadir" title="Visit Nadir, a black hole (O)">
-              <kbd>O</kbd>
-              <svg aria-hidden="true" viewBox="0 0 42 32" width="38" height="32" fill="none">
-                <g transform="rotate(-16 21 16)">
-                  <circle cx="21" cy="16" r="11" stroke="#ba7444" stroke-width="2.1"/>
-                  <circle cx="21" cy="16" r="9" stroke="#ffc783" stroke-width="1.7" fill="#060709"/>
-                  <path d="M1 17C13 17 28 16 41 16M5 18Q20 21 38 17" stroke="#ffdfa1" stroke-width="1.8"/>
-                  <path d="M31 16a10 10 0 0 0-10-10" stroke="#fff9dc" stroke-width="3"/>
-                </g>
-              </svg>
-              <div><span>Nadir</span><small id="rangeNadir">Black hole</small></div>
-              <svg><use href="#arrow"/></svg>
-            </button>
+          <div id="newPlaces">
+            <div class="searchBox"><svg aria-hidden="true"><use href="#search"/></svg><input id="findPlace" type="text" inputmode="search" placeholder="Search all worlds" aria-label="Search destinations" autocomplete="off" spellcheck="false"><button id="clearSearch" aria-label="Clear search" hidden><svg aria-hidden="true"><use href="#close"/></svg></button></div>
+            <div id="worlds" aria-label="World" role="group"></div>
+            <div id="kinds" aria-label="Destination type" role="group"></div>
+            <div id="results"></div>
+            <p id="noPlaces" role="status" hidden></p>
           </div>
-          <button id="resetFlight" class="row"><svg><use href="#reset"/></svg>Return to start<kbd>R</kbd></button>
-        </section>
-        <section id="terminals" hidden aria-label="Space elevator">
-          <button class="row" id="tetherBack"><svg><use href="#arrow"/></svg>All destinations</button>
+          <div class="line"><span id="resultCount" role="status"></span><button id="resetFlight"><svg aria-hidden="true"><use href="#reset"/></svg>Start over<kbd>R</kbd></button></div>
         </section>
         <section id="armada" hidden aria-label="Orbital fleet">
           <button id="fleetBack" title="Back to destinations"><svg aria-hidden="true"><use href="#arrow"/></svg><i class="glyph"></i><span id="fleetWorld"></span></button>
@@ -189,41 +162,29 @@
           <p id="rendezvous">Pilots using the same private link appear here.</p>
         </section>
         <section id="help" hidden>
-          <div class="cap">Ship controls</div>
+          <button data-panel="destinations" class="row"><svg><use href="#nav"/></svg>Destinations &amp; shortcuts<kbd>M</kbd></button>
+          <div class="touch-help">Drag the left stick to fly. Swipe the view to look. Tap a planet to approach it.</div>
           <dl id="commands">
             <dt>Look around</dt><dd>Drag or <kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd></dd>
             <dt>Fly &amp; strafe</dt><dd><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dd>
             <dt>Rise &amp; descend</dt><dd><kbd>Space</kbd><kbd>C</kbd></dd>
             <dt>Roll</dt><dd><kbd>Q</kbd><kbd>E</kbd></dd>
             <dt>Boost</dt><dd><kbd>Shift</kbd></dd>
-            <dt>Destinations</dt><dd><kbd>M</kbd></dd>
-<dt>Show machines and load</dt><dd><kbd>`</kbd></dd>
+            <dt>Show machines and load</dt><dd><kbd>`</kbd></dd>
             <dt>Fly to orbit</dt><dd><kbd>1</kbd> – <kbd id="lastKey">5</kbd></dd>
-            <dt>Nearest low pass</dt><dd><kbd>L</kbd></dd>
+            <dt>Low pass, then descend</dt><dd><kbd>L</kbd></dd>
             <dt id="landHint" hidden>Descend to ground or clouds</dt><dd id="landKey" hidden><kbd>X</kbd></dd>
-            <dt id="caveLabel" hidden>Pelagos limestone galleries</dt><dd id="caveKey" hidden><kbd>[</kbd></dd>
-            <dt id="lakeLabel" hidden>Lake Orra</dt><dd id="lakeKey" hidden><kbd>]</kbd></dd>
-            <dt id="riverLabel" hidden>Pelagos river landing</dt><dd id="riverKey" hidden><kbd>J</kbd></dd>
-            <dt id="forestLabel" hidden>Pelagos forest</dt><dd id="forestKey" hidden><kbd>V</kbd></dd>
-            <dt id="auroraLabel" hidden>Glacia aurora</dt><dd id="auroraKey" hidden><kbd>Y</kbd></dd>
-            <dt id="quayLabel" hidden>Solenne Quay</dt><dd id="quayKey" hidden><kbd>T</kbd></dd>
-            <dt id="ravelLabel" hidden>Ravel ore port</dt><dd id="ravelKey" hidden><kbd>\</kbd></dd>
-            <dt id="havenLabel" hidden>Haven Reach</dt><dd id="havenKey" hidden><kbd>I</kbd></dd>
-            <dt id="shoreLabel" hidden>Pelagos tide line</dt><dd id="shoreKey" hidden><kbd>U</kbd></dd>
-            <dt id="beltLabel" hidden>Cross Aurelia’s rings</dt><dd id="beltKey" hidden><kbd>B</kbd></dd>
-            <dt id="pairLabel" hidden>Active asteroid binary</dt><dd id="pairKey" hidden><kbd>K</kbd></dd>
-            <dt id="holeLabel" hidden>Nadir black hole</dt><dd id="holeKey" hidden><kbd>O</kbd></dd>
             <dt>Return to start</dt><dd><kbd>R</kbd></dd>
             <dt id="dayHint" hidden>Shared daylight · cycle / normal</dt><dd id="dayKeys" hidden><kbd>.</kbd><kbd>0</kbd></dd>
             <dt>Pilots &amp; cluster</dt><dd><kbd>P</kbd><kbd>G</kbd></dd>
             <dt>Hide HUD &amp; fullscreen</dt><dd><kbd>H</kbd><kbd>F</kbd></dd>
           </dl>
-          <p>Hold thrust to build speed. Flight assist slows a direct approach and lets you skim alongside. Click a planet label to travel there. Steer to take over.</p>
-          <div class="touch-help" hidden>Drag the left stick to fly. Swipe the view to look. Tap a planet to approach it.</div>
-          <p id="dayNote" hidden>Tap the sun to speed up daylight for everyone. Choose 1× to return to normal. Flight and weather keep their usual pace.</p>
+          <p>Hold thrust to build speed. Flight assist slows a direct approach and lets you skim alongside. Click a planet label to travel there. Look around during travel. Use thrust to take over.</p>
+          <p id="dayNote" hidden>The sun cycles daylight speed for everyone. Press 0 to reset it.</p>
           <button id="names" class="row" aria-pressed="true"><svg><use href="#planet"/></svg>Destination labels<kbd>N</kbd><i class="switch"></i></button>
           <button id="level" class="row" aria-pressed="true"><svg><use href="#surface"/></svg>Flight assist &amp; auto-level<kbd>Z</kbd><i class="switch"></i></button>
           <button class="row" data-panel="paint">Pixel art<kbd>F7</kbd></button>
+          <button id="fullHelp" class="row"><svg><use href="#fullscreen"/></svg>Toggle fullscreen<kbd>F</kbd></button>
           <button id="hide" class="row"><svg><use href="#eye"/></svg>Hide HUD<kbd>H</kbd></button>
         </section>
       </aside>
@@ -271,7 +232,7 @@
           </div>
           <div id="allocation" hidden>
             <div class="my-share"><span>Your workers</span><strong id="quota"></strong></div>
-            <canvas id="scaleTrack" width="320" height="52" aria-label="Recent active workers. Green marks additions and orange marks removals."></canvas>
+            <canvas id="scaleTrack" width="320" height="52" aria-label="Recent active workers. Tall marks show changes."></canvas>
             <div class="scale-info"><span id="scaling"></span><span id="pressure"></span></div>
             <div id="vmChoice" role="group" aria-label="How many machines draw your view" hidden>
               <div class="vm-row"><label for="vmMin">Min</label><input id="vmMin" type="range" min="1" max="128" step="1" aria-describedby="vmNote"><input id="vmMinCount" type="number" inputmode="numeric" min="1" max="128" step="1" aria-label="Min machines, as a number"></div>
@@ -299,7 +260,7 @@
           </div>
           <a id="openDuet" href="duet.html#live" title="Hiding the flight tab pauses your stream" target="_blank" rel="noopener noreferrer" hidden>Open the live CPU map ↗</a>
           <div class="chartKey"><span id="chartHelp">Rows by worker</span><button id="live" disabled>Latest →</button></div>
-          <button id="overlay" class="row" aria-pressed="true"><svg><use href="#grid"/></svg>Live strip boundaries<i class="switch"></i></button>
+          <button id="overlay" class="row" aria-pressed="false"><svg><use href="#grid"/></svg>Live strip boundaries<i class="switch"></i></button>
           <button id="meterToggle" type="button" class="row" aria-pressed="false" aria-controls="flightMeter" title="Keep a small timing bar when you close Cluster view"><svg><use href="#eye"/></svg>Keep timing bar in flight<i class="switch"></i></button>
           <div id="workers"></div>
           <details id="transport">
@@ -356,13 +317,8 @@
               <dt>Display interval · p95</dt><dd id="p95"></dd>
             </dl>
             <p>Callback includes decoder queues and scheduling. Compose uses the slowest conversion plus assembly. All regions measures conversion time for this frame, counting overlaps once. The control packet may be a routine update with no new input.</p>
-            <p>Each color identifies one VM. Strip brightness tracks its load. VM times measure elapsed work. Row times sum the work across cores. Reused images update the instruments without counting as new frames.</p>
+            <p>Select a VM to isolate its strips. Strip brightness tracks its load. VM times measure elapsed work. Row times sum the work across cores. Reused images update the instruments without counting as new frames.</p>
           </details>
-          <a id="openAtlas" href="direction.html#tree" target="_blank" rel="noopener noreferrer">Research tree &amp; live cluster ↗</a>
-          <a id="openLab" href="lab.html" target="_blank" rel="noopener noreferrer">Flight lab &amp; live tests ↗</a>
-          <a id="openClimate" href="climate.html" target="_blank" rel="noopener noreferrer">Live weather cutaway ↗</a>
-          <a id="openStorm" hidden href="vapor.html" target="_blank" rel="noopener noreferrer">Aurelia · live cloud layers ↗</a>
-          <a id="openTrack" hidden href="binary.html" target="_blank" rel="noopener noreferrer">Kestrel · live gravity &amp; dust ↗</a>
           <div id="version"></div>
         </section>
       </aside>

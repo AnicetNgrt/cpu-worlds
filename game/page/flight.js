@@ -92,15 +92,13 @@ const frontierSites=[
 ];
 const havenNames=['haven','ferry','breakwater','freight','arcade','overlook','market','roofs'];
 const portNames=['quay','pier','arrivals','refinery','strand','tram','exchange','underworks'];
-const modes={rail:'Aboard · Look around',terminal:'Spacelift',cabin:'Lift · Look around',horizon:'Nadir · Orbital survey',habitat:'Solenne Quay',kestrel:'Kestrel drift',manual:'Free flight',approach:'Approach',orbit:'Orbit',surface:'Surface pass',descent:'Descending',ring:'Ring crossing',rendezvous:'Rendezvous',formation:'Formation'};
-const bodyColors=['#45a9cd','#ecaa64','#b8a599','#dc626b','#82dcec','#69edfd'];
+const modes={rail:'Aboard · Look around',terminal:'Spacelift',cabin:'Lift · Look around',horizon:'Nadir · Orbital survey',habitat:'Settlement',kestrel:'Kestrel drift',manual:'Free flight',approach:'Approach',orbit:'Orbit',surface:'Surface pass',descent:'Descending',ring:'Ring crossing',rendezvous:'Rendezvous',formation:'Formation'};
 const station=body=>!body?.reference&&(body?.kind==='station'||body?.id===5);
 const vortex=body=>body?.id===1&&!!body.stormEye;
-const palette=['#ff9062','#5cd7da','#ca94ff','#f4ce69','#86a9ff','#80eeaa','#f17da9','#bfc981'];
-const tone=id=>palette[id]||'hsl('+Math.round(id*137.508%360)+' 72% 67%)';
+const tone=id=>window.consoleInks.tone(id)
 const decoder=new TextDecoder();
 let ws, data, ack=0, dx=0, dy=0, retries=0, lastDisplay=0, toastTimer, unhideTimer;
-let panel='', inspecting=false, overlay=true, drag=null, stick=null, destination=null;
+let panel='', inspecting=false, overlay=false, drag=null, stick=null, destination=null;
 let names=true;
 let chart='strips', selected=null, pinned=null, timeline=[], cursor=0;
 let cameraHistory=null;
@@ -190,7 +188,7 @@ function bindDaylight(transmit){
   const step=document.getElementById('dayCycle');
   const label=document.getElementById('dayRate');
   const status=document.getElementById('dayStatus');
-  const choices=[...root.querySelectorAll('[data-day-rate]')];
+
   const rates=[1,2,5,10,30];
   const help=[document.getElementById('dayHint'),document.getElementById('dayKeys'),document.getElementById('dayNote')];
   let revision=-1,selected=1;
@@ -198,7 +196,7 @@ function bindDaylight(transmit){
     selected=value;
     label.textContent=value+'×';
     root.dataset.rate=String(value);
-    for(const button of choices)button.setAttribute('aria-pressed',String(+button.dataset.dayRate===value));
+
     const next=rates[(rates.indexOf(value)+1)%rates.length];
     step.title='Shared daylight '+value+'× · Click or press . for '+next+'× · 0 returns to 1×';
     step.setAttribute('aria-label','Shared daylight '+value+'×. Cycle to '+next+'×');
@@ -212,7 +210,7 @@ function bindDaylight(transmit){
     const button=event.target.closest('button');
     if(!button||!root.contains(button))return;
     if(button===step)cycle();
-    else change(+button.dataset.dayRate);
+
     // Pointer use should not turn a subsequent thrust key into a button press.
     if(event.detail&&document.activeElement===button)button.blur();
   });
@@ -1593,7 +1591,7 @@ function connect(){
   async function start(){
     connections++;
     machines?.clear();
-    if(connections>1)refreshSites?.();
+    if(connections>1)navigation.load();
     cameraHistory=null;
     clearClock();
     ack=lastAck=shown=shotSeq=lastEventSeq=media=pageOwn=0;
@@ -2557,8 +2555,8 @@ function toast(msg){
   toastTimer=setTimeout(()=>$('toast').hidden=true,2400);
 }
 function setPanel(name=''){
-  if(name==='destinations')refreshSites?.(true);
-  if(name==='paint')releaseAll();
+  if(!name&&$('panel').contains(document.activeElement))document.activeElement.blur();
+  if(name){releaseAll();if(inspecting)dock(false)}
   panel=name;
   $('panel').hidden=!name;
   for(const s of all('#panel section')) s.hidden=s.id!==name;
@@ -2566,9 +2564,11 @@ function setPanel(name=''){
   if(name){
     $('hud').hidden=false;
     $('unhide').hidden=true;
-    text($('title'),{destinations:'Destinations',armada:'Orbital fleet',terminals:'Space elevator',paint:'Pixel art',help:'Flight controls',crew:'Pilots'}[name]);
+    text($('title'),{destinations:'Destinations',armada:'Orbital fleet',paint:'Pixel art',help:'Flight controls',crew:'Pilots'}[name]);
     $('panel').scrollTop=0;
     $(name).scrollTop=0;
+    if(name==='destinations')navigation.open();
+    else $('exit').focus({preventScroll:true});
     if(data) detail(data);
   }
 }
@@ -2578,7 +2578,8 @@ function dock(open){
   $('inspector').hidden=$('cluster').hidden=!open;
   document.querySelector('[data-panel=cluster]').setAttribute('aria-expanded',open);
   if(open){
-    $('inspector').scrollTop=0;
+    setPanel();releaseAll();$('cluster').scrollTop=0;
+    $('clusterExit').focus({preventScroll:true});
     $('hud').hidden=false;
     $('unhide').hidden=true;
     if(data) detail(data);
@@ -2611,21 +2612,7 @@ async function fullscreen(){
     else toast('Use your browser’s fullscreen control');
   }catch{toast('Fullscreen is unavailable in this browser')};
 }
-const nearestSettlement=document.createElement('button');
-nearestSettlement.className='tetherFlight';
-nearestSettlement.hidden=true;
-nearestSettlement.innerHTML='<i></i><b>Nearest settlement</b><small></small>'+icon('arrow');
-nearestSettlement.onclick=()=>{
-  const body=data?.bodies.find(b=>b.id===data.near&&b.towns);
-  if(!body)return;
-  releaseAll();
-  destination=body.id;
-  control('travel',performance.now(),{town:'nearest',dest:body.id});
-  setPanel();
-  toast(body.name+' · Nearest settlement');
-};
-$('targets').before(nearestSettlement);
-const refreshSites=window.periSites?.({$,text,control,toast,releaseAll,setPanel,setDestination:v=>destination=v,bodies:()=>data?.bodies,near:()=>data?.near});
+const navigation=window.periSites({$,icon,control,toast,releaseAll,setPanel,setDestination:v=>destination=v,near:()=>data?.near});
 const cableStops=[
   ['estuary','Aster','Ocean city',0],
   ['gantry','Ocean gantry','Transfer ring',0],
@@ -2658,41 +2645,6 @@ function cableFlight(request){
   toast(stop[1]+' · '+stop[2]);
   return true;
 }
-if($('tetherMenu')){
-  $('tetherMenu').onclick=()=>setPanel('terminals');
-  $('tetherBack').onclick=()=>setPanel('destinations');
-  for(const [i,[key,label,caption]] of cableStops.entries()){
-    if(i===0||key==='climber'||key==='caldera'){
-      const h=document.createElement('div');h.className='cap';
-      h.dataset.cableGroup=i===0?'sea':key==='climber'?'line':'moon';
-      text(h,i===0?'Pelagos':key==='climber'?'10,000 km cable':'Cinder');
-      $('terminals').append(h);
-    }
-    const b=document.createElement('button');
-    b.className='tetherFlight';b.dataset.cable=key;
-    b.innerHTML='<i></i><b></b><small></small>'+icon('arrow');
-    text(b.querySelector('b'),label);
-    text(b.querySelector('small'),caption);
-    b.onclick=()=>cableFlight(key);
-    $('terminals').append(b);
-  }
-}
-function syncCableMenu(body){
-  const button=$('tetherMenu');
-  if(!button)return;
-  const stamp=body?.tether?(body.cableStops?.join(',')??'*'):'-';
-  if(button.dataset.stops===stamp)return;
-  button.dataset.stops=stamp;
-  const groups=new Set();
-  for(const entry of $('terminals').querySelectorAll('[data-cable]')){
-    const key=entry.dataset.cable;
-    entry.hidden=!cableVisible(key,body);
-    if(!entry.hidden)groups.add(key==='climber'||key==='highwire'?'line':cableStops.find(q=>q[0]===key)[3]===2?'moon':'sea');
-  }
-  for(const h of $('terminals').querySelectorAll('[data-cable-group]'))h.hidden=!groups.has(h.dataset.cableGroup);
-  button.hidden=!groups.size;
-  if(button.hidden&&panel==='terminals')setPanel('destinations');
-}
 const flyBy=['Lead ship','Docking bay','Escort','Capital','Ferry quay'];
 const capitals=[
   ['Seed vault',72000,'M2 14l5-3 7-5 12-1 12 4 7 4 8 3-8 3-7 4-12 4-12-1-7-5-5-3zM15 14L21 8l9 1 7 4-11-1zM15 18l6 6 9-1 7-4-11 1zM2 16h51'],
@@ -2722,11 +2674,11 @@ function openFleet(world,back){
   const planet=data?.bodies[world];
   if(!planet?.fleet?.length)return;
   text($('fleetWorld'),planet.name);
-  $('armada').style.setProperty('--tone',bodyColors[world]);
-  const top=$('destinations').scrollTop;
+
+  const top=$('results').scrollTop;
   $('fleetBack').onclick=()=>{
     setPanel('destinations');
-    $('destinations').scrollTop=top;
+    $('results').scrollTop=top;
     back.focus({preventScroll:true});
   };
   const rows=$('fleetShips');
@@ -2760,18 +2712,6 @@ function openFleet(world,back){
   setPanel('armada');
   $('fleetBack').focus({preventScroll:true});
 }
-function withFleet(row,b){
-  if(!b.fleet?.length)return row;
-  const group=document.createElement('div'),open=document.createElement('button');
-  open.className='fleetLink';
-  open.dataset.world=b.id;
-  open.setAttribute('aria-label',b.name+' orbital fleet');
-  open.setAttribute('aria-controls','armada');
-  open.innerHTML='<svg viewBox="0 0 26 20" aria-hidden="true"><path d="M2 2l9 4-9 2 2-3zM2 12l9 4-9 2 2-3zM13 6l11 4-11 4 2-4z"/></svg>Orbital fleet <span>'+b.fleet.length+' formations</span>'+icon('arrow');
-  open.onclick=()=>openFleet(b.id,open);
-  group.append(row,open);
-  return group;
-}
 function flyCarrier(){
   if(!data?.bodies[5]?.carrier)return;
   releaseAll();
@@ -2780,12 +2720,12 @@ function flyCarrier(){
   setPanel();
   toast('Carrier approach · Kalyx');
 }
-function go(id,low=false){
+function go(id,low=false,autoLand=false){
   if(!data) return;
   const b=data.bodies.find(b=>b.id===id);
   if(!b||b.reference) return;
   const returnToRim=vortex(b)&&data.mode==='manual'&&data.agl<.15;
-  if(low&&!returnToRim&&b.descent&&data.near===id&&(data.mode==='surface'||data.agl<(vortex(b)?.36:.33)))return land(id);
+  if(autoLand&&low&&!returnToRim&&b.descent&&data.near===id&&(data.mode==='surface'||data.agl<(vortex(b)?.36:.33)))return land(id);
   releaseAll();
   destination=id;
   control('travel',performance.now(),low?{surface:id}:{jump:id});
@@ -2834,6 +2774,7 @@ function flyRiver(){
   toast('River landing · Pelagos');
 }
 function flyShore(){
+  if(navigation.shortcut('U'))return;
   if(!data?.bodies[0]?.shore) return;
   releaseAll();
   destination=0;
@@ -2886,6 +2827,7 @@ function flyAurora(){
   toast('Southern lights · Glacia');
 }
 function flyForest(){
+  if(navigation.shortcut('V'))return;
   if(!data?.bodies[0]?.forest) return;
   releaseAll();
   destination=0;
@@ -2988,7 +2930,7 @@ async function saveView(){
     const png=await new Promise(resolve=>out.toBlob(resolve,'image/png'));
     if(!png||png.type!=='image/png')throw Error('PNG unavailable');
     const link=document.createElement('a');
-    link.download='Perihelion-'+new Date().toISOString().replace(/[:.]/g,'-')+'.png';
+    link.download='CPU~WORLD-'+new Date().toISOString().replace(/[:.]/g,'-')+'.png';
     link.href=URL.createObjectURL(withPose(png,pose));
     try{link.click()}finally{setTimeout(()=>URL.revokeObjectURL(link.href),60000)}
     toast('Saving view and game camera to PNG');
@@ -3000,10 +2942,10 @@ photo.id='saveView';
 photo.type='button';
 photo.className='row';
 photo.title='Download the rendered picture and its in-game camera. Nothing is uploaded.';
-photo.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3Z"/><circle cx="12" cy="13" r="4"/></svg>Save view<kbd>F8</kbd>';
+photo.innerHTML=icon('photo')+'Save view<kbd>F8</kbd>';
 $('hide')?.after(photo);
 photo.onclick=e=>{if(e.isTrusted)saveView()};
-const shortcuts={F7:()=>toggle('paint'),Backquote:()=>window.periLoadMap?.next(),IntlBackslash:()=>window.periLoadMap?.next(),KeyZ:toggleLevel,KeyM:()=>toggle('destinations'),KeyG:()=>toggle('cluster'),KeyP:()=>toggle('crew'),Slash:()=>toggle('help'),KeyL:()=>go(data?.target??data?.near,true),KeyX:()=>land(),KeyB:dive,KeyJ:flyRiver,BracketLeft:()=>flyBasin('cave'),BracketRight:()=>flyBasin('lake'),KeyU:flyShore,KeyV:flyForest,KeyT:()=>flyPort(),KeyI:()=>flyHaven(),Backslash:()=>flyOutpost(2),KeyY:flyAurora,KeyK:flyBinary,KeyO:flyNadir,KeyF:fullscreen,KeyH:hud,KeyN:toggleNames,KeyR:reset,Escape:()=>{if($('hud').hidden) hud();else if(panel) setPanel();else dock(false)}};
+const shortcuts={F7:()=>toggle('paint'),Backquote:()=>window.periLoadMap?.next(),IntlBackslash:()=>window.periLoadMap?.next(),KeyZ:toggleLevel,KeyM:()=>toggle('destinations'),KeyG:()=>toggle('cluster'),KeyP:()=>toggle('crew'),Slash:()=>toggle('help'),KeyL:()=>go(data?.target??data?.near,true,true),KeyX:()=>land(),KeyB:dive,KeyJ:flyRiver,BracketLeft:()=>flyBasin('cave'),BracketRight:()=>flyBasin('lake'),KeyU:flyShore,KeyV:flyForest,KeyT:()=>flyPort(),KeyI:()=>flyHaven(),Backslash:()=>flyOutpost(2),KeyY:flyAurora,KeyK:flyBinary,KeyO:flyNadir,KeyF:fullscreen,KeyH:hud,KeyN:toggleNames,KeyR:reset,Escape:()=>{if($('hud').hidden) hud();else if(panel) setPanel();else dock(false)}};
 window.addEventListener('keydown',e=>{
   if(daylight?.key(e))return;
   if(e.metaKey||e.altKey||e.ctrlKey&&!movement.has(e.code)) return;
@@ -3114,12 +3056,12 @@ $('stick').onpointermove=e=>{
   if(e.pointerId!==stick) return;
   const box=$('stick').getBoundingClientRect();
   const x=e.clientX-box.x-box.width/2,y=e.clientY-box.y-box.height/2;
-  const fac=30/Math.max(30,Math.hypot(x,y));
-  $('stick').children[1].style.transform='translate('+x*fac+'px,'+y*fac+'px)';
+  const travel=box.width*.3,fac=travel/Math.max(travel,Math.hypot(x,y));
+  $('stick').children[1].style.transform='translate('+Math.round(x*fac/window.consoleInks.scale)+'px,'+Math.round(y*fac/window.consoleInks.scale)+'px)';
   const old=Array.from(joystick).join();
   joystick.clear();
-  if(Math.abs(x*fac)>10) joystick.add(x<0?'KeyA':'KeyD');
-  if(Math.abs(y*fac)>10) joystick.add(y<0?'KeyW':'KeyS');
+  if(Math.abs(x*fac)>travel/3) joystick.add(x<0?'KeyA':'KeyD');
+  if(Math.abs(y*fac)>travel/3) joystick.add(y<0?'KeyW':'KeyS');
   if(joystick.size) zoom?.lower();
   if(old!==Array.from(joystick).join()) control('stick',e.timeStamp);
 };
@@ -3135,10 +3077,10 @@ for(const b of all('[data-thrust]')){
 for(const b of all('[data-panel]')) b.onclick=()=>toggle(b.dataset.panel);
 $('exit').onclick=()=>setPanel();
 $('clusterExit').onclick=()=>dock(false);
-$('full').onclick=fullscreen;
+$('full').onclick=$('fullHelp').onclick=fullscreen;
 $('hide').onclick=$('unhide').onclick=hud;
 $('names').onclick=toggleNames;
-$('descend').onclick=()=>go(data?.target??destination??data?.near,true);
+$('descend').onclick=()=>go(data?.target??data?.near,true,true);
 function delivery(bands,dual=false,automatic=false,source=2){
   if((bands||dual)&&!canAVC)return;
   if(bands&&(!window.periTiles||bands>(data?.maxBands??0)))return;
@@ -3181,177 +3123,48 @@ $('overlay').onclick=()=>{
   else if(data) boundaries(data);
 };
 
+let targetKey=''
 function initTargets(bodies){
-  if($('tetherMenu'))$('tetherMenu').hidden=!bodies[0]?.tether;
-  $('targets').dataset.armada=String(!!bodies[0]?.fleet);
-  if(panel==='armada')setPanel('destinations');
-  $('targets').dataset.vortex=String(vortex(bodies[1]));
-  $('targets').replaceChildren();
+  // Live capabilities change at a gateway handoff. Positions change every frame.
+  const key=bodies.map(b=>[b.name,b.reference,b.towns,b.rings,b.lakes,b.caves,b.river,b.shore,b.ports,b.habitats,
+    b.aurora,b.forest,!!b.stormEye,b.descent,b.fleet,b.skyway,b.tether,b.cableStops,b.carrier,b.kestrel,!!b.horizon].join('|')).join(';')
+  if(key===targetKey)return
+  targetKey=key
   text($('lastKey'),bodies.filter(b=>!b.reference).length);
-  $('targets').dataset.reference=String(!!bodies[5]?.reference);
-  for(const name of ['lake','cave'])$(name+'Label').hidden=$(name+'Key').hidden=!bodies[0]?.[name+'s'];
-  $('riverLabel').hidden=$('riverKey').hidden=!bodies[0]?.river;
-  $('shoreLabel').hidden=$('shoreKey').hidden=!bodies[0]?.shore;
-  $('ravelLabel').hidden=$('ravelKey').hidden=!bodies[2]?.ports?.length;
-  $('havenLabel').hidden=$('havenKey').hidden=!bodies[0]?.ports?.length;
-  $('quayLabel').hidden=$('quayKey').hidden=!bodies[1]?.habitats;
-  $('auroraLabel').hidden=$('auroraKey').hidden=!bodies[4]?.aurora;
-  $('forestLabel').hidden=$('forestKey').hidden=!bodies[0]?.forest;
-  $('beltLabel').hidden=$('beltKey').hidden=!bodies[1]?.rings;
-  $('openStorm').hidden=!bodies[1]?.stormEye;
-  $('beyond').hidden=$('holeKey').hidden=$('holeLabel').hidden=!bodies[5]?.horizon;
-  $('flyNadir').onclick=flyNadir;
-  $('openTrack').hidden=$('pairLabel').hidden=$('pairKey').hidden=!bodies[5]?.kestrel;
   $('landHint').hidden=$('landKey').hidden=!bodies.some(b=>b.descent);
+  const routes=[]
   for(const b of bodies){
-    const row=document.createElement('div');
-    row.className='target';
-    row.style.setProperty('--tone',bodyColors[b.id]);
-    row.innerHTML='<button class="jump"><kbd></kbd><i class="glyph'+(b.id===1?' ring':'')+'"></i><div><span></span><small></small></div>'+icon('arrow')+'</button><button class="land">'+icon('surface')+'Surface</button>';
-    text(row.querySelector('kbd'),b.id+1);
-    text(row.querySelector('span'),b.name);
-    row.querySelector('small').id='dist'+b.id;
-    row.firstChild.title='Orbit '+b.name;
-    row.lastChild.title='Surface pass · '+b.name;
-    if(vortex(b)){
-      row.lastChild.title='Visit the Great Spot on '+b.name;
-      row.lastChild.innerHTML=icon('surface')+'Storm';
+    const add=(name,run,key='',type='Flight',extra='')=>routes.push({name,world:b.reference?'Space':b.name,type,run,key,extra})
+    if(!b.reference){
+      add('Orbit',()=>go(b.id),String(b.id+1))
+      add(station(b)?'Station pass':vortex(b)?'Storm pass':'Low pass',()=>go(b.id,true),'','Flight','surface')
+      if(b.descent)add(vortex(b)?'Enter storm':b.descent==='clouds'?'Enter clouds':'Land',()=>land(b.id))
     }
-    if(station(b)){
-      row.querySelector('.glyph').outerHTML='<svg class="habitat"><use href="#station"/></svg>';
-      row.lastChild.title='Station pass · '+b.name;
-      row.lastChild.innerHTML=icon('station')+'Inspect';
-    }
-    if(b.id===5&&b.carrier){
-      row.classList.add('shipyard');
-      const link=document.createElement('button');
-      link.className='river ship';
-      link.title='Approach the Kalyx processing carrier';
-      link.innerHTML=icon('pilot')+'Kalyx';
-      link.onclick=flyCarrier;
-      row.lastChild.before(link);
-    }
-    if(b.id===5 && b.kestrel){
-      const link=document.createElement('button');
-      link.className='rings';
-      link.title='Approach the active binary asteroid (K)';
-      link.innerHTML=icon('planet')+'Kestrel';
-      link.onclick=flyBinary;
-      row.lastChild.before(link);
-    }
-    if(b.id===0 && b.river){
-      const link=document.createElement('button');
-      link.className='river';
-      link.title='Land beside a river on Pelagos (J)';
-      link.innerHTML=icon('water')+'River';
-      link.onclick=flyRiver;
-      row.lastChild.before(link);
-    }
-    if(b.id===0 && b.shore){
-      const link=document.createElement('button');
-      link.className='river shore';
-      link.title='Land at the tide line on Pelagos (U)';
-      link.innerHTML=icon('water')+'Shore';
-      link.onclick=flyShore;
-      row.lastChild.before(link);
-    }
-    if(b.skyway){
-      const link=document.createElement('button');
-      link.className='river aurora';
-      link.title=b.id?'Watch Pelagos from Cinder':'Look toward Aurelia above the cloud tops';
-      link.innerHTML=icon('planet')+(b.id?'Moonrise':'Conjunction');
-      link.onclick=()=>flySkyway(b.skyway);
-      row.lastChild.before(link);
-    }
-    if(b.id===4 && b.aurora){
-      const link=document.createElement('button');
-      link.className='river aurora';
-      link.title='Approach the southern lights on Glacia (Y)';
-      link.innerHTML=icon('planet')+'Aurora';
-      link.onclick=flyAurora;
-      row.lastChild.before(link);
-    }
-    if(b.id===0 && b.forest){
-      const link=document.createElement('button');
-      link.className='river forest';
-      link.title='Descend to a forest clearing on Pelagos (V)';
-      link.innerHTML=icon('canopy')+'Forest';
-      link.onclick=flyForest;
-      row.lastChild.before(link);
-    }
-    if(b.id===0)for(const [place,name,title,key] of [['cave','Caves','Limestone galleries','['],['lake','Lake','Lake Orra',']']]){
-      if(!b[place+'s'])continue;
-      row.classList.add('basins');
-      const link=document.createElement('button');
-      link.className='river '+place;
-      link.title=title+' ('+key+')';
-      link.innerHTML=icon(place==='cave'?'planet':'water')+name;
-      link.onclick=()=>flyBasin(place);
-      row.lastChild.before(link);
-    }
-    if(b.id===0&&b.ports?.length){
-      row.classList.add('reach');
-      const labels=['Haven','Ferry','Breakwater','Freight','Arcade','Overlook','Market','Roofs'];
-      for(const [which,title] of labels.slice(0,b.ports.length).entries()){
-        const link=document.createElement('button');
-        link.title=b.ports[which]+(which?'':' (I)');
-        link.dataset.haven=which;
-        link.className='river landing';
-        link.innerHTML=icon(['skyline','nav','water','derrick','pilot','planet','pilot','skyline'][which])+title;
-        link.onclick=()=>flyHaven(which);
-        row.lastChild.before(link);
-      }
-    }
-    const complex=frontierSites.find(q=>q.world===b.id);
-    if(complex&&b.ports?.length){
-      row.classList.add('outpost');
-      for(const [which,title] of complex.names.slice(0,b.ports.length).entries()){
-        const link=document.createElement('button');
-        link.title=b.ports[which];
-        link.dataset.outpost=which;
-        link.className='river industrial';
-        link.innerHTML=icon(['skyline','planet','nav','derrick','nav','planet','pilot','derrick'][which])+title;
-        link.onclick=()=>flyOutpost(b.id,which);
-        row.lastChild.before(link);
-      }
-    }
-    if(b.id===1 && b.rings){
-      const link=document.createElement('button');
-      link.className='rings';
-      link.title='Dive through Aurelia’s rings (B)';
-      link.innerHTML=icon('planet')+'Rings';
-      link.onclick=dive;
-      row.lastChild.before(link);
-    }
-    if(b.id===1&&b.habitats?.length>=3){
-      row.classList.add('harbor');
-      const ports=b.ports||b.habitats;
-      for(const [which,title] of ['Quay','Pier','Arrivals','Refinery','Strand','Tram','Exchange','Works'].slice(0,ports.length).entries()){
-        const link=document.createElement('button');
-        link.title=ports[which]+(which?'':' (T)');
-        link.dataset.port=which;
-        link.className=which>=4?'river quay metro':'river quay';
-        link.innerHTML=icon(['skyline','nav','pilot','derrick','pilot','nav','skyline','derrick'][which])+title;
-        link.onclick=()=>flyPort(which);
-        row.lastChild.before(link);
-      }
-    }
-    if(b.reference){
-      row.firstChild.hidden=true
-      row.lastChild.hidden=true
-      row.hidden=!b.kestrel
-    }
-    row.firstChild.onclick=()=>go(b.id);
-    row.lastChild.onclick=()=>go(b.id,true);
-    $('targets').append(withFleet(row,b));
+    if(b.rings)add('Rings',dive,'B','Space')
+    if(b.carrier)add('Kalyx',flyCarrier,'','Space','carrier')
+    if(b.kestrel)add('Kestrel',flyBinary,'K','Space','binary asteroid')
+    if(b.horizon)add('Nadir',flyNadir,'O','Space','black hole')
+    if(b.river)add('River landing',flyRiver,'J','Nature')
+    if(b.shore)add('Tide line',flyShore,'U','Nature','shore')
+    if(b.forest)add('Forest clearing',flyForest,'V','Nature')
+    if(b.lakes)add('Lake Orra',()=>flyBasin('lake'),']','Nature')
+    if(b.caves)add('Limestone galleries',()=>flyBasin('cave'),'[','Nature','caves')
+    if(b.aurora)add('Southern lights',flyAurora,'Y','Nature','aurora')
+    if(b.skyway)add(b.skyway==='moonrise'?'Moonrise':'Conjunction',()=>flySkyway(b.skyway),'','Space')
+    if(b.fleet?.length)add('Orbital fleet',button=>openFleet(b.id,button),'','Space',b.fleet.join(' '))
+    for(const [i,name] of (b.ports??b.habitats??[]).entries())
+      add(name,()=>b.id===1?flyPort(i):flyOutpost(b.id,i),i?'':['I','T','\\'][b.id],'Places')
+    for(const [stop,name,caption,world] of cableStops)
+      if(world===b.id&&cableVisible(stop,bodies[0]))add(name+' · '+caption,()=>cableFlight(stop),'','Space','space elevator')
   }
+  navigation.update(bodies,routes)
 }
 const markers=new Map();
 function project(f){
   if(aim)f=aim.camera(f);
   else if(between)f=between.camera(f);
   // Match object-fit:cover, including the cropped field of view on phones.
-  const width=innerWidth,height=innerHeight;
+  const width=$('hud').clientWidth,height=$('hud').clientHeight;
   const scale=Math.max(width/f.w,height/f.h);
   const focal=f.h*scale/(2*f.tanHalf);
   const seen=new Set(), accepted=[];
@@ -3370,7 +3183,7 @@ function project(f){
     const west=!north && x+radius>width-148;
     if(north) y-=radius*.8;
     else x+=west?-radius:radius;
-    if(x<12||x>width-12||y<105||y>height-85) return;
+    if(x<8||x>width-8||y<56||y>height-56) return;
     if(accepted.some(a=>Math.abs(a.x-x)<132&&Math.abs(a.y-y)<50)) return;
     for(const body of f.bodies){
       if(!peer && body.id===item.id) continue;
@@ -3390,7 +3203,7 @@ function project(f){
       $('markers').append(b);
     }
     text(b.lastChild,km(dist-(item.radius||0)));
-    const px=Math.round(x+(north?0:west?-50:50)),py=Math.round(y-(north?11:17));
+    const px=Math.round(x+(north?0:west?-8:8)),py=Math.round(y-(north?8:0));
     if(b.px!==px||b.py!==py||b.west!==west||b.north!==north){
       b.px=px;b.py=py;b.west=west;b.north=north;
       b.classList.toggle('west',west);
@@ -3404,19 +3217,10 @@ function project(f){
   for(const [k,e] of markers) if(!seen.has(k)){e.remove();markers.delete(k)}
 }
 function update(f,now){
-  if($('targets').dataset.reference!==String(!!f.bodies[5]?.reference) ||
-    $('targets').dataset.armada!==String(!!f.bodies[0]?.fleet) ||
-    $('targets').childElementCount!==f.bodies.length || $('beltKey').hidden===!!f.bodies[1]?.rings ||
-    $('lakeKey').hidden===!!f.bodies[0]?.lakes || $('caveKey').hidden===!!f.bodies[0]?.caves ||
-    $('riverKey').hidden===!!f.bodies[0]?.river || $('shoreKey').hidden===!!f.bodies[0]?.shore ||
-    $('ravelKey').hidden===!!f.bodies[2]?.ports?.length ||
-    $('havenKey').hidden===!!f.bodies[0]?.ports?.length || $('quayKey').hidden===!!f.bodies[1]?.habitats || $('auroraKey').hidden===!!f.bodies[4]?.aurora || $('forestKey').hidden===!!f.bodies[0]?.forest || $('targets').dataset.vortex!==String(vortex(f.bodies[1]))) initTargets(f.bodies);
-  syncCableMenu(f.bodies[0]);
+  initTargets(f.bodies);
   if($('hud').hidden) return;
   project(f);
   text($('degrees'),String(Math.round(f.heading)%360).padStart(3,'0')+'°');
-  const phase=130-f.heading*2;
-  $('ticks').style.backgroundPosition=phase+'px 0,'+phase+'px bottom';
   const autonav=f.mode==='orbit'||f.mode==='surface'||f.mode==='ring'||f.mode==='descent';
   const local=f.agl<.36&&f.bodies.find(b=>b.id===f.near&&b.descent);
   const planet=autonav?f.bodies.find(b=>!b.reference&&b.id===(f.target??destination)):local;
@@ -3425,9 +3229,7 @@ function update(f,now){
   const pass=station(planet) && f.mode==='surface';
   const storm=vortex(planet);
   let state=pass?'Station pass':modes[f.mode]||f.mode;
-  if(f.mode==='habitat'&&f.near===0)state='Haven Reach';
-  if(f.mode==='habitat'&&f.near>=2)state=f.bodies[f.near]?.ports?.[0]||'Settlement';
-  if(f.mode==='habitat'&&f.place!=null)state=f.place||modes.manual;
+  if(f.mode==='habitat')state=f.place||modes.manual;
   if(storm&&planet===local){
     if(f.mode==='surface')state='Storm rim';
     else if(f.mode==='descent')state='Storm dive';
@@ -3483,7 +3285,6 @@ function update(f,now){
   const warp=f.speed>=299.792458;
   text($('speedUnit'),warp?'c':metres?'m/s':'km/s');
   text($('speed'),fmt.format(f.speed*(warp?1/299.792458:metres?1e6:1000)));
-  $('throttle').firstChild.style.width=Math.max(2,Math.min(158,158*f.speed/52.8))+'px';
   const landing=local&&f.mode==='surface';
   const cloudFlight=storm&&planet===local&&f.mode==='manual';
   const near=cloudFlight||autonav&&!!planet&&(f.mode==='orbit'||landing);
@@ -3500,7 +3301,7 @@ function update(f,now){
       $('descend').title=station(planet)?'Fly past Meridian':landing?'Descend from the low pass (X)':'Fly toward the surface';
     }
   }
-  $('foot').classList.toggle('near',near);
+
   text($('pilots'),f.peers.length+(f.peers.some(p=>p.id===f.me)?0:1));
   if(inspecting && overlay && !pinned) boundaries(f);
   // Keep the live overlay above on every frame. Inspector metadata can
@@ -3511,7 +3312,7 @@ function update(f,now){
 const bars=[];
 function clearOverlay(){while(bars.length) bars.pop().remove()}
 function boundaries(f){
-  const width=innerWidth,height=innerHeight;
+  const width=$('hud').clientWidth,height=$('hud').clientHeight;
   const scale=Math.max(width/f.w,height/f.h);
   const offset=(height-f.h*scale)/2;
   while(bars.length>f.strips.length) bars.pop().remove();
@@ -3565,15 +3366,6 @@ function queueInspector(){
   },Math.max(0,250+inspectorAt-performance.now()));
 }
 function detail(f,interactive=true){
-  if(panel==='destinations'){
-    const local=f.bodies.find(b=>b.id===f.near&&b.towns);
-    nearestSettlement.hidden=!local;
-    if(local)text(nearestSettlement.querySelector('small'),local.name);
-    const range=d=>d>149597?fmt.format(d/149597.87)+' AU':km(d);
-    for(const b of f.bodies) text($('dist'+b.id),range(distance(f.pos,b.pos)-b.radius));
-    const hole=f.bodies[5]?.horizon;
-    if(hole)text($('rangeNadir'),'Black hole · '+range(distance(f.pos,hole.pos)-hole.radius));
-  }
   if(panel==='crew'){
     const list=[{id:f.me,name:f.name,pos:f.pos},...f.peers.filter(p=>p.id!==f.me)];
     const roster=$('roster');
@@ -3665,7 +3457,7 @@ function drawTimeline(){
   // or per-VM share of available core time, sampled by the server.
   const start=(128-timeline.length)*5;
   if(chart==='load'){
-    trace.fillStyle='#ffffff1a';
+    trace.fillStyle=window.consoleInks.shade;
     for(let i=1;i<4;i++) trace.fillRect(0,i*38,640,1);
     const workers=new Set(timeline.flatMap(x=>x.frame.workers.map(w=>w.id)));
     for(const id of workers){
@@ -3694,11 +3486,11 @@ function drawTimeline(){
         trace.globalAlpha=(selected===null || s.worker===selected) ? .36+.64*load : .14;
         trace.fillRect(start+i*5,y,5,Math.max(1,end-y-1));
         if(s.rescuedFrom!=null){
-          trace.fillStyle='#ffe0a2';trace.globalAlpha=1;
+          trace.fillStyle=window.consoleInks.light;trace.globalAlpha=1;
           trace.fillRect(start+i*5,y,5,Math.min(3,Math.max(1,end-y)));
         }
         if(sample?.moved?.some(m=>m.y===s.y&&m.x===s.x)){
-          trace.fillStyle='#e2f5ff';trace.globalAlpha=1;
+          trace.fillStyle=window.consoleInks.light;trace.globalAlpha=1;
           trace.fillRect(start+i*5,y,3,Math.max(2,end-y-1));
         }
       }
@@ -3706,7 +3498,7 @@ function drawTimeline(){
   }
   trace.globalAlpha=1;
   if(pinned){
-    trace.fillStyle='#fff';
+    trace.fillStyle=window.consoleInks.light;
     trace.fillRect(start+cursor*5+1,0,3,152);
   }
 }
@@ -3805,7 +3597,7 @@ async function traceCameras(f){
     const canvas=$('cameraBars'), ctx=canvas.getContext('2d');
     const meetings=new Map(), joint=new Set();
     ctx.clearRect(0,0,600,112);
-    ctx.fillStyle='#ffffff2a';
+    ctx.fillStyle=window.consoleInks.shade;
     for(let i=1;i<=3;i++)ctx.fillRect(150*i,0,1,112);
     for(const [lane,{events}] of h.lanes.entries()){
       for(const [done,at,batch,,cuts] of events){
@@ -3827,7 +3619,7 @@ async function traceCameras(f){
           else if(meetings.has(link)&&!joint.has(key)){
             joint.add(key);
             ctx.beginPath();ctx.moveTo(meetings.get(link)+1,48);ctx.lineTo(x+1,64);
-            ctx.strokeStyle='#ffffffae';ctx.stroke();
+            ctx.strokeStyle=window.consoleInks.light;ctx.stroke();
           }
         }
       }
@@ -3921,10 +3713,10 @@ function drawAllocation(f){
     drew=e.drew??drew;const active=drew??e.active;
     const x=(128-list.length+i)*dx;
     const h=clamp(active/Math.max(1,e.pool)*44,2,44);
-    ctx.fillStyle=e.pressure>1?'#e69e7059':'#63d3c649';
+    ctx.fillStyle=e.pressure>1?window.consoleInks.face:window.consoleInks.shade;
     ctx.fillRect(x,50-h,dx,h);
     const jump=prev===null?0:active-prev;
-    ctx.fillStyle=jump>0?'#84ffd5':jump<0?'#ff9b67':'#67dad0';
+    ctx.fillStyle=jump>0?window.consoleInks.light:jump<0?window.consoleInks.face:window.consoleInks.light;
     if(jump)ctx.fillRect(x,50-h,dx*1.6,Math.max(3,Math.abs(jump)*44/e.pool)*(jump>0?1:-1));
     ctx.fillRect(x,48-h,dx,3);
     prev=active;

@@ -4,6 +4,39 @@
 const $=id=>document.getElementById(id)
 const store='perihelion.pixelArt.v1'
 const sizes=[960,640,480,384,320,192]
+// The interface always uses the finest selectable raster. Use the same
+// cover scale as the view, down to one CSS pixel per grid point.
+const inks=window.consoleInks={}
+function sizeDesk(){
+  const pitch=Math.max(innerWidth,innerHeight*16/9)/sizes[0]
+  inks.scale=pitch<1?1:pitch
+  const root=document.documentElement
+  root.style.setProperty('--scale',inks.scale)
+  root.style.setProperty('--grid-w',Math.round(innerWidth/inks.scale)+'px')
+  root.style.setProperty('--grid-h',Math.round(innerHeight/inks.scale)+'px')
+  root.classList.toggle('compact',innerWidth/inks.scale<460)
+  root.classList.toggle('narrow',innerWidth/inks.scale<310)
+  root.classList.toggle('short',innerHeight/inks.scale<280)
+}
+sizeDesk()
+addEventListener('resize',sizeDesk)
+function desktop(colors){
+  // Select existing inks by linear luminance. Two-ink palettes use the
+  // same foreground/background pair for the bevels as for the lettering.
+  const table=(colors??['000000','555555','888888','c0c0c0','ffffff']).map(hex=>{
+    const [r,g,b]=hex.match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4)
+    return {hex:'#'+hex,y:.2126*r+.7152*g+.0722*b}
+  }).sort((a,b)=>a.y-b.y)
+  const lo=table[0],hi=table.at(-1),contrast=(hi.y+.05)/(lo.y+.05)
+  if(contrast<3)return desktop(null)
+  const pick=t=>table.reduce((a,b)=>Math.abs(a.y-t)<=Math.abs(b.y-t)?a:b).hex
+  const ramp=table.map(c=>c.hex)
+  inks.tone=id=>ramp[1+Math.abs(Math.trunc(Number(id)||0)*7)%(ramp.length-1)]
+  const roles={dark:lo.hex,light:hi.hex,face:contrast<7?hi.hex:pick(Math.max(.52*hi.y,4.5*(lo.y+.05)-.05)),
+    shade:contrast<7?lo.hex:pick(.1*hi.y),mid:pick(.23*hi.y)}
+  Object.assign(inks,roles)
+  for(const [role,color] of Object.entries(roles))document.documentElement.style.setProperty('--'+role,color)
+}
 const slugPattern=/^[a-z0-9][a-z0-9_-]*$/
 const source='https://lospec.com/palette-list/'
 function identifier(text){
@@ -66,6 +99,7 @@ window.periPaint=function(args,request){
     catch{notice.textContent='This palette works for this flight. Browser storage is full or disabled.'}
   }
   function format(){
+    desktop(width?selected.colors:null)
     for(const b of grid.querySelectorAll('button'))b.setAttribute('aria-pressed',+b.dataset.width===width)
     for(const b of sampleButtons)b.setAttribute('aria-pressed',+b.dataset.samples===samples)
     for(const b of grid.querySelectorAll('[data-width]:not([data-width="0"])'))
@@ -83,7 +117,7 @@ window.periPaint=function(args,request){
     for(const b of paletteList.children)b.setAttribute('aria-pressed',width>0&&selected.id===b.dataset.ink)
     trigger.classList.toggle('painted',!!width)
     trigger.title=width?selected.name+' · '+sizeLabel(width)+' (F7)':'Pixel art (F7)'
-    $('paintMode').textContent=width?sizeLabel(width):'Pixel art'
+    $('paintMode').textContent=width?width+'px':'Pixels'
     document.body.classList.toggle('inking',!!width)
   }
   let preparing
@@ -139,7 +173,7 @@ window.periPaint=function(args,request){
   for(const w of [0,...sizes]){
     const b=document.createElement('button')
     b.type='button';b.dataset.width=w
-    b.textContent=w?sizeLabel(w):'Original · 1920 × 1080'
+    b.textContent=w?sizeLabel(w):'Original 1920 × 1080'
     b.onclick=()=>choose(w)
     grid.append(b)
   }

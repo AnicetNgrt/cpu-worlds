@@ -41,6 +41,7 @@ This draws with the real renderer, without a gateway, and prints CPU-seconds per
 ```sh
 node game/test/travel.mjs                 # all 51 places in about a minute on 16 CPUs with 32 GB
 node game/test/travel.mjs gorge --trace   # one place, two lines a second
+node game/test/routes.mjs                 # guided arrivals, straight segments and camera coverage
 ```
 
 This runs the gateway's own movement code: menu trip, walk, dive from 3000 km and climb. It fails on a step through the ground, a stop on the way, 2 s without a way out, or a jump in speed. It needs the gateway's data files, and `land.node` from `game/build.py land` in `server/`.
@@ -53,7 +54,9 @@ This runs the gateway's own movement code: menu trip, walk, dive from 3000 km an
 
 ## Pixel art
 
-Press F7 or open **Pixel art** in the top bar. Pick an output resolution and a palette, or paste a Lospec link or slug. Picking a palette first starts at 480 × 270. Choose **Original** to return to the normal 1080p view. F8 downloads the painted PNG at the selected resolution with the camera embedded. Flight controls and menus stay at screen resolution.
+Press F7 or open **Pixel art** in the top bar. Pick an output resolution and a palette, or paste a Lospec link or slug. Picking a palette first starts at 480 × 270. Choose **Original** to return to the normal 1080p view. F8 downloads the painted PNG at the selected resolution with the camera embedded. The HUD, labels and menus use the finest 960 × 540 grid and the selected inks. Without a readable palette they use black, gray and white. The original bitmap lettering comes from [console-font.py](draw/console-font.py).
+
+Press **M** to navigate. Choose a world and a category, or type to search the whole system. Use the arrow keys and Enter to fly. Escape clears a search, then closes the menu.
 
 - **Samples per pixel** averages fully lit colors before matching inks. One draws the chosen grid directly. Four uses a 2 × 2 square. Eight uses the perimeter of a 3 × 3 square. Sixteen uses a 4 × 4 square. The menu shows the actual resolution the cluster draws. Larger cameras cost more time.
 - **Nearest edges** keeps the foreground sharp. A depth jump inside a sample square marks an edge. The cluster ranks these pixels by distance across the whole frame. On the closest 1–100% it uses just the nearest sample. At one sample per pixel this control has no effect.

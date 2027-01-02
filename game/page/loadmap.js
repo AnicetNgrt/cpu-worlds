@@ -11,7 +11,7 @@ window.periLoadMap=(()=>{
     let seed=0
     if(n)seed=Number(n[1])>>>0
     else for(const c of key)seed=(Math.imul(seed,31)+c.charCodeAt(0))>>>0
-    return 'hsl('+Math.round((seed*137.507764+209)%360)+' 92% '+[55,64,46][seed%3]+'%)'
+    return window.consoleInks.tone(seed)
   }
   function field(h){
     if(!h)return
@@ -37,10 +37,10 @@ window.periLoadMap=(()=>{
     for(let j=0,i=0;j<rows;j++)for(let k=0;k<w;k++,i++){
       const l=k?1:0,r=k+1<w?1:0,u=j?i-w:i,b=j+1<rows?i+w:i
       const t=(x[u-l]+2*x[u]+x[u+r]+2*x[i-l]+4*x[i]+2*x[i+r]+x[b-l]+2*x[b]+x[b+r])/4080
-      const warm=Math.min(1,Math.max(0,(t-.15)*1.6))
-      d[4*i]=24+231*warm
-      d[4*i+1]=39+58*t+140*t*t
-      d[4*i+2]=128+48*t-130*warm
+      const ink=parseInt((t>.5?window.consoleInks.light:window.consoleInks.dark).slice(1),16)
+      d[4*i]=ink>>16
+      d[4*i+1]=(ink>>8)&255
+      d[4*i+2]=ink&255
       d[4*i+3]=72-82*t+153*t*t
     }
     grid.getContext('2d').putImageData(pixels,0,0)
@@ -106,7 +106,7 @@ window.periLoadMap=(()=>{
     }
     c.globalCompositeOperation='source-over';c.globalAlpha=1
     if(heat){
-      c.imageSmoothingEnabled=true;c.imageSmoothingQuality='high'
+      c.imageSmoothingEnabled=false
       c.drawImage(grid,0,0,heat.w*heat.cell,heat.rows*heat.cell)
     }
     c.restore()

@@ -345,7 +345,7 @@ function create(host){
       const b=doc.createElement('button')
       b.id='glassButton';b.type='button'
       b.setAttribute('aria-label','Binoculars');b.setAttribute('aria-pressed','false')
-      b.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="6.5" cy="16" r="4.5"/><circle cx="17.5" cy="16" r="4.5"/><path d="M2.5 13.5 6 5h3v8m12.500.5L18 5h-3v8M11 15h2"/></svg><small>Zoom</small>'
+      b.innerHTML='<svg aria-hidden="true"><use href="#zoom"/></svg><small>Zoom</small>'
       b.onclick=()=>up?lower():raise()
       b.title='Binoculars'
       touch.append(b);ui.added.push(b);ui.button=b;ui.power=b.querySelector('small')
@@ -356,7 +356,7 @@ function create(host){
       b.id='glassToggle';b.type='button'
       b.setAttribute('aria-label','Binoculars');b.setAttribute('aria-pressed','false')
       b.setAttribute('aria-keyshortcuts',',')
-      b.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="6.5" cy="16" r="4.5"/><circle cx="17.5" cy="16" r="4.5"/><path d="M2.5 13.5 6 5h3v8m12.5.5L18 5h-3v8M11 15h2"/></svg>'
+      b.innerHTML='<svg aria-hidden="true"><use href="#zoom"/></svg>'
       b.onclick=()=>up?lower():raise()
       b.title='Binoculars (,) · scroll or use ↑ and ↓'
       nav.prepend(b);ui.added.push(b)
@@ -371,12 +371,6 @@ function create(host){
       const k=row('Binoculars','<kbd>,</kbd> pinch or wheel up').querySelector('kbd')
       row('Zoom, once they are up','<kbd>↑</kbd><kbd>↓</kbd> or <kbd>+</kbd><kbd>-</kbd>, pinch, scroll')
       const keys=[k,row('Back to 1×','<kbd>,</kbd> again, or steer').querySelector('kbd')]
-      const hint=doc.getElementById('hint')
-      if(hint){
-        const s=doc.createElement('span')
-        s.id='glassHint';s.innerHTML='<kbd>,</kbd>Zoom';hint.append(s);ui.added.push(s)
-        keys.push(s.querySelector('kbd'))
-      }
       // Show the character this keyboard really has on that key.
       win.navigator?.keyboard?.getLayoutMap?.().then(m=>{const c=m.get(KEY);if(c)for(const e of keys)e.textContent=c},()=>{})
     }

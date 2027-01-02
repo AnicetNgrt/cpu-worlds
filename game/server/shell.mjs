@@ -5,9 +5,9 @@ import {brotliCompressSync,gzipSync,constants} from 'node:zlib'
 const integrity=source=>"'sha256-"+createHash('sha256').update(source).digest('base64')+"'"
 export function shell(read,sites,grouped){
   const get=path=>read(path).replace(/\r\n?/g,'\n')
-  const sources=['delta.js','metadata.js','finish.js','video.js','tiles.js','aim.js','zoom.js',...(sites?['sites.js']:[]),'loadmap.js','mixtures.js','pigment.js','paint.js','flight.js'].map(get)
+  const sources=['delta.js','metadata.js','finish.js','video.js','tiles.js','aim.js','zoom.js','sites.js','loadmap.js','mixtures.js','pigment.js','paint.js','flight.js'].map(get)
   if(sources.some(code=>/<\/script\b/i.test(code)))throw Error('Script cannot be embedded')
-  const html=get('index.html').replace(/<script defer src="(?:delta|metadata|finish|video|tiles|aim|zoom|loadmap|mixtures|pigment|paint|flight)\.js"><\/script>/g,'')
+  const html=get('index.html').replace(/<script defer src="(?:delta|metadata|finish|video|tiles|aim|zoom|sites|loadmap|mixtures|pigment|paint|flight)\.js"><\/script>/g,'')
     .replace('<link rel="stylesheet" href="style.css">',()=>'<style>'+get('style.css')+'</style>')
     .replace('<link rel="stylesheet" href="zoom.css">',()=>'<style>'+get('zoom.css')+'</style>')
     .replace('</body>',()=>sources.map(s=>'<script>'+s+'</script>').join('')+'</body>')
