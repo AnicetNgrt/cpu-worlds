@@ -417,14 +417,15 @@ assert [(t['run']['language'], 'error' in t['numbers'], bool(t['numbers']['besid
 mini = f'{HOME}/mini'
 for d in ('benchmark', 'game/scene', 'game/places', 'bin', 'out/objects', 'out/work'):
     os.makedirs(f'{mini}/{d}')
-shutil.copy(f'{HERE}/share.py', f'{mini}/benchmark')
-for path, text in {'benchmark/player.cpp': '', 'game/places/places.json': '{"places": [{"name": "town"}, {"name": "ship"}], "controls": []}', 'rattle': '', 'bin/dpkg-query': '#!/bin/sh\n', 'game/build.py': '''
+with open(f'{HERE}/share.py') as f, open(f'{mini}/benchmark/share.py', 'w') as g:
+    g.write(f.read().replace('MANY = 5', 'MANY = 3'))  # there are no more here
+for path, text in {'benchmark/player.cpp': '', 'game/places/places.json': '{"places": [{"name": "town"}, {"name": "ship"}], "controls": []}', 'rattle': '', 'bin/dpkg-query': '#!/bin/sh\n', 'bin/ssh': f'#!/bin/sh\nmkdir -p {mini}/away; cd {mini}/away; for last; do :; done; exec sh -c "$last"\n', 'game/build.py': '''
 import json, os, shutil, subprocess, tempfile, time
-GAME = os.path.dirname(os.path.abspath(__file__)); OUT = os.path.dirname(GAME) + '/out'; RATTLE = OUT; JOBS = 2
+GAME = os.path.dirname(os.path.abspath(__file__)); OUT = os.path.dirname(GAME) + '/out'; RATTLE = os.environ['RATTLE']; JOBS = 2
 load = lambda path: json.load(open(f'{GAME}/{path}'))
 tree = lambda folder: {}
 run = lambda cmd, d: subprocess.run(cmd, cwd=d, check=True)
-def step(name): return {}, [name], lambda d: run(['sh', '-c', 'sleep 1; [ -e ../../../../bad ] && exit 1; echo ' + name + ' > out.o'], d)
+def step(name): return {}, [name], lambda d: run(['sh', '-c', 'sleep ' + os.environ.get('LONG', '1') + '; [ -e ../../../../bad ] && exit 1; echo ' + name + ' | tee -a ../../../log > out.o'], d)
 steps = lambda: {n: step(n) for n in ('town', 'ship', 'cable', 'deal')}
 player = lambda: step('player')
 def make_object(name, command, files, make, inputs=()):
@@ -444,13 +445,14 @@ with share.Shared():
     os.makedirs(f'{mini}/out/stage2', exist_ok=True)
     with open(f'{mini}/' + ('out/stage2/rattle' if path == 'rattle' else path), 'w') as f:
         f.write(text)
-os.chmod(f'{mini}/bin/dpkg-query', 0o755)
-there = {**os.environ, 'PATH': f"{mini}/bin:{os.environ['PATH']}"}
+for name in ('dpkg-query', 'ssh'):
+    os.chmod(f'{mini}/bin/{name}', 0o755)
+there = {**os.environ, 'RATTLE': f'{mini}/out', 'PATH': f"{mini}/bin:{os.environ['PATH']}"}
 
 
-def share():
+def share(**more):
     helps = subprocess.Popen([sys.executable, 'benchmark/share.py'], cwd=mini, env=there)
-    made = subprocess.run([sys.executable, 'build.py'], cwd=mini, env=there, capture_output=True, text=True, timeout=60)
+    made = subprocess.run([sys.executable, 'build.py'], cwd=mini, env={**there, **more}, capture_output=True, text=True, timeout=60)
     assert helps.wait(20) == -9, made
     return made
 
@@ -458,6 +460,8 @@ def share():
 made = share()
 assert made.stdout == "['cable', 'player', 'scene-sky', 'ship', 'town']\n", made
 assert all(open(f'{mini}/out/objects/{n}').read() == n.removeprefix('scene-') + '\n' for n in ('cable', 'player', 'scene-sky', 'ship', 'town')) and not os.path.exists(f'{mini}/out/meet')
+made = share(LONG='3', BENCH_HELPERS='user@[a]')
+assert made.returncode == 0 and os.path.exists(f'{mini}/away/at/out/log'), f'a VM that reaches nobody makes some of them too: {made}'
 open(f'{mini}/bad', 'w').close()
 made = share()
 assert made.returncode and 'returned non-zero' in made.stderr, 'an object that does not compile ends the build'

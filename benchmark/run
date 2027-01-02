@@ -194,16 +194,17 @@ def program(private, language, commit, at_port='-'):
         stop(vm, language, f'{commit} {at_port}')  # what a keeper before this one began for a version that does not matter any more
     boat('ssh', vm, f'mkdir -p bench && flock bench/{language}.lock true')  # a build that a keeper before this one began still reads its source
     free, STAGE[language] = time.time(), 'its source'
-    meet, low = '', '' if language == 'cpp' else 'nice -n 19 '
+    meet, helpers, low = '', '', '' if language == 'cpp' else 'nice -n 19 '
     if language == 'cpp':
         meet = f"user@[{address(private['BENCH_VM'])}]:bench/objects"
         boat('ssh', private['BENCH_VM'], 'rm -rf bench/objects')  # what a build that was ended has left
         for name in languages_of(private):
             threading.Thread(target=share, args=(private, name, meet), daemon=True).start()
+        helpers = private.get('BENCH_HELPERS', '')  # VMs that do nothing else, as USER@[ADDRESS]. They reach no other, see share.py
     send(private, vm, commit, ['game'], at)
     send(private, vm, git('rev-parse', 'HEAD').strip(), ['benchmark', 'ports'], at)
     sent, STAGE[language] = time.time(), 'C++' if language == 'cpp' else 'its build'
-    made = json.loads(boat('ssh', vm, f'echo {commit} {at_port} $$ > bench/{language}.builds; BENCH_MEET={shlex.quote(meet)} {low}python3 {at}/benchmark/line.py make /home/user/{at} {language}; r=$?; rm -f bench/{language}.builds; exit $r').strip().splitlines()[-1])
+    made = json.loads(boat('ssh', vm, f'echo {commit} {at_port} $$ > bench/{language}.builds; BENCH_MEET={shlex.quote(meet)} BENCH_HELPERS={shlex.quote(helpers)} {low}python3 {at}/benchmark/line.py make /home/user/{at} {language}; r=$?; rm -f bench/{language}.builds; exit $r').strip().splitlines()[-1])
     line(private, 'library', language, made['library'])
     sha = made['program']
     built, STAGE[language] = time.time(), 'the way to the queue'
