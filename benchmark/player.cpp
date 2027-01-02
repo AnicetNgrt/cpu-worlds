@@ -14,6 +14,7 @@
 #define CPUW_PLAYER
 #include "draw.cpp"
 #include <dirent.h>
+#include <fcntl.h>
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
@@ -41,18 +42,36 @@ static void stack(const char* what, int number, const void* at) {
     if (write(2, line, used) < 0) return;
 }
 
-constexpr unsigned PATIENCE = 60; // seconds for one picture. A program that hangs ends as one that crashes: with SIGALRM, and the stacks of all threads
+constexpr unsigned PATIENCE = 180; // seconds for one picture. A program that hangs ends as one that crashes: with SIGALRM, and the stacks of all threads.
+// The slowest timed picture of 47,505 good runs took 41 s, on a VM that lost most of its time to its host
+
+static bool works(int thread) {
+    char name[40], text[200] = {};
+    std::snprintf(name, sizeof name, "/proc/self/task/%d/stat", thread);
+    const int f = open(name, O_RDONLY);
+    if (f < 0) return false;
+    const char* end = read(f, text, sizeof text - 1) > 0 ? strrchr(text, ')') : nullptr;
+    close(f);
+    return end && end[1] && (end[2] == 'R' || end[2] == 'D'); // it computes, or waits for the disk
+}
 
 static void died(int signal_, siginfo_t* info, void*) {
     static std::atomic<int> first{0};
     if (first.exchange(1)) for (;;) pause(); // another thread is telling already
     stack("PLAYER died of signal", signal_, info ? info->si_addr : nullptr);
+    // Those that work come first and those that wait after them: worker.py keeps the first 6,000 characters
+    int waiting[256], n = 0;
     if (DIR* d = opendir("/proc/self/task")) {
         while (const dirent* e = readdir(d))
-            if (const int id = atoi(e->d_name); id > 0 && id != syscall(SYS_gettid)) syscall(SYS_tgkill, getpid(), id, SIGUSR2);
+            if (const int id = atoi(e->d_name); id > 0 && id != syscall(SYS_gettid)) {
+                if (n == 256 || works(id)) syscall(SYS_tgkill, getpid(), id, SIGUSR2);
+                else waiting[n++] = id;
+            }
         closedir(d);
     }
-    usleep(500000);
+    usleep(250000);
+    while (n) syscall(SYS_tgkill, getpid(), waiting[--n], SIGUSR2);
+    usleep(250000);
     signal(signal_, SIG_DFL);
     raise(signal_);
 }
