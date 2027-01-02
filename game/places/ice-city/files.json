@@ -14,6 +14,7 @@
 "kit/civ/clusters/stems.inc": "places/ships/kit/civ/clusters/stems.inc",
 "kit/civ/fleet/engine/circuit.hpp": "places/ships/kit/civ/fleet/engine/circuit.hpp",
 "kit/civ/fleet/engine/craft-form.hpp": "places/ice-city/kit/civ/fleet/engine/craft-form.hpp",
+"kit/civ/fleet/engine/rotor-guard.hpp": "traffic/lines-1/rotor-guard.hpp",
 "kit/civ/fleet/engine/craft.hpp": "places/ice-city/kit/civ/fleet/engine/craft.hpp",
 "kit/civ/fleet/engine/crowd.hpp": "places/ice-city/kit/civ/fleet/engine/crowd.hpp",
 "kit/civ/fleet/engine/far-light.hpp": "cable/kit/civ/fleet/engine/far-light.hpp",

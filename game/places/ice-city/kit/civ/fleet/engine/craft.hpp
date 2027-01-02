@@ -117,8 +117,10 @@ struct Bent {
     }
 };
 struct Piece {Shape shape=Exact;Frame f;P h;double r=0;Solid s;int bent=-1;int kind=0;P tint;double glow=0;unsigned id=0;P mid,reach;int thin=0;double girth=0;};      // thin: 0 no, -1 a wire of its own, n the cage of disc n; girth: radius of the bar
+#include "rotor-guard.hpp"
 // A turning rotor: n blades given by four stations (distance from the hub, half width, angle), smeared over the circle. Frame: y along the shaft, blades at y 0.
 struct Disc {Frame f;int n=5;double turn=0,R=1,H=.13;std::array<std::array<double,3>,4> at{};int kind=0;P tint;unsigned id=0;std::vector<int> bars;
+    RotorGuard mesh{.012,.0011,{.3,.3,.3},.5,1};
     bool blade(double q,double& half,double& angle)const{if(q<at[0][0]||q>=at[3][0])return false;int i=0;while(i<2&&q>=at[i+1][0])++i;const double t=(q-at[i][0])/(at[i+1][0]-at[i][0]);half=mix(at[i][1],at[i+1][1],t);angle=(at[i][2]+at[i+1][2])*.5;return true;}
     // Share of the light along v (unit, own frame) that the blades stop at x in their plane, mean over a turn: their width against the circle, times how much
     // broader or narrower a leaf tilted about its length looks from there. face: the side of the blade.
@@ -173,8 +175,8 @@ class Craft {
     }
 public:
     std::vector<Piece> piece;std::vector<Bent> bent;std::vector<Rub> rubs;std::vector<Mark> marks;std::vector<Post> crew;std::vector<Disc> discs;std::vector<int> wires;std::string people,flies;double age=.4;
-    P low()const{return {node[0].lo[0],node[0].lo[1],node[0].lo[2]};}
-    P high()const{return {node[0].hi[0],node[0].hi[1],node[0].hi[2]};}
+    P low()const{return rotorBound({node[0].lo[0],node[0].lo[1],node[0].lo[2]},discs,-1);}
+    P high()const{return rotorBound({node[0].hi[0],node[0].hi[1],node[0].hi[2]},discs,1);}
     // First entry into one piece. ln: normal in its own frame.
     bool meet(const Piece& q,P o,P d,double from,double to,double& t,P& ln,int& face)const{
         ++work[1];if(q.shape==Exact){P n;if(!civ::meet(q.s,o,d,from,to,t,n))return false;ln={n.dot(q.s.u),n.dot(q.s.v),n.dot(q.s.w)};return true;}
@@ -249,25 +251,18 @@ public:
         const double foot=std::max(t*pixel,1e-6);if(std::abs(miss)>r+foot*.5)return false;const double along=w.dot(a)+t*ad;share=covers(miss,r,foot);if(half<1e8)share*=std::clamp((half+foot*.5-std::abs(along))/foot,0.,1.);if(!(share>0))return false;
         const double k=std::clamp(miss/r,-.7,.7);const P face=(d*-1.+a*ad).unit();n=(face*std::sqrt(1-k*k)+side*k).unit();return true;
     }
-    // Where a ray meets the plane of a rotor: share of blades and, once its bars are far below a pixel, of the two cages; exact circles, no steps.
-    static double old(double foot){return step(.030,.065,foot);}                                // 0: cage bar by bar, 1: cage as an even grating
     // Layers along a ray, nearest first, at most one a rotor: rotors, wires, dirt on the first pane.
     int layers(P o,P d,double from,double far,double pixel,Layer* out,int most,double time=0)const{
-        int n=0;const auto give=[&](const Layer& l){if(!(l.share>.002))return;int i=n<most?n++:l.t<out[most-1].t?most-1:-1;if(i<0)return;for(;i>0&&out[i-1].t>l.t;--i)out[i]=out[i-1];out[i]=l;};
+        int n=0;const auto give=[&](const Layer& l){if(!(l.share>0)||most<=0)return;int i=n<most?n++:l.t<out[most-1].t?most-1:-1;if(i<0)return;for(;i>0&&out[i-1].t>l.t;--i)out[i]=out[i-1];out[i]=l;};
         for(const Disc& g:discs){
-            const P q=g.f.in(o),v=g.f.turn(d);const double R=g.R+.06,H=g.H+.08;                 // the flat can round it
-            double a=from,b=far;{const double A=v.x*v.x+v.z*v.z,B=q.x*v.x+q.z*v.z,C=q.x*q.x+q.z*q.z-R*R;if(A>1e-12){const double w=B*B-A*C;if(w<=0)continue;const double s=std::sqrt(w);a=std::max(a,(-B-s)/A);b=std::min(b,(-B+s)/A);}else if(C>0)continue;const double i=1/(std::abs(v.y)<1e-9?1e-9:v.y),x=(-H-q.y)*i,y=(H-q.y)*i;a=std::max(a,std::min(x,y));b=std::min(b,std::max(x,y));if(a>=b)continue;}
+            const P q=g.f.in(o),v=g.f.turn(d);
             double keep=1,all=0;Layer l;P normal{0,0,0};const auto add=[&](double s,double t,P n,P colour,double rough,double metal){if(!(s>0))return;keep*=1-s;all+=s;l.t+=t*s;normal=normal+n*s;l.colour=l.colour+colour*s;l.rough+=rough*s;l.metal+=metal*s;};l.rough=0;l.colour={0,0,0};
-            const double away=(g.f.b-o).size(),even=g.bars.empty()?1:old(away*pixel);const Kind& W=kinds[std::clamp(int(g.kind),0,int(std::size(kinds))-1)];
-            if(std::abs(v.y)>1e-6){const double t=-q.y/v.y;const P x=q+v*t;const double rad=std::hypot(x.x,x.z);P n;if(const double s=t>from&&t<far?g.cover(x,v,n):0;s>0){
-                // Blades: width over the length of the circle; seen at a slant their twist shows more of them. Where on the circle they are: during().
-                const double phi=std::atan2(x.x,x.z);
-                const double part=g.during(s,phi,time),band=step(g.at[3][0]*.905,g.at[3][0]*.925,rad);      // tips painted light, as a warning to people on the pad
-                // Edge of the disc soft by a pixel.
-                const double foot=std::max(1e-6,t*pixel),rim=std::clamp((g.at[3][0]-rad)/foot+.5,0.,1.);add(part*rim,t,g.f.out(n.dot(v)>0?n*-1.:n),mix(g.tint*.92,P{.62,.58,.46},band),.34,0);}}
-            if(even<1)for(int i:g.bars){const Piece& p=piece[i];if(!fine(p,o,pixel))continue;double t,s;P m;if(!bar(p,o,d,from,far,pixel,t,s,m))continue;const Kind& K=kinds[std::clamp(int(p.kind),0,int(std::size(kinds))-1)];Seen seen;seen.t=t;seen.n=m;seen.ln=P{m.dot(p.s.u),m.dot(p.s.v),m.dot(p.s.w)};if(p.shape==Rib)seen.ln=p.f.turn(m);seen.piece=i;const P x=o+d*t;seen.local=p.shape==Exact?P{(x-p.s.c).dot(p.s.u),(x-p.s.c).dot(p.s.v),(x-p.s.c).dot(p.s.w)}:p.f.in(x);const P c=s>.04&&pixel>0?look(seen,x,std::max(t*pixel,1e-4)).colour:p.tint;add(s*(1-even),t,m,c,K.rough,K.metal);}
-            if(even>0&&std::abs(v.y)>1e-6)for(int side:{-1,1}){const double t=(side*g.H-q.y)/v.y;if(t<=from||t>=far)continue;const P x=q+v*t;const double rad=std::hypot(x.x,x.z),foot=t*pixel;if(rad>g.R+foot*.5)continue;
-                const double bars=16*2*.0065/(2*M_PI*std::max(.17,rad)),hoops=4*2*.0045/(g.R*.75),low=std::abs(v.y),open=std::clamp((g.R-rad)/std::max(foot,1e-6)+.5,0.,1.);const P up=g.f.out(P{0,v.y>0?-1.:1.,0});add(std::min(.9,(g.bars.empty()?1-(1-.0011/.012)*(1-.0011/.012):1-(1-bars)*(1-hoops))*2/(1+low))*even*open,t,up,g.bars.empty()?P{.3,.3,.3}:piece[g.bars[0]].tint,.5,1);}
+            rotorImage(g,q,v,from,far,pixel,[&](double share,P p,P& paint){
+                const double r=std::hypot(p.x,p.z);
+                paint=mix(paint,P{.62,.58,.46},step(g.at[3][0]*.905,g.at[3][0]*.925,r));
+                return g.during(share,std::atan2(p.x,p.z),time);
+            },.34,add);
+            for(int i:g.bars){const Piece& p=piece[i];if(!fine(p,o,pixel))continue;double t,s;P m;if(!bar(p,o,d,from,far,pixel,t,s,m))continue;const Kind& K=kinds[std::clamp(int(p.kind),0,int(std::size(kinds))-1)];Seen seen;seen.t=t;seen.n=m;seen.ln=P{m.dot(p.s.u),m.dot(p.s.v),m.dot(p.s.w)};if(p.shape==Rib)seen.ln=p.f.turn(m);seen.piece=i;const P x=o+d*t;seen.local=p.shape==Exact?P{(x-p.s.c).dot(p.s.u),(x-p.s.c).dot(p.s.v),(x-p.s.c).dot(p.s.w)}:p.f.in(x);const P c=pixel>0?look(seen,x,std::max(t*pixel,1e-4)).colour:p.tint;add(s,t,m,c,K.rough,K.metal);}
             if(all>0){const double i=1/all;l.t*=i;l.colour=l.colour*i;l.rough*=i;l.metal*=i;l.flat=normal.size()>1e-6?normal.unit():d*-1.;l.share=1-keep;give(l);}
         }
         for(int i:wires){const Piece& p=piece[i];if(!fine(p,o,pixel))continue;Layer l;if(!bar(p,o,d,from,far,pixel,l.t,l.share,l.flat))continue;l.colour=p.tint;l.rough=kinds[std::clamp(int(p.kind),0,int(std::size(kinds))-1)].rough;l.metal=kinds[std::clamp(int(p.kind),0,int(std::size(kinds))-1)].metal;give(l);}
@@ -278,13 +273,8 @@ public:
     double open(P o,P d,double from,double far)const{
         constexpr double Sun=.0093;double keep=1;
         for(const Disc& g:discs){
-            const P q=g.f.in(o),v=g.f.turn(d);const double R=g.R+.06,H=g.H+.08;const double i=1/(std::abs(v.y)<1e-9?1e-9:v.y),x0=(-H-q.y)*i,x1=(H-q.y)*i,a=std::max(from,std::min(x0,x1)),b=std::min(far,std::max(x0,x1));if(a>=b)continue;
-            const double A=v.x*v.x+v.z*v.z,B=q.x*v.x+q.z*v.z,C=q.x*q.x+q.z*q.z-R*R,w=B*B-A*C;if(A>1e-12?(w<=0||(-B-std::sqrt(w))/A>=b||(-B+std::sqrt(w))/A<=a):C>0)continue;
-            const double even=g.bars.empty()?1:old((g.f.b-o).size()*Sun);
-            const double t=-q.y*i,low=std::abs(v.y);const P x=q+v*t;P face;
-            if(t>from&&t<far)keep*=1-g.cover(x,v,face);
-            if(even<1)for(int k:g.bars){double s,u;P m;if(bar(piece[k],o,d,from,far,Sun,u,s,m))keep*=1-s*(1-even);}
-            if(even>0)for(int side:{-1,1}){const double u=(side*g.H-q.y)*i;if(u<=from||u>=far)continue;const P y=q+v*u;const double r=std::hypot(y.x,y.z);if(r>g.R)continue;const double bars=16*2*.0065/(2*M_PI*std::max(.17,r)),hoops=4*2*.0045/(g.R*.75);keep*=1-std::min(.9,(g.bars.empty()?1-(1-.0011/.012)*(1-.0011/.012):1-(1-bars)*(1-hoops))*2/(1+low))*even;}
+            keep*=rotorClear(g,g.f.in(o),g.f.turn(d),from,far,Sun);
+            for(int k:g.bars){double s,u;P m;if(bar(piece[k],o,d,from,far,Sun,u,s,m))keep*=1-s;}
         }
         for(int k:wires){double s,u;P m;if(bar(piece[k],o,d,from,far,Sun,u,s,m))keep*=1-s;}
         return keep;
@@ -389,7 +379,7 @@ public:
             if(word=="crew"){Post r;r.at=P3(q);q>>r.seat>>r.back>>r.rest>>r.feet;for(auto* l:{&r.plus,&r.minus})q>>l->side>>l->up>>l->ahead>>l->r;if(!q)throw std::runtime_error("bad line "+line);c.crew.push_back(r);continue;}
             if(word=="rub"){Rub r;r.f=axes(q);r.m=P3(q);r.h=P3(q);q>>r.way>>r.k;if(!q)throw std::runtime_error("bad line "+line);c.rubs.push_back(r);continue;}
             Piece p;q>>p.kind;p.tint=P3(q);q>>p.glow>>p.id;if(p.kind<0||p.kind>=count)throw std::runtime_error("bad matter");
-            if(word=="disc"){Disc g;g.f=axes(q);q>>g.n>>g.turn>>g.R>>g.H;for(auto& s:g.at)for(double& x:s)q>>x;if(!q)throw std::runtime_error("bad line "+line);g.kind=p.kind;g.tint=p.tint;g.id=p.id;c.discs.push_back(g);--want;continue;}
+            if(word=="disc"){Disc g;g.f=axes(q);q>>g.n>>g.turn>>g.R>>g.H;for(auto& s:g.at)for(double& x:s)q>>x;if(!q)throw std::runtime_error("bad line "+line);g.mesh.read(q);g.kind=p.kind;g.tint=p.tint;g.id=p.id;c.discs.push_back(g);--want;continue;}
             const auto around=[&](const Frame& f,P m,P h){p.mid=f.b+f.out(m);p.reach={std::abs(f.x.x)*h.x+std::abs(f.y.x)*h.y+std::abs(f.z.x)*h.z,std::abs(f.x.y)*h.x+std::abs(f.y.y)*h.y+std::abs(f.z.y)*h.z,std::abs(f.x.z)*h.x+std::abs(f.y.z)*h.y+std::abs(f.z.z)*h.z};};
             if(word=="box"){p.shape=RoundBox;p.f=axes(q);p.h=P3(q);q>>p.r;around(p.f,{},p.h);}
             else if(word=="rod"){const P a=P3(q),b=P3(q);double r=0,e=0;q>>r>>e;const double R=std::max({r,e,1e-5}),l=(b-a).size();if(l<1e-6)continue;Solid& s=p.s;s.c=(a+b)*.5;s.v=(b-a)*(1/l);s.u=(std::abs(s.v.y)<.9?P{0,1,0}:P{1,0,0}).cross(s.v).unit();s.w=s.u.cross(s.v);s.h={R,l/2,R};

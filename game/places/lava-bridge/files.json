@@ -12,6 +12,7 @@
 "kit/civ/clusters/stack.inc": "places/ships/kit/civ/clusters/stack.inc",
 "kit/civ/clusters/stems.inc": "places/ships/kit/civ/clusters/stems.inc",
 "kit/civ/fleet/engine/craft-form.hpp": "places/ice-city/kit/civ/fleet/engine/craft-form.hpp",
+"kit/civ/fleet/engine/rotor-guard.hpp": "traffic/lines-1/rotor-guard.hpp",
 "kit/civ/fleet/engine/craft.hpp": "places/cave-foundry/kit/civ/fleet/engine/craft.hpp",
 "kit/civ/fleet/engine/crowd.hpp": "places/lava-bridge/kit/civ/fleet/engine/crowd.hpp",
 "kit/civ/fleet/engine/far-light.hpp": "places/lava-bridge/kit/civ/fleet/engine/far-light.hpp",

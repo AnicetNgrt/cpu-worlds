@@ -47,6 +47,7 @@
 "kit/civ/clusters/works-sure.hpp": "places/lights/kit-jd/civ/clusters/works-sure.hpp",
 "kit/civ/clusters/works_tonight.hpp": "places/lights/kit-jd/civ/clusters/works_tonight.hpp",
 "kit/civ/fleet/engine/craft-form.hpp": "places/lights/kit-jd/civ/fleet/engine/craft-form.hpp",
+"kit/civ/fleet/engine/rotor-guard.hpp": "traffic/lines-1/rotor-guard.hpp",
 "kit/civ/fleet/engine/craft.hpp": "places/lights/kit-jd/civ/fleet/engine/craft.hpp",
 "kit/civ/history/shared6/civ.hpp": "scene/kit/civ/history/shared6/civ.hpp",
 "kit/civ/structure/afloat.hpp": "places/lights/kit-jd/civ/structure/afloat.hpp",

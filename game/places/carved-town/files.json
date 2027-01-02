@@ -47,6 +47,7 @@
 "kit-pel/civ/clusters/works_tonight.hpp": "places/lights/kit-jd/civ/clusters/works_tonight.hpp",
 "kit-pel/civ/fleet/engine/circuit.hpp": "places/ships/kit/civ/fleet/engine/circuit.hpp",
 "kit-pel/civ/fleet/engine/craft-form.hpp": "places/lights/kit-jd/civ/fleet/engine/craft-form.hpp",
+"kit-pel/civ/fleet/engine/rotor-guard.hpp": "traffic/lines-1/rotor-guard.hpp",
 "kit-pel/civ/fleet/engine/craft.hpp": "places/lights/kit-jd/civ/fleet/engine/craft.hpp",
 "kit-pel/civ/fleet/engine/crowd.hpp": "places/town-15466/kit/civ/fleet/engine/crowd.hpp",
 "kit-pel/civ/fleet/engine/far-light.hpp": "cable/kit/civ/fleet/engine/far-light.hpp",

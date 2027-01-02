@@ -53,6 +53,7 @@
 "city/kit/civ/fleet/engine/air-traffic.hpp": "places/gorge/city/kit/civ/fleet/engine/air-traffic.hpp",
 "city/kit/civ/fleet/engine/circuit.hpp": "places/ships/kit/civ/fleet/engine/circuit.hpp",
 "city/kit/civ/fleet/engine/craft-form.hpp": "places/gorge/city/kit/civ/fleet/engine/craft-form.hpp",
+"city/kit/civ/fleet/engine/rotor-guard.hpp": "traffic/lines-1/rotor-guard.hpp",
 "city/kit/civ/fleet/engine/craft.hpp": "places/gorge/city/kit/civ/fleet/engine/craft.hpp",
 "city/kit/civ/fleet/engine/crowd.hpp": "places/gorge/city/kit/civ/fleet/engine/crowd.hpp",
 "city/kit/civ/fleet/engine/far-light.hpp": "cable/kit/civ/fleet/engine/far-light.hpp",

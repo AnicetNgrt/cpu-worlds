@@ -6,6 +6,7 @@
 "fleet-engine/carved.hpp": "places/raft-city/kit/civ/fleet/engine/carved.hpp",
 "fleet-engine/circuit.hpp": "places/ships/kit/civ/fleet/engine/circuit.hpp",
 "fleet-engine/craft-form.hpp": "places/work/fleet-engine/craft-form.hpp",
+"fleet-engine/rotor-guard.hpp": "traffic/lines-1/rotor-guard.hpp",
 "fleet-engine/craft.hpp": "places/work/fleet-engine/craft.hpp",
 "fleet-engine/crowd.hpp": "places/raft-city/kit/civ/fleet/engine/crowd.hpp",
 "fleet-engine/days.hpp": "places/shipstreet/kit/civ/fleet/engine/days.hpp",

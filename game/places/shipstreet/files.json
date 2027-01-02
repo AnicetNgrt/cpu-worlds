@@ -48,6 +48,7 @@
 "kit/civ/fleet/engine/carved.hpp": "places/raft-city/kit/civ/fleet/engine/carved.hpp",
 "kit/civ/fleet/engine/circuit.hpp": "places/ships/kit/civ/fleet/engine/circuit.hpp",
 "kit/civ/fleet/engine/craft-form.hpp": "places/lights/kit-jd/civ/fleet/engine/craft-form.hpp",
+"kit/civ/fleet/engine/rotor-guard.hpp": "traffic/lines-1/rotor-guard.hpp",
 "kit/civ/fleet/engine/craft.hpp": "places/lights/kit-jd/civ/fleet/engine/craft.hpp",
 "kit/civ/fleet/engine/crowd.hpp": "places/shipstreet/kit/civ/fleet/engine/crowd.hpp",
 "kit/civ/fleet/engine/days.hpp": "places/shipstreet/kit/civ/fleet/engine/days.hpp",

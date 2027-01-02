@@ -45,9 +45,16 @@ const Fleet& fleet(){
             k.low=low*1e3;k.high=high*1e3;k.medium=medium=="sea"?Sea:medium=="river"?River:medium=="land"?Land:medium=="space"?Space:Air;
             try{Body b{craft::Craft::load(where[0]=='/'?where:base+where),{},0};const P lo=b.c.low(),hi=b.c.high();b.mid=(lo+hi)*.5;b.reach=((hi-lo)*.5).size();k.reach=b.reach;k.under=-lo.y;k.beam=hi.x-lo.x;k.foot=.5*std::hypot(hi.x-lo.x,hi.z-lo.z);f.body.push_back(std::move(b));f.kind.push_back(k);}
             catch(const std::exception& e){std::fprintf(stderr,"PERI_TRAFFIC: %s\n",e.what());}}
-        // A rotor need not lie inside its stationary hull.
-        for(auto& body:f.body)for(const auto& g:body.c.discs)
-            body.reach=std::max(body.reach,(body.mid-g.f.b).size()+g.at[3][0]);
+        // Preserve the stationary centre used by the simulation. The
+        // projected reach also includes guards and blades outside the hull.
+        const auto rotating=[](Body& body){
+            for(const auto& g:body.c.discs){
+                const double guard=g.mesh.diameter>0?std::hypot(g.R,g.H):0.;
+                body.reach=std::max(body.reach,(body.mid-g.f.b).size()+std::max(guard,g.at[3][0]));
+            }
+        };
+        for(auto& body:f.body)rotating(body);
+        for(auto& pad:f.pad)rotating(pad.body);
         for(size_t i=0;i<f.kind.size();++i)for(const auto& [id,t]:trades)if(id==f.kind[i].id)f.body[i].trade=t;
         for(size_t i=0;i<f.body.size();++i){Body& b=f.body[i];for(const auto& [id,q]:paints)if(id==f.kind[i].id)b.paint.push_back(q);const auto same=[](P a,P c){return std::abs(a.x-c.x)<5e-4&&std::abs(a.y-c.y)<5e-4&&std::abs(a.z-c.z)<5e-4;};
             b.coat.assign(b.c.piece.size(),-1);for(size_t n=0;n<b.coat.size();++n)for(size_t k=0;k<b.paint.size();++k)if(same(b.c.piece[n].tint,b.paint[k].colour)){b.coat[n]=short(k);break;}
@@ -293,28 +300,22 @@ struct Picture {
     }
 
     V3 ray(double x,double y)const{return f+r*((2*x+1-cam.w)*pixel)+u*((cam.h-1-2*y)*pixel);}
-    // The loader already retains the real blade stations, pitch,
-    // tint, sweep angle and angular speed. Intersect their plane on
-    // this sensor ray. The same shutter drives visibility and shadow.
-    template<class Hit> void blades(const Body& body,P o,P d,double near,double far,const Hit& hit)const{
+    // Both the detector and sunlight see the same blades and screen
+    // geometry over the same shutter. The origin of a primary ray may
+    // have been advanced through empty space. Retain its full footprint.
+    template<class Hit> void blades(const Body& body,P o,P d,double near,double far,
+                                    double angle,double advance,const Hit& hit)const{
         for(const auto& g:body.c.discs){
-            const auto v=g.f.turn(d);
-            if(std::abs(v.y)<=1.e-12)continue;
-            const auto p=g.f.in(o);
-            const double t=-p.y/v.y;
-            if(!(near<t&&t<far))continue;
-            const auto x=p+v*t;
-            if(!(x.x*x.x+x.z*x.z>0.))continue;
-            P n;
-            const double swept=g.cover(x,v,n);
-            if(!(swept>0.))continue;
-            const double share=g.during(swept,std::atan2(x.x,x.z),key[13]);
-            if(share>0.)hit(t,g.f.out(n.dot(v)>0.?n*-1.:n),share,g,x);
+            craft::rotorImage(g,g.f.in(o),g.f.turn(d),near,far,angle,[&](double share,P p,P& paint){
+                const double r=std::hypot(p.x,p.z);
+                paint=craft::mix(paint,P{.62,.58,.46},craft::step(g.at[3][0]*.905,g.at[3][0]*.925,r));
+                return g.during(share,std::atan2(p.x,p.z),key[13]);
+            },.88,hit,advance);
         }
     }
     double open(const Body& body,P o,P d,double far)const{
         double left=1.;
-        blades(body,o,d,1e-3,far,[&](double,P,double share,const auto&,P){left*=1.-share;});
+        blades(body,o,d,1e-3,far,.0093,0,[&](double share,double,P,P,double,double){left*=1.-share;});
         return left;
     }
     struct Partial {
@@ -426,14 +427,12 @@ struct Picture {
                 film.push_back(point);
             });
         if(!s.body->c.discs.empty()&&end>0.)
-            blades(*s.body,o,way,0.,end,[&](double distance,P normal,double share,const auto& g,P local){
-                const double r=std::hypot(local.x,local.z);
-                const double tip=craft::step(g.at[3][0]*.905,g.at[3][0]*.925,r);
+            blades(*s.body,o,way,0.,end,width,go,[&](double share,double distance,P normal,P colour_,double rough,double metal){
                 craft::Look coat;
-                coat.colour=craft::mix(g.tint*.92,P{.62,.58,.46},tip);
-                coat.rough=.88;coat.normal=normal;
+                coat.colour=colour_;coat.rough=rough;coat.metal=metal;
+                coat.normal=normal.size()>0?normal.unit():way*-1.;
                 craft::Seen blade;
-                blade.t=distance;blade.n=normal;
+                blade.t=distance;blade.n=coat.normal;
                 const auto colour=illuminate(s,base,o+way*distance,blade,coat);
                 film.push_back({go+distance,share,colour});
             });
