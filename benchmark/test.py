@@ -382,7 +382,7 @@ db.execute("delete from run where flight='u'")
 # The keeper brings new code to all VMs only when it has passed
 did, has, files = [], {'code': '', 'next': None, 'checks': False}, {'line.py': b'a', 'worker.py': b'b'}
 CODE = sha('ab')
-run.update(git=lambda *a, **k: files[a[-1].rsplit('/', 1)[1]], line=lambda private, *a: did.append(' '.join(a)) or has if a[0] == 'try' else has, send=lambda *a: did.append(a[-1]))
+run.update(git=lambda *a, **k: files[a[-1].rsplit('/', 1)[1]], line=lambda private, *a: did.append(' '.join(a)) or has if a[0] == 'try' else has, send=lambda *a: did.append(a[2]))
 keeper = run['Releases']()
 
 

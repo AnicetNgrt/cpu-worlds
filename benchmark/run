@@ -10,7 +10,7 @@ CPUW_VMS sets the most VMs, 400 if not set. Without "keep" the VMs that are ther
 limit in any case.
 A trial of this file sets CPUW_TRIAL to a name. Its VMs have a label of their own, it never touches others, and it ends after an hour.
 """
-import base64, calendar, collections, contextlib, hashlib, json, os, re, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
+import base64, calendar, collections, contextlib, functools, hashlib, json, os, re, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
@@ -65,34 +65,43 @@ def settings():
         return dict(w.split('=', 1) for l in f for w in shlex.split(l, comments=True) if '=' in w)
 
 
+@functools.lru_cache(None)  # a VM keeps its address, and a call of boat can take 4 seconds
 def address(vm):
     return boat('ssh', vm, "ip -6 -o addr show scope global | awk '{split($4,a,\"/\"); print a[1]; exit}'").strip()
+
+
+@functools.lru_cache(None)
+def key_of(vm):
+    return ' '.join(boat('ssh', vm, 'cat ~/.ssh/cpuw.pub').split()[:2])
 
 
 @contextlib.contextmanager
 def door_of(private, vm):
     """The builder VM may reach this VM meanwhile. Gives the options of its ssh."""
     mine = f'cpuw-{threading.get_ident()}'
-    key = ' '.join(boat('ssh', private['BUILDER_VM'], 'cat ~/.ssh/cpuw.pub').split()[:2])
-    boat('ssh', vm, f"mkdir -p ~/.ssh && echo '{key} {mine}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys")
+    boat('ssh', vm, f"mkdir -p ~/.ssh && echo '{key_of(private['BUILDER_VM'])} {mine}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys")
     try:
         yield '-i ~/.ssh/cpuw -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes'
     finally:
         boat('ssh', vm, f"sed -i '/ {mine}$/d' ~/.ssh/authorized_keys")
 
 
-def send(private, vm, commit, folders, to):
-    """Brings these folders of `to` on the VM to their state in this commit. The builder VM gives the last commit that it shares with main. Only what
-    differs from that comes over the laptop's link. Files that are the same are not touched."""
-    there, base, all_ = f'{to}.new-{threading.get_ident()}', git('merge-base', commit, 'main').strip(), ' '.join(folders)
-    with door_of(private, vm) as how:
-        take = shlex.quote(f'rm -rf {there} && mkdir -p {there} {to} && tar x -C {there}')
-        give = f'set -o pipefail; git -C ~/cpuw/main.git archive {base} -- {all_} | nice ssh {how} user@{address(vm)} {take}'
-        boat('ssh', private['BUILDER_VM'], f'bash -c {shlex.quote(give)}')
-    rows = [l.split('\t') for l in git('diff', '--no-renames', '--name-status', base, commit, '--', *folders).splitlines()]
-    new, gone = [path for how, path in rows if how != 'D'], [path for how, path in rows if how == 'D']
-    more = base64.b64encode(git('archive', '--format=tar.gz', commit, '--', *new, text=False)).decode() if new else ''
-    boat('ssh', vm, f"cd {there} && {'base64 -d | tar xz' if new else 'true'} && rm -f {shlex.join(gone)} && rsync -rlpc --delete {all_} ~/{to}/; r=$?; rm -rf ~/{there}; exit $r", input=more)
+def send(private, vm, to, *parts):
+    """Brings folders of `to` on the VM to their state in a commit. Each part is (commit, folder, ...). The builder VM gives the last commit that it
+    shares with main. Only what differs from that comes over the laptop's link. Files that are the same are not touched."""
+    there, give, new, gone = f'{to}.new-{threading.get_ident()}', [], [], []
+    for commit, *folders in parts:
+        base = git('merge-base', commit, 'main').strip()
+        give.append(f"git -C ~/cpuw/main.git archive {base} -- {' '.join(folders)}")
+        rows = [l.split('\t') for l in git('diff', '--no-renames', '--name-status', base, commit, '--', *folders).splitlines()]
+        gone += [path for how, path in rows if how == 'D']
+        if files := [path for how, path in rows if how != 'D']:
+            new.append(base64.b64encode(git('archive', '--format=tar.gz', commit, '--', *files, text=False)).decode())
+    take, all_ = shlex.quote(f'rm -rf {there} && mkdir -p {there} {to} && tar xi -C {there}'), ' '.join(f for _, *folders in parts for f in folders)
+    with door_of(private, vm) as how:  # tar i: one archive behind the other
+        boat('ssh', private['BUILDER_VM'], f"bash -c {shlex.quote(f'set -eo pipefail; {{ {chr(59).join(give)}; }} | nice ssh {how} user@{address(vm)} {take}')}")
+    unpack = ''.join('read -r l && echo "$l" | base64 -d | tar xz && ' for _ in new)
+    boat('ssh', vm, f"cd {there} && {unpack}rm -f {shlex.join(gone)} && rsync -rlpc --delete {all_} ~/{to}/; r=$?; rm -rf ~/{there}; exit $r", input=''.join(n + '\n' for n in new))
 
 
 def maps(private, commit):
@@ -215,8 +224,7 @@ def program(private, language, commit, at_port='-'):
         for name in languages_of(private):
             threading.Thread(target=share, args=(private, name, meet), daemon=True).start()
         helpers = private.get('BENCH_HELPERS', '')  # VMs that do nothing else, as USER@[ADDRESS]. They reach no other, see share.py
-    send(private, vm, commit, ['game'], at)
-    send(private, vm, git('rev-parse', 'HEAD').strip(), ['benchmark', 'ports'], at)
+    send(private, vm, at, (commit, 'game'), (git('rev-parse', 'HEAD').strip(), 'benchmark', 'ports'))
     sent, STAGE[language] = time.time(), 'C++' if language == 'cpp' else 'its build'
     made = json.loads(boat('ssh', vm, f'echo {commit} {at_port} $$ > bench/{language}.builds; BENCH_MEET={shlex.quote(meet)} BENCH_HELPERS={shlex.quote(helpers)} {low}python3 {at}/benchmark/line.py make /home/user/{at} {language}; r=$?; rm -f bench/{language}.builds; exit $r').strip().splitlines()[-1])
     line(private, 'library', language, made['library'])
@@ -302,7 +310,7 @@ class Releases:
         git('checkout', '-q', '--detach', 'main')
         commit, tree = git('rev-parse', 'HEAD').strip(), git('rev-parse', 'HEAD:benchmark').strip()
         if self.sent != tree and self.proven(private, commit):
-            send(private, private['BENCH_VM'], commit, ['benchmark'], 'bench/source')
+            send(private, private['BENCH_VM'], 'bench/source', (commit, 'benchmark'))
             line(private, 'try')
             line(private, 'save', address(private['BENCH_CHECK_VM']))
             self.sent = tree
@@ -317,7 +325,7 @@ class Releases:
             return True
         if next_.get('code') != code:
             line(private, 'try')
-            send(private, private['BENCH_VM'], commit, ['benchmark'], 'bench/next')
+            send(private, private['BENCH_VM'], 'bench/next', (commit, 'benchmark'))
             line(private, 'try', code)
             print(f'{name} are new. A few VMs try them, the others go on with the old ones', flush=True)
         elif next_['passed'] and not has['checks']:
