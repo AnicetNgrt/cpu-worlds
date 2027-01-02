@@ -34,8 +34,62 @@ void check(const Solid& s,const O& a,const Rays8& d,const V8& far,unsigned activ
         assert(expected==y);
     }
 }
+// Compare the packet and the index against the original hierarchy.
+// Reuse the same note across masks, directions and shortened intervals.
+template<class F> void packets(){
+    if constexpr(two::Indexed<F>::value){
+        F f;
+        Part wall;
+        Solid block{{0,0,0},{1,0,0},{0,1,0},{0,0,1},{.12,1.,.15}};
+        for(int i=-9;i<=9;++i){
+            block.c={i*.4,.5,.5*(i&1)};
+            wall.solid.push_back(block);
+        }
+        const int row=f.add(std::move(wall));
+        Part hall;
+        for(int i=-1;i<=1;++i){
+            Copy copy{row,{.25*i,0.,double(i)},{1,0,0},{0,1,0},{0,0,1}};
+            copy.sx=1.2;copy.sy=.8;copy.sz=1.1;
+            hall.copy.push_back(copy);
+        }
+        const int root=f.add(std::move(hall));
+        f.compile(root);
+        Body note2,note5;
+        int stops=0,passes=0;
+        std::mt19937 gen(37);
+        auto pick=[&](){return double(gen())/gen.max()*2.-1.;};
+        for(int i=0;i<10000;++i){
+            Rays8 a{},d{};
+            V8 far{};
+            unsigned want=i%4==0?1u<<(i%8):i%4==1?3u:i%4==2?255u:i&255;
+            unsigned expected=0;
+            const P centre{4.*pick(),1.1*pick(),-3};
+            for(int j=0;j<8;++j){
+                const P p=centre+P{.3*pick(),.2*pick(),.3*pick()};
+                const P v=P{i%3?.3*pick():.1,.2*pick(),1}.unit();
+                a.x[j]=p.x;a.y[j]=p.y;a.z[j]=p.z;
+                d.x[j]=v.x;d.y[j]=v.y;d.z[j]=v.z;
+                civ::Found hit;
+                hit.t=9.;
+                const bool blocked=f.traceBase(root,p,v,FROM,hit);
+                far[j]=j==2?.4:j==1?hit.t:j==3?std::nextafter(hit.t,10.):9.;
+                if(want&(1u<<j)){
+                    if(blocked&&hit.t<far[j]){++stops;expected|=1u<<j;}
+                    else ++passes;
+                }
+            }
+            bool deeper=false;
+            assert(two::Doors::many(f,root,a,d,far,want,note2,deeper)==expected&&!deeper);
+            if(__builtin_cpu_supports("avx512f")&&__builtin_cpu_supports("avx512dq")&&
+               __builtin_cpu_supports("avx512vl"))
+                assert(five::Doors::many(f,root,a,d,far,want,note5,deeper)==expected&&!deeper);
+        }
+        assert(stops>5000&&passes>5000);
+    }
+}
 }
 int main(){
+    packets<Forest>();
     std::mt19937 gen(7117);
     auto pick=[&](){return double(gen())/gen.max()*2.-1.;};
     int hits=0;

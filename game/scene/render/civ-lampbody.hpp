@@ -197,3 +197,39 @@ template<class T>inline unsigned hits8(const Body& b,T o,const Rays8& dir,const 
     for(int i=0;i<b.deep;++i)step8(*b.by[i],o,d,d);
     return hits8(*b.what,o,d,far,want);
 }
+
+// An index over placed solids can visit one ray very cheaply. Use it
+// when too few rays remain to fill a packet or when they would take
+// opposite paths down the tree. Other models keep the packet traversal.
+template<class F,class=void> struct Indexed : std::false_type {};
+template<class F> struct Indexed<F,std::void_t<decltype(F::compiled)>> : std::true_type {};
+template<class Walker,class F>
+inline unsigned shadows8(const F& f,int root,const Rays8& o,const Rays8& d,const V8& far,
+                         unsigned want,Body& note,bool& deeper){
+    unsigned shut=note.what?hits8(note,o,d,far,want):0;
+    deeper=false;
+    const unsigned lanes=want&~shut;
+    if(!lanes)return shut;
+    if constexpr(Indexed<F>::value){
+        if(root>=0&&root==f.compiled){
+            const auto mixed=[&](const V8& v){
+                const unsigned back=lanes&bits8(v<0.);
+                return back&&back!=lanes;
+            };
+            if(__builtin_popcount(lanes)<=2||mixed(d.x)||mixed(d.y)||mixed(d.z)){
+                for(unsigned m=lanes;m;m&=m-1){
+                    const int i=__builtin_ctz(m);
+                    if(f.blocks(root,lane(o,i),lane(d,i),FROM,far[i]))shut|=1u<<i;
+                }
+                return shut;
+            }
+        }
+    }
+    Walker m(f);
+    m.far=far;
+    m.shut=shut;
+    m.walk(root,o,d,want,0);
+    if(m.last.what)note=m.last;
+    deeper=m.deeper;
+    return m.shut;
+}

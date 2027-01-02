@@ -95,5 +95,6 @@ struct Doors {
         Disc c{f,far[0],far,127,shut};c.found=found;c.walk(root,o,d,r,0);if(c.last.what)note=c.last;shut=c.shut;count=c.count;over=c.over;deeper=c.deeper;}
     static unsigned edge(const Body* found,int count,const P& o,const Rays8& d,const V8& far){unsigned s=0;for(int k=0;k<count&&s!=255;++k)s|=hits8(found[k],o,d,far,255&~s);return s;}
     static unsigned many(const Forest& f,int root,const Rays8& o,const Rays8& d,const V8& far,unsigned want,Body& note,bool& deeper){
-        unsigned shut=note.what?hits8(note,o,d,far,want):0;deeper=false;if(shut==want)return shut;Many m(f);m.far=far;m.shut=shut;m.walk(root,o,d,want,0);if(m.last.what)note=m.last;deeper=m.deeper;return m.shut;}
+        return shadows8<Many>(f,root,o,d,far,want,note,deeper);
+    }
 };
