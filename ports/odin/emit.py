@@ -19,6 +19,8 @@ PERMUTE = {'v16f32': 'avx512.permvar.sf.512', 'v16i32': 'avx512.permvar.si.512',
            'v64i8': 'avx512.permvar.qi.512', 'v32i16': 'avx512.permvar.hi.512'}
 PERMUTE2 = {'v16f32': 'avx512.vpermi2var.ps.512', 'v16i32': 'avx512.vpermi2var.d.512', 'v8f64': 'avx512.vpermi2var.pd.512', 'v8i64': 'avx512.vpermi2var.q.512'}
 
+EXTREME = {'f32': 'sse.#.ss', 'f64': 'sse2.#.sd', 'v4f32': 'sse.#.ps', 'v2f64': 'sse2.#.pd', 'v8f32': 'avx.#.ps.256', 'v4f64': 'avx.#.pd.256', 'v16f32': 'avx512.#.ps.512', 'v8f64': 'avx512.#.pd.512'}
+
 
 def lanes(t):
     return int(re.match(r'v(\d+)', t)[1]) if t[0] == 'v' else 1
@@ -143,7 +145,7 @@ class Function:
         self.fn, self.types, self.blocks = fn, fn['types'], fn['blocks']
         self.name, self.signatures, self.symbols, self.base, self.globals = fn['name'], signatures, symbols, base, globals_
         self.foreign, self.calls, self.data, self.table, self.features, self.helpers = {}, set(), set(), False, set(), {}
-        self.scopes, self.picks = {}, False
+        self.scopes, self.picks, self.compared = {}, False, {}
         self.ops = sum(len(b['ops']) for b in self.blocks)
 
     # Values
@@ -350,6 +352,8 @@ return intrinsics.simd_select({keep}, {permute}(v, intrinsics.simd_shr({spread},
             return self.icmp(op[5:], t[0], *v)
         if op.startswith('fcmp.'):
             return self.fcmp(op[5:], t[0], *v)
+        if op == 'select' and (x := self.extreme(args, d, v)):
+            return x
         if op == 'select':
             if t[0][0] != 'v':
                 return f'({v[0]} ? {v[1]} : {v[2]})'
@@ -438,6 +442,23 @@ return intrinsics.simd_select({keep}, {permute}(v, intrinsics.simd_shr({spread},
         if op.startswith('atomic.'):
             return self.atomic(op[7:], d, v, ORDER[ins['order']])
         return self.cast(op, t[0], d, v[0])
+
+    def extreme(self, args, d, v):
+        """a > b ? a : b is the processor's own max(a, b), and gives b if one is no number. The game counts on that: max(max(0, x), 0) makes
+        0 of no number. LLVM makes one max of the two and forgets it, if it sees them as comparison and choice."""
+        c = self.compared.get(args[0][1]) if args[0][0] == 'r' else None
+        if not c or d not in EXTREME or c['op'] not in ('fcmp.ogt', 'fcmp.olt'):
+            return None
+        if c['args'] == args[1:]:
+            how, a, b = 'max' if c['op'] == 'fcmp.ogt' else 'min', v[1], v[2]
+        elif c['args'] == args[:0:-1]:  # a > b ? b : a is b < a ? b : a
+            how, a, b = 'min' if c['op'] == 'fcmp.ogt' else 'max', v[1], v[2]
+        else:
+            return None
+        name, t = EXTREME[d].replace('#', how), d if d[0] == 'v' else 'v4f32' if d == 'f32' else 'v2f64'
+        own = self.llvm('x86.' + name, [odin(t)] * 2 + ['i32'] * name.endswith('.512'), odin(t))
+        x = f'{own}(({odin(t)})({a}), ({odin(t)})({b}){", 4" * name.endswith(".512")})'
+        return x if t == d else f'intrinsics.simd_extract({x}, 0)'
 
     def x86_int(self, s, d, v, u):
         """The processor's own conversion. What does not fit becomes the smallest number, or without a sign (u) the largest. C++ promises
@@ -603,6 +624,7 @@ return intrinsics.simd_select({keep}, {permute}(v, intrinsics.simd_shr({spread},
 
     def block(self, i):
         b = self.blocks[i]
+        self.compared = {ins['dst']: ins for ins in b['ops'] if ins['op'].startswith('fcmp.')}
         return [l for ins in b['ops'] for l in self.instruction(ins)] + self.end(b['term'])
 
     def short_lived(self):
