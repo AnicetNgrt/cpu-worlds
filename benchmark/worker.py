@@ -496,27 +496,33 @@ def do(job):
                 player.stop()
         if os.path.exists(shown + '.right'):  # of the job before
             os.remove(shown + '.right')
-        for run in runs:
-            timed, sent, sha = run['n'] >= 0, b'', run['program']
-            for alone in (False, True):
+        for single in (False, True):
+            done, short = [], ''
+            for run in runs:
+                timed, sent, sha = run['n'] >= 0, b'', run['program']
                 step = 'towns'
+                for other in [p for p in Player.all.values() if single and p.sha != sha]:
+                    other.stop()
                 if sha not in Player.all and not off.is_set():
                     Player(sha, run['towns'], keep('programs', sha, True)).wait()
-                step, start, player = 'flight', time.time(), Player.all.get(sha)
+                step, start_, player = 'flight', time.time(), Player.all.get(sha)
                 numbers = player.fly(f"{track} {job['pictures']} {shown if timed else film}") if player else {'error': 'its player ended before'}
-                if alone or off.is_set() or not Player.all or not numbers.get('error', '').startswith('the player ended with -9:'):
-                    break
-                beside = numbers['error'][:800]
-                for other in list(Player.all.values()):  # memory ran out beside them, which says nothing about this one: it flies once more alone
-                    other.stop()
-            if alone:
-                numbers['beside'] = beside  # how it ended while others were there
-            numbers['noise'] = round(numbers.get('stolen_s', 0) / max(0.1, numbers.get('drawing_s', 0)) / os.cpu_count(), 4)
-            numbers['towns'] = len(player.towns) if player else 0
-            numbers['cpu'] = cpu
-            if 'error' not in numbers:
-                sent = open(film, 'rb').read() if not timed else compare(numbers, shown, job, run) if 'marks' in numbers else b''
-            say('/result', sent, job=job['job'], run=run, numbers=numbers, took=time.time() - start)
+                if not single and not off.is_set() and Player.all and numbers.get('error', '').startswith('the player ended with -9:'):
+                    short = numbers['error'][:800]  # memory ran out beside another player, which says nothing about this one.
+                    break  # The whole job flies once more, each run alone: what is compared for its speed has to fly in the same way
+                if single:
+                    numbers['beside'] = memory
+                numbers['noise'] = round(numbers.get('stolen_s', 0) / max(0.1, numbers.get('drawing_s', 0)) / os.cpu_count(), 4)
+                numbers['towns'] = len(player.towns) if player else 0
+                numbers['cpu'] = cpu
+                if 'error' not in numbers:
+                    sent = open(film, 'rb').read() if not timed else compare(numbers, shown, job, run) if 'marks' in numbers else b''
+                done.append([run, sent, numbers, time.time() - start_])
+            memory = short
+            if not short:
+                break
+        for run, sent, numbers, took in done:
+            say('/result', sent, job=job['job'], run=run, numbers=numbers, took=took)
             left.remove(run)
     except Exception as fault:  # whatever it is, the queue hears it. The VM goes on, unless it cannot read its disk
         why = traceback.format_exc()[-1500:]
@@ -564,9 +570,8 @@ if sys.argv[1:2] == ['fetch']:
         for name in names:
             if f'{folder}/{name}' not in keeps:
                 os.remove(f'{folder}/{name}')
-    folder = keep('programs', now['program'], True)  # one start with all towns leaves in the cache what each VM would else make again for minutes
-    index = json.load(open(f'{folder}/worker.json'))['PERI_CIV_PLACES'].replace('{game}', f'{DATA}/data')
-    player = Player(now['program'], [l.split()[1] for l in open(index) if l.split()[0] == 'place'], folder)
+    folder = keep('programs', now['program'], True)  # one start with the towns of most flights leaves in the cache what each VM would else make again for minutes
+    player = Player(now['program'], now['towns'], folder)
     player.wait()
     assert player.it.poll() is None, open(player.errors, errors='replace').read()[-500:]
     player.stop()

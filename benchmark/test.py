@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """benchmark/test.py   tries the rules of the keeper and of the queue, without a VM. It takes seconds and ends with an error if one does not hold."""
-import ast, collections, hashlib, importlib.util, inspect, os, random, re, sys, tempfile, time
+import ast, collections, hashlib, importlib.util, inspect, os, re, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ['CPUW_BENCH'] = HOME = tempfile.mkdtemp()
@@ -189,7 +189,7 @@ while found('h')['passed'] is None:
 assert found('h')['passed'] is False, 'a version that crashes everywhere is refused, also by new VMs'
 check('k'), fly('k0'), fly('k1')
 while found('k')['passed'] is None:
-    assert fly(random.choice(('k0', 'k1')), lambda flight: {'error': 'the player ended with 1: '}), 'VMs that did a run well are believed'
+    assert [fly(vm, lambda flight: {'error': 'the player ended with 1: '}) for vm in ('k0', 'k1')] != [None, None], 'VMs that did a run well are believed'
 assert found('k')['passed'] is False
 db.execute("insert into run(flight, language, n, tries, state, key) values('z', 'cpp', 0, 2, 'failed', 'x'), ('z', 'odin', 0, 0, 'failed', 'x')")
 db.execute("update run set why='there are no right pictures to compare with: it crashed' where flight='z' and language='odin'")
@@ -198,6 +198,20 @@ db.executemany("insert into handed(job, at, flight, language, n, vm, ended, how)
 queue.never(db, 'ill3', 1)
 assert [tuple(r) for r in db.execute("select state, tries from run where flight='z' order by language")] == [('waiting', 0), ('waiting', 0)], 'its runs wait again, and that was no try'
 db.execute("delete from run where flight='z'")
+
+# VMs give files to each other, and the queue's VM only what nobody else can give
+os.makedirs(f'{HOME}/programs', exist_ok=True)
+open(f'{HOME}/programs/file', 'w').close()
+line.Queue.here = 'queue'
+
+
+def asks(vm, **more):
+    return queue.giver({'vm': vm, 'address': vm, 'name': 'file', **more}, time.time())
+
+
+assert [asks(v) for v in 'abc'] == [{'from': 'queue'}] * 2 + [{'wait': 1}] and asks('a', got=True) == {}
+assert [asks(v) for v in 'cdef'] == [{'from': 'a'}] * 2 + [{'from': 'queue'}, {'wait': 1}], 'two take it from a VM at once, then the queue helps'
+assert asks('c', bad='a') == {'wait': 1} and asks('b', got=True) == {} and asks('c') == {'from': 'b'}, 'a VM that is gone is asked no more'
 
 # Which VMs go back: name, share of its cores, host
 now = time.time()
@@ -342,4 +356,48 @@ assert may(next={'code': CODE, 'passed': None, 'why': ''}) == (False, []), 'it w
 assert may(next={'code': CODE, 'passed': True, 'why': ''}, checks=True) == (False, []), 'not while a check flies'
 assert may(next={'code': CODE, 'passed': True, 'why': ''}, checks=False) == (True, []), 'then all get it'
 assert may(next={'code': CODE, 'passed': False, 'why': ''}) == (False, []), 'or the old one stays'
+# worker.py: when memory runs out beside another player, the whole job flies again and each run alone
+os.environ.update(CPUW_QUEUE='https://none', CPUW_COOKIE='')
+with open(f'{HERE}/worker.py') as f:
+    worker = {'__file__': f'{HERE}/worker.py', '__name__': 'worker'}
+    exec(compile(f.read().split("if sys.argv[1:2] != ['fetch']:")[0], 'worker', 'exec'), worker)
+flown, told = [], []
+
+
+class Player:
+    all = {}
+
+    def __init__(self, sha, towns, folder):
+        self.sha, self.towns, self.it = sha, towns, type('It', (), {'poll': lambda self: None})()
+        Player.all[sha] = self
+
+    def wait(self):
+        pass
+
+    def stop(self):
+        Player.all.pop(self.sha, None)
+
+    def fly(self, line):
+        flown.append((self.sha, len(Player.all)))
+        if self.sha == 'odin' and len(Player.all) > 1:
+            self.stop()
+            return {'error': 'the player ended with -9: no memory'}
+        return {}
+
+
+class Now:
+    def submit(self, do, *args):
+        return self
+
+    def result(self):
+        return False
+
+    def done(self):
+        return True
+
+
+worker.update(Player=Player, KEEP=HOME, cpu='', started=type('Yes', (), {'result': lambda self: True})(), check=lambda list: Now(), files=lambda list: [], keep=lambda *a: 'x', say=lambda path, sent=b'', **more: told.append(more) if path == '/result' else {'go': True})
+assert worker['do']({'job': 'j', 'data': 'd', 'pictures': 30, 'runs': [{'n': 0, 'language': l, 'program': l, 'track': 't', 'towns': ['a']} for l in ('cpp', 'odin')]})
+assert flown == [('cpp', 2), ('odin', 2), ('cpp', 1), ('odin', 1)], flown
+assert [(t['run']['language'], 'error' in t['numbers'], bool(t['numbers']['beside'])) for t in told] == [('cpp', False, True), ('odin', False, True)], 'both say that they flew alone'
 print('all rules hold')
