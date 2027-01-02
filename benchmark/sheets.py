@@ -193,7 +193,7 @@ def show(folder, old, new, lists, why, same, of, over, half):
 def make(old, new):
     db = sqlite3.connect(f'file:{line.HOME}/queue.db?mode=ro', uri=True)
     db.row_factory = sqlite3.Row
-    folder, same, pixels, jobs, why, before, half = f'{line.HOME}/sheets/{new}', [], [], {}, None, None, None
+    folder, same, pixels, jobs, drew, why, before, half = f'{line.HOME}/sheets/{new}', [], [], {}, {}, None, None, None
     for d in (folder, folder + '.all'):
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
@@ -204,15 +204,22 @@ def make(old, new):
             for r in runs:
                 if r['state'] != 'done' or r['flight'] in jobs or r['flight'] in same:
                     continue
-                a, b = (line.look(db, v, r['flight'], r['track']) for v in (old, new))
+                a, b = drew[r['flight']] = [line.look(db, v, r['flight'], r['track']) for v in (old, new)]
                 if a and b and a['marks'] == b['marks']:
                     same.append(r['flight'])
-                elif a and b:
-                    numbers = json.loads(db.execute("select numbers from result join version on version.id=result.n where language='check' and name=? and flight=? and json_extract(numbers, '$.kept')=? limit 1", (new, r['flight'], b['kept'])).fetchone()['numbers'])
+                elif a and b and a['kept'] and b['kept']:
+                    numbers = json.loads(db.execute("""select numbers from (select flight, key, numbers from result union all select flight, key, numbers from unused) where flight=? and key=?
+                        and json_extract(numbers, '$.size') is not null order by json_extract(numbers, '$.marks')=? desc, json_extract(numbers, '$.against')=? desc limit 1""",
+                        (r['flight'], line.drew(db, new, r['flight'], r['track']), *(json.dumps(v['marks'], separators=(',', ':')) for v in (b, a)))).fetchone()['numbers'])
                     jobs[r['flight']] = pool.submit(compare, r['flight'], a['kept'], b['kept'], numbers['size'], folder + '.all')
-                    if off := [o for o in numbers.get('off') or [] if o[0]]:
+                    if numbers['marks'] == b['marks'] and numbers.get('against') == a['marks'] and (off := [o for o in numbers.get('off') or [] if o[0]]):
                         pixels.append({'flight': r['flight'], 'pictures': len(off), 'share': max(o[0] for o in off), 'colour': max(o[1] for o in off), 'group': max(o[2] for o in off)})
             over = all(r['state'] in ('done', 'failed') for r in runs) and all(j.done() for j in jobs.values())
+            if over and (others := {r['flight'] for r in runs if r['flight'] in drew and drew[r['flight']] != [line.look(db, v, r['flight'], r['track']) for v in (old, new)]}):
+                same, pixels, over = [f for f in same if f not in others], [p for p in pixels if p['flight'] not in others], False  # most VMs drew others meanwhile
+                for flight in others & set(jobs):
+                    del jobs[flight]
+                continue
             found, missing = [j.result() for j in jobs.values() if j.done()], len(runs) - len(same) - len(jobs)
             if over or (len(found), len(same)) != before:
                 before, lists = (len(found), len(same)), lists_of(found, why)

@@ -336,9 +336,15 @@ def check(job):
 
 
 def look(db, name, flight, track):
-    """What the check of this version drew in a flight: its marks, and the name under which they are kept. None if there are no pictures of it."""
-    r = db.execute("select numbers from result join version on version.id=result.n where language='check' and name=? and flight=? and substr(key, -12)=? and json_extract(numbers, '$.kept') is not null order by at desc limit 1", (name, flight, track[:12])).fetchone()
-    return r and {k: json.loads(r['numbers'])[k] for k in ('marks', 'kept')}
+    """What this version draws in a flight, see right(): its marks, and the name under which they are kept. None if there are no pictures of it."""
+    key = drew(db, name, flight, track)
+    return right(db, flight, key) if key else None
+
+
+def drew(db, name, flight, track):
+    """The key of the run that the check of this version keeps of a flight. None if there is none."""
+    r = db.execute("select key from result join version on version.id=result.n where language='check' and name=? and flight=? and substr(key, -12)=? and json_extract(numbers, '$.kept') is not null order by at desc limit 1", (name, flight, track[:12])).fetchone()
+    return r and r['key']
 
 
 def crash(error):
@@ -595,18 +601,25 @@ def of_cpp(key):
     return key[:15] + key[3:15] + key[27:]
 
 
-def right(db, flight, key):
-    """The flight's right pictures: those that C++ with this key draws on most VMs, also in the version's check, of equals the first. All models of processors draw the same, to the last bit.
-    Their marks, and the name under which they are kept, None if that file is gone: the next C++ run brings it again. None before there are any."""
-    have, there = {}, lambda kept: os.path.isfile(f'{HOME}/right/{kept}')
-    for marks, kept, vm in db.execute("""select json_extract(numbers, '$.marks') as marks, json_extract(numbers, '$.kept'), vm from (select at, flight, language, n, key, vm, numbers from result union all select at, flight, language, n, key, vm, numbers from unused where how='wrong')
+def drawn(db, flight, key):
+    """{marks: [the VMs on which C++ with this key drew them, also in the version's check, the name under which they are kept or None]}, the first drawn first.
+    When a check is nearly over, two VMs or more fly the same. One brings the result, but all count here."""
+    have = {}
+    for marks, kept, vm in db.execute("""select json_extract(numbers, '$.marks') as marks, json_extract(numbers, '$.kept'), vm from (select at, flight, language, n, key, vm, numbers from result
+            union all select at, flight, language, n, key, vm, numbers from unused where how='wrong' or how='late' and language='check')
             where flight=? and language in ('cpp', 'check') and n >= 0 and key=? and marks is not null order by at""", (flight, key)):
         one = have.setdefault(marks, [set(), None])
         one[0].add(vm)
-        if kept and not (one[1] and there(one[1])):
+        if kept and not (one[1] and os.path.isfile(f'{HOME}/right/{one[1]}')):
             one[1] = kept
-    marks, (_, kept) = max(((m, v) for m, v in have.items() if v[1]), key=lambda h: len(h[1][0]), default=(None, (0, None)))
-    return marks and {'marks': json.loads(marks), 'kept': kept if there(kept) else None}
+    return have
+
+
+def right(db, flight, key):
+    """The flight's right pictures: those that most VMs drew, see drawn(), of equals the first. All models of processors draw the same, to the last bit.
+    Their marks, and the name under which they are kept, None if that file is gone: the next C++ run brings it again. None before there are any."""
+    marks, (_, kept) = max(((m, v) for m, v in drawn(db, flight, key).items() if v[1]), key=lambda h: len(h[1][0]), default=(None, (0, None)))
+    return marks and {'marks': json.loads(marks), 'kept': kept if os.path.isfile(f'{HOME}/right/{kept}') else None}
 
 
 def off(numbers, right):
@@ -1191,10 +1204,14 @@ class Queue(http.server.BaseHTTPRequestHandler):
         who, how = (run['flight'], run['language'], run['n']), 'done'
         mine = run['n'] >= BESIDE or self.mine(db, run, vm)
         timed, cpp = run['n'] >= 0 and run['language'] != 'check' and 'error' not in numbers, of_cpp(run['key'])
-        before = timed and right(db, run['flight'], cpp)
-        if mine and run['language'] == 'check' and 'marks' in numbers:
-            of = db.execute('select against from version where id=?', (run['n'],)).fetchone()['against']
-            numbers['kept'] = put_data(video, 'right') if video else (look(db, of, run['flight'].split('~')[0], mine['track']) or {}).get('kept')
+        judges = 'marks' in numbers and (run['language'] == 'check' or timed and run['language'] == 'cpp' and mine)  # what it drew counts in what is right
+        before = (timed or judges) and right(db, run['flight'], cpp)
+        if judges and run['language'] == 'check':
+            marks, flight = json.dumps(numbers['marks'], separators=(',', ':')), run['flight'].split('~')[0]
+            if video:
+                numbers['kept'] = put_data(video, 'right') if mine or not drawn(db, run['flight'], run['key']).get(marks, (0, None))[1] else None
+            elif of := db.execute('select against from version where id=?', (run['n'],)).fetchone():  # it drew what that version draws
+                numbers['kept'] = drawn(db, flight, drew(db, of['against'], flight, run['track'])).get(marks, (0, None))[1]
         if mine and timed and run['language'] == 'cpp' and video:  # it draws other pictures than those that were the right ones when it began
             numbers['kept'] = put_data(video, 'right')
         why = off(numbers, before) if before else '' if run['language'] == 'cpp' else None
@@ -1241,7 +1258,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         else:
             self.broken(db, run, vm, now)
         alone(db, job)
-        if mine and timed and run['language'] == 'cpp' and before and (after := right(db, run['flight'], cpp))['marks'] != before['marks']:
+        if judges and before and (after := right(db, run['flight'], cpp))['marks'] != before['marks']:
             judge(db, run['flight'], cpp, after)
         elif how == 'wrong' or how == 'done' and timed and run['language'] == 'cpp':
             limit(db, run['flight'], run['language'], run['key'])

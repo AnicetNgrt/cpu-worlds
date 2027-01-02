@@ -414,6 +414,30 @@ drew('odd', 'rare', 1), drew('odd', 'rare', 2), drew('odd', 'rare', 3), drew('ne
 assert line.right(db, 'u', KEY)['marks'] == ['usual'], 'two VMs against one that flew three times'
 db.execute('rollback to votes'), db.execute('release votes')
 
+# A check keeps the pictures that most VMs drew, not those of the VM that was the first to end. Here one brings odd ones and two that come later the usual ones
+db.execute('savepoint most')
+check('m1'), check('m2')
+db.execute("update version set against='m1' where name='m2'")
+of = {name: dict(db.execute("select run.* from run join version on version.id=run.n where language='check' and name=? and flight not like 'views%' order by flight limit 1", (name,)).fetchone()) for name in ('m1', 'm2')}
+
+
+def draws(version, vm, mark, video):
+    queue.take(db, {k: of[version][k] for k in ('flight', 'language', 'n', 'key', 'program', 'track')}, vm, {'noise': 0, 'marks': [mark], 'size': [1, 1]}, 1, vm, video, '', time.time())
+    return line.look(db, version, of[version]['flight'], of[version]['track'])
+
+
+odd, usual = (hashlib.sha256(b).hexdigest() for b in (b'odd', b'usual'))
+assert draws('m1', 'vm1', 'odd', b'odd') == {'marks': ['odd'], 'kept': odd}
+assert draws('m1', 'vm2', 'usual', b'usual')['kept'] == odd, 'of equals the first'
+assert draws('m1', 'vm2', 'usual', b'usual')['kept'] == odd, 'one VM has one vote'
+assert draws('m1', 'vm3', 'usual', b'usual') == {'marks': ['usual'], 'kept': usual}, 'two against one'
+assert draws('m2', 'vm4', 'usual', b'') == {'marks': ['usual'], 'kept': usual}, 'the same pictures are not sent again'
+of['m2']['n'] = 0
+assert draws('m2', 'vm5', 'usual', b'')['kept'] == usual, 'a version that is forgotten harms nobody'
+db.execute('rollback to most'), db.execute('release most')
+for name in (odd, usual):
+    os.remove(f'{HOME}/right/{name}')
+
 # The keeper brings new code to all VMs only when it has passed
 did, has, files = [], {'code': '', 'next': None, 'checks': False}, {'line.py': b'a', 'worker.py': b'b'}
 CODE = sha('ab')
