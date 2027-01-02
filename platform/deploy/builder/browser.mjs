@@ -2,6 +2,7 @@
 import {spawn} from 'node:child_process';
 import {mkdtempSync, writeFileSync, rmSync, readFileSync} from 'node:fs';
 import {HOME, SSH} from './remote.mjs';
+import {buffers, localChrome} from './chrome.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const within = (ms, what, p) => { let t; return Promise.race([p, new Promise((_, no) => t = setTimeout(() => no(Error(`${what}: nothing after ${ms / 1000} s`)), ms))]).finally(() => clearTimeout(t)); };
@@ -21,8 +22,9 @@ export async function browser(secure) {
     ...(secure ? ['--unsafely-treat-insecure-origin-as-secure=' + new URL(secure).origin] : []),
     '--remote-debugging-port=' + port, '--user-data-dir=' + home, 'about:blank'];
   // With a terminal (-tt) the Chrome over there ends with this connection
-  const chrome = there ? spawn('ssh', [...SSH, '-tt', '-L', `${port}:127.0.0.1:${port}`, 'user@' + tester, `google-chrome ${flags.join(' ')} & p=$!; trap 'kill -9 $p; sleep .3; rm -rf ${home}; exit' HUP TERM EXIT; wait`], {stdio: ['pipe', 'pipe', 'ignore']})
-    : spawn('google-chrome', flags, {stdio: ['ignore', 'ignore', 'pipe']});
+  const chrome = there ? spawn('ssh', [...SSH, '-tt', '-L', `${port}:127.0.0.1:${port}`, 'user@' + tester, `${buffers}
+google-chrome ${flags.join(' ')} & p=$!; trap 'kill -9 $p; sleep .3; rm -rf ${home}; exit' HUP TERM EXIT; wait`], {stdio: ['pipe', 'pipe', 'ignore']})
+    : localChrome(flags, ['ignore', 'ignore', 'pipe']);
   const address = await within(20000, 'Chrome', new Promise(r => { let s = ''; (chrome.stderr ?? chrome.stdout).on('data', d => { const m = (s += d).match(/ws:\/\/\S+/); if (m && /[\r\n]/.test(s.slice(m.index))) r(m[0]); }); }));
   const ws = new WebSocket(address);
   await within(5000, 'Chrome', new Promise(r => ws.onopen = r));

@@ -3,7 +3,7 @@
 // Prints one JSON line per flight and movement, as in contracts/metrics.md. Every flight gets a line, also when it fails. Progress goes to stderr.
 // Chrome draws without a GPU: it shows a local 1080p stream at 60 per second with 1.3 cores. With SwiftShader it only reached 36 to 52.
 // The game is in an inner frame, and a new release of the page replaces that frame.
-import {spawn} from 'node:child_process';
+import {localChrome} from '../platform/deploy/builder/chrome.mjs';
 import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 
@@ -15,10 +15,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const say = (...a) => console.error(((Date.now() - started) / 1000).toFixed(1), ...a);
 mkdirSync(out, {recursive: true});
 const profile = mkdtempSync(tmpdir() + '/fly-');
-const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu',
+const chrome = localChrome(['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu',
   '--no-first-run', '--disable-component-update', '--disable-background-networking', '--window-size=1920,1080', '--user-agent=cpuw-flight', // a test, see platform/deploy/builder/remote.mjs
   '--remote-debugging-port=0',
-  '--user-data-dir=' + profile, 'about:blank'], {stdio: 'ignore'});
+  '--user-data-dir=' + profile, 'about:blank'], 'ignore');
 
 function chromeCpu() { // CPU-seconds used so far by Chrome and all its children
   const parent = new Map, used = new Map;
